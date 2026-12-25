@@ -1,8 +1,8 @@
 # =============================================================================
 # BOS node config used by the Docker image (Dockerfile / docker-compose.yml).
 # The image runs:  bosc node run --config /home/bos/app/config/bos-node.toml
-# Database settings come from this file (DATABASE_URL is not read by node run);
-# to use other credentials, mount your own file over /home/bos/app/config/bos-node.toml.
+# All credentials and URLs are resolved from environment variables at startup.
+# Zero secrets are baked into this image (SEC-11 / PLT-01).
 # =============================================================================
 
 [node]
@@ -13,7 +13,7 @@ role = "all_in_one"
 [network]
 host = "0.0.0.0"
 port = 3000
-cors_origins = ["*"]
+cors_origins = ["http://localhost:3000", "http://127.0.0.1:3000"]
 
 [ui]
 enabled = true
@@ -21,17 +21,19 @@ static_dir = "../ui-dist"
 index_file = "index.html"
 
 [database]
-# Credentials must match the postgres service in docker-compose.yml (POSTGRES_USER/PASSWORD/DB).
-# Secrets management (OpenBao) comes in a later phase.
-url = "postgres://postgres:bos_secure_pass_2026@postgres:5432/bos_prod"
+# Secure non-superuser application database connection pool (SEC-03).
+# Passwords and overrides are resolved at runtime from environment variables.
+url = "${DATABASE_URL:-postgres://bos_app@postgres:5432/bos_prod}"
+app_url = "${DATABASE_APP_URL:-postgres://bos_app@postgres:5432/bos_prod}"
+owner_url = "${DATABASE_OWNER_URL:-postgres://postgres@postgres:5432/bos_prod}"
 min_pool_size = 1
 max_pool_size = 10
 storage_strategy = "shared_rls"
 connection_timeout_seconds = 10
 
 [defaults]
-default_tenant = "DEFAULT_TENANT"
-default_company = "MAIN_COMPANY"
+default_tenant = "DEFAULT"
+default_company = "MAIN"
 
 [nas_worker]
 enabled = true
@@ -45,10 +47,10 @@ maintenance_mode = false
 emergency_username = "emergency.admin"
 emergency_name = "Emergency Maintenance Administrator"
 emergency_roles = ["SUPER", "Admin", "Global Admin"]
-auto_fallback_on_auth_failure = true
+auto_fallback_on_auth_failure = false
 
 [pages]
 enabled = true
 artifact_dir = "../data/page-artifacts"
 compiler_workers = 0
-seed_dirs = []
+seed_dirs = ["/home/bos/app/packages"]

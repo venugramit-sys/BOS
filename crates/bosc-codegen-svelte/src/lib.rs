@@ -64,14 +64,62 @@ pub enum CodegenError {
     Serialize { page: String, reason: String },
 }
 
+fn write_escaped_inline_js(out: &mut String, text: &str) {
+    let bytes = text.as_bytes();
+    if !bytes.iter().any(|&b| b == b'<' || b == 0xE2) {
+        out.push_str(text);
+        return;
+    }
+
+    let mut i = 0;
+    let mut last = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'<' && bytes.get(i + 1) == Some(&b'/') {
+            out.push_str(&text[last..i]);
+            out.push_str("<\\/");
+            i += 2;
+            last = i;
+            continue;
+        }
+        if bytes[i] == 0xE2 && bytes.get(i + 1) == Some(&0x80) {
+            if bytes.get(i + 2) == Some(&0xA8) {
+                out.push_str(&text[last..i]);
+                out.push_str("\\u2028");
+                i += 3;
+                last = i;
+                continue;
+            }
+            if bytes.get(i + 2) == Some(&0xA9) {
+                out.push_str(&text[last..i]);
+                out.push_str("\\u2029");
+                i += 3;
+                last = i;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    out.push_str(&text[last..]);
+}
+
+/// Serializes a JSON value as a JS literal into an output buffer, safe inside a Svelte `<script>` block.
+fn write_js_literal(out: &mut String, value: &Value) {
+    let json = value.to_string();
+    write_escaped_inline_js(out, &json);
+}
+
 /// Serializes a JSON value as a JS literal that is safe inside a Svelte `<script>` block.
 fn js_literal(value: &Value) -> String {
-    let text = value.to_string();
-    text.replace("</", "<\\/").replace('\u{2028}', "\\u2028").replace('\u{2029}', "\\u2029")
+    let mut out = String::new();
+    write_js_literal(&mut out, value);
+    out
 }
 
 fn expr_fn(e: &ClientExprIR) -> String {
-    format!("(rec, page) => {}", e.js)
+    let mut out = String::with_capacity(16 + e.js.len());
+    out.push_str("(rec, page) => ");
+    write_escaped_inline_js(&mut out, &e.js);
+    out
 }
 
 struct Emitter {
@@ -87,10 +135,20 @@ struct Emitter {
 }
 
 impl Emitter {
-    fn line(&mut self, depth: usize, text: &str) {
+    fn write_indent(&mut self, depth: usize) {
         for _ in 0..depth {
             self.markup.push_str("  ");
         }
+    }
+
+    fn line_fmt(&mut self, depth: usize, args: std::fmt::Arguments<'_>) {
+        self.write_indent(depth);
+        let _ = self.markup.write_fmt(args);
+        self.markup.push('\n');
+    }
+
+    fn line(&mut self, depth: usize, text: &str) {
+        self.write_indent(depth);
         self.markup.push_str(text);
         self.markup.push('\n');
     }
@@ -214,7 +272,7 @@ impl Emitter {
             // The designer keeps every node on the canvas; the kit dims it when `visible` is false.
             return false;
         }
-        self.line(depth, &format!("{{#if v{idx}}}"));
+        self.line_fmt(depth, format_args!("{{#if v{idx}}}"));
         true
     }
 
@@ -223,7 +281,7 @@ impl Emitter {
     }
 
     fn emit_snippet(&mut self, name: &str, body: &[ResolvedControlIR], depth: usize) -> Result<(), String> {
-        self.line(depth, &format!("{{#snippet {name}()}}"));
+        self.line_fmt(depth, format_args!("{{#snippet {name}()}}"));
         self.emit_children(body, depth + 1)?;
         self.line(depth, "{/snippet}");
         Ok(())
@@ -240,7 +298,7 @@ impl Emitter {
             entries.push(entry);
         }
         if !entries.is_empty() {
-            self.line(depth, &format!("<{comp} {{p}} steps={{[{}]}} />", entries.join(", ")));
+            self.line_fmt(depth, format_args!("<{comp} {{p}} steps={{[{}]}} />", entries.join(", ")));
         }
         Ok(())
     }
@@ -274,7 +332,7 @@ impl Emitter {
                 let mut cols = Vec::new();
                 self.collect_columns(&c.children, &mut cols)?;
                 let columns: Vec<String> = cols.iter().map(|i| format!("C[{i}]")).collect();
-                self.line(d, &format!("<{comp} {{p}} c={{C[{idx}]}}{vis} columns={{[{}]}} />", columns.join(", ")));
+                self.line_fmt(d, format_args!("<{comp} {{p}} c={{C[{idx}]}}{vis} columns={{[{}]}} />", columns.join(", ")));
             }
             PageControlKind::Tabs => {
                 let comp = self.use_component("Tabs");
@@ -286,7 +344,7 @@ impl Emitter {
                     let entry = self.snippet_entry(tab, tab_idx, &snippet);
                     entries.push(entry);
                 }
-                self.line(d, &format!("<{comp} {{p}} c={{C[{idx}]}}{vis} tabs={{[{}]}} />", entries.join(", ")));
+                self.line_fmt(d, format_args!("<{comp} {{p}} c={{C[{idx}]}}{vis} tabs={{[{}]}} />", entries.join(", ")));
             }
             PageControlKind::Split => {
                 let comp = self.use_component("Split");
@@ -295,23 +353,23 @@ impl Emitter {
                     let pane_idx = self.register(pane)?;
                     let snippet = format!("s{pane_idx}");
                     // A pane renders as its own control (keeps its caption, style and children).
-                    self.line(d, &format!("{{#snippet {snippet}()}}"));
+                    self.line_fmt(d, format_args!("{{#snippet {snippet}()}}"));
                     self.emit_pane(pane, pane_idx, d + 1)?;
                     self.line(d, "{/snippet}");
                     let entry = self.snippet_entry(pane, pane_idx, &snippet);
                     panes.push(entry);
                 }
-                self.line(d, &format!("<{comp} {{p}} c={{C[{idx}]}}{vis} panes={{[{}]}} />", panes.join(", ")));
+                self.line_fmt(d, format_args!("<{comp} {{p}} c={{C[{idx}]}}{vis} panes={{[{}]}} />", panes.join(", ")));
             }
             _ if c.children.is_empty() || !kind_has_children(&kind) => {
                 let comp = self.component_for(c);
-                self.line(d, &format!("<{comp} {{p}} c={{C[{idx}]}}{vis} />"));
+                self.line_fmt(d, format_args!("<{comp} {{p}} c={{C[{idx}]}}{vis} />"));
             }
             _ => {
                 let comp = self.component_for(c);
-                self.line(d, &format!("<{comp} {{p}} c={{C[{idx}]}}{vis}>"));
+                self.line_fmt(d, format_args!("<{comp} {{p}} c={{C[{idx}]}}{vis}>"));
                 self.emit_children(&c.children, d + 1)?;
-                self.line(d, &format!("</{comp}>"));
+                self.line_fmt(d, format_args!("</{comp}>"));
             }
         }
 
@@ -326,12 +384,12 @@ impl Emitter {
         let kind = PageControlKind::parse(&pane.kind);
         if kind_has_children(&kind) && !pane.children.is_empty() {
             let comp = self.component_for(pane);
-            self.line(depth, &format!("<{comp} {{p}} c={{C[{idx}]}}>"));
+            self.line_fmt(depth, format_args!("<{comp} {{p}} c={{C[{idx}]}}>"));
             self.emit_children(&pane.children, depth + 1)?;
-            self.line(depth, &format!("</{comp}>"));
+            self.line_fmt(depth, format_args!("</{comp}>"));
         } else {
             let comp = self.component_for(pane);
-            self.line(depth, &format!("<{comp} {{p}} c={{C[{idx}]}} />"));
+            self.line_fmt(depth, format_args!("<{comp} {{p}} c={{C[{idx}]}} />"));
         }
         Ok(())
     }
@@ -377,17 +435,17 @@ pub fn generate(page: &CompiledPageIR, opts: GenerateOptions) -> Result<Generate
 
     let mut em = Emitter {
         design: opts.design,
-        controls: Vec::new(),
+        controls: Vec::with_capacity(page.controls.len() * 2 + 4),
         exprs: Vec::new(),
         derived: Vec::new(),
         used: BTreeSet::new(),
-        markup: String::new(),
+        markup: String::with_capacity(2048),
     };
     em.used.insert("createPage");
     let frame = em.use_component("PageFrame");
-    em.line(0, &format!("<{frame} {{p}} actions={{A}}>"));
+    em.line_fmt(0, format_args!("<{frame} {{p}} actions={{A}}>"));
     em.emit_children(&page.controls, 1).map_err(ser)?;
-    em.line(0, &format!("</{frame}>"));
+    em.line_fmt(0, format_args!("</{frame}>"));
 
     let actions = page.actions.iter().map(action_literal).collect::<Result<Vec<_>, _>>().map_err(ser)?;
     let uses_fx = em.exprs.iter().any(|(_, e)| e.contains("fx."))
@@ -444,4 +502,24 @@ pub fn generate(page: &CompiledPageIR, opts: GenerateOptions) -> Result<Generate
 
 
     Ok(GeneratedPage { name: page.name.clone(), source: src, imports })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn expr_fn_escapes_script_close_and_line_separators() {
+        let expr = ClientExprIR {
+            source: "x".to_string(),
+            js: "'</script><img onerror=alert(1)>' + '\u{2028}\u{2029}'".to_string(),
+            fields: vec![],
+            variables: vec![],
+        };
+        let out = expr_fn(&expr);
+        assert!(out.contains("<\\/script>"), "{out}");
+        assert!(!out.contains("</script>"), "{out}");
+        assert!(out.contains("\\u2028\\u2029"), "{out}");
+        assert!(!out.contains('\u{2028}') && !out.contains('\u{2029}'));
+    }
 }

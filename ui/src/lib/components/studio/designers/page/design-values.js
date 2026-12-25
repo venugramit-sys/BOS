@@ -217,3 +217,40 @@ export function changeCount(changes) {
   const c = changes ?? emptyChanges();
   return (c.page?.caption ? 1 : 0) + (c.page?.style ? 1 : 0) + c.controls.length + c.moves.length + c.adds.length + c.actions.length;
 }
+
+
+/** Classifies a BOS link block RHS (`rec.no`, `"Active"`, `42`, `rec.status`) into UI mode + value. */
+export function classifyLinkExpr(expr) {
+  const s = String(expr ?? "").trim();
+  const fieldMatch = /^rec\.([A-Za-z_][A-Za-z0-9_]*)$/.exec(s);
+  if (fieldMatch) return { mode: "FIELD", value: fieldMatch[1] };
+  if (/^"(?:[^"\\]|\\.)*"$/.test(s)) {
+    try {
+      return { mode: "CONST", value: JSON.parse(s) };
+    } catch {
+      return { mode: "CONST", value: s.slice(1, -1) };
+    }
+  }
+  if (/^(?:-?\d+(?:\.\d+)?|true|false)$/.test(s)) {
+    return { mode: "CONST", value: s };
+  }
+  return { mode: "EXPR", value: s };
+}
+
+/** Formats a `{ mode, value }` link row into valid BOS link block RHS syntax. */
+export function formatLinkExpr(mode, value) {
+  const s = String(value ?? "").trim();
+  if (!s) return "";
+  if (mode === "FIELD") {
+    if (!IDENT.test(s)) throw new Error(`'${s}' is not a valid parent field name`);
+    return `rec.${s}`;
+  }
+  if (mode === "CONST") {
+    if (/^(?:-?\d+(?:\.\d+)?|true|false)$/.test(s)) return s;
+    return JSON.stringify(s);
+  }
+  if (/[;{}]/.test(s.replace(/"(?:[^"\\]|\\.)*"/g, ""))) {
+    throw new Error("an expression cannot contain ; { or }");
+  }
+  return s;
+}

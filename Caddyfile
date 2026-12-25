@@ -8,7 +8,8 @@
         X-Content-Type-Options "nosniff"
         X-Frame-Options "DENY"
         Referrer-Policy "strict-origin-when-cross-origin"
-        Content-Security-Policy "default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:;"
+        # BOS_CSP_SCRIPT_HASHES = contents of ui/dist/bos-runtime/csp-script-hashes.txt (hash of the build's inline import map); style-src keeps 'unsafe-inline' because Svelte style attributes and Monaco inject inline styles.
+        Content-Security-Policy "default-src 'self'; script-src 'self' 'inline-speculation-rules' {$BOS_CSP_SCRIPT_HASHES}; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
         -Server
     }
 

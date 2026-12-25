@@ -1,0 +1,461 @@
+// =============================================================================
+// BOS Indian School Operating System: 04_academics_and_hpc_parakh.bos
+// Target: Dual-Track Academic Evaluation (CBSE Board Grading + NEP 2020 PARAKH 360° HPC)
+// Attendance Register and CBSE Rule 13.1 75% Exam Eligibility Gate
+// =============================================================================
+
+// -----------------------------------------------------------------------------
+// 1. Board Examination Terms & Subject Masters
+// -----------------------------------------------------------------------------
+
+table ExamTerm {
+    caption = "Board Examination Term";
+
+    termCode: String(20) {
+        caption = "Term Code (e.g. PT-1, HY-2026, ANNUAL)";
+    };
+    academicYearCode: String(20) {
+        caption = "Academic Year";
+        relation = AcademicYear.yearCode;
+    };
+    termName: String(50) {
+        caption = "Exam Term Name (e.g. Periodic Test 1, Half-Yearly, Board Exam)";
+    };
+    weightagePercentage: Decimal {
+        caption = "Term Cumulative Weightage %";
+        default = 25.00;
+    };
+    isLocked: Boolean {
+        caption = "Exam Term Marks Finalized & Locked";
+        default = false;
+    };
+
+    primaryKey(termCode);
+}
+
+table BoardSubject {
+    caption = "Board Curriculum Subject";
+
+    subjectCode: String(20) {
+        caption = "Official Board Subject Code (e.g. 041, 086, 184)";
+    };
+    subjectName: String(80) {
+        caption = "Subject Title (e.g. Mathematics, Science, English Lit)";
+    };
+    isSkillSubject: Boolean {
+        caption = "Vocational / Skill Elective";
+        default = false;
+    };
+    theoryMaxMarks: Decimal {
+        caption = "Maximum Theory Marks";
+        default = 80.00;
+    };
+    practicalMaxMarks: Decimal {
+        caption = "Maximum Practical / Internal Assessment Marks";
+        default = 20.00;
+    };
+    totalMaxMarks: Decimal {
+        caption = "Total Maximum Aggregate Marks";
+        default = 100.00;
+    };
+
+    primaryKey(subjectCode);
+}
+
+// -----------------------------------------------------------------------------
+// 2. Student Examination Score Lines (CBSE 9-Point Scale)
+// -----------------------------------------------------------------------------
+
+table StudentExamScore {
+    caption = "Student Examination Score";
+
+    scoreId: String(60) {
+        caption = "Unique Score Identifier";
+    };
+    studentAdmissionNo: String(30) {
+        caption = "Student Admission No.";
+        relation = Student.admissionNo;
+    };
+    termCode: String(20) {
+        caption = "Exam Term";
+        relation = ExamTerm.termCode;
+    };
+    subjectCode: String(20) {
+        caption = "Subject Code";
+        relation = BoardSubject.subjectCode;
+    };
+    theoryMarksObtained: Decimal {
+        caption = "Theory Marks Scored";
+        default = 0.00;
+    };
+    practicalMarksObtained: Decimal {
+        caption = "Practical / Project Marks Scored";
+        default = 0.00;
+    };
+    totalMarksObtained: Decimal {
+        caption = "Total Score (Theory + Practical)";
+        default = 0.00;
+    };
+    boardGrade: String(5) {
+        caption = "CBSE 9-Point Grade (A1, A2, B1, B2, C1, C2, D, E)";
+        default = "A1";
+    };
+    isAbsent: Boolean {
+        caption = "Candidate Absent";
+        default = false;
+    };
+
+    primaryKey(scoreId);
+}
+
+tablelogic StudentExamScoreLogic for StudentExamScore {
+    onInsert(rec, ctx) {
+        if (!rec.scoreId || rec.scoreId.trim().length === 0) {
+            rec.scoreId = `${rec.studentAdmissionNo}-${rec.termCode}-${rec.subjectCode}`;
+        }
+
+        // Sum total marks using exact decimal math
+        const theory = ctx.decimal(rec.theoryMarksObtained || 0);
+        const practical = ctx.decimal(rec.practicalMarksObtained || 0);
+        rec.totalMarksObtained = theory.add(practical).round(2).toString();
+
+        // Calculate 9-point board grade
+        const total = theory.add(practical);
+        if (rec.isAbsent) {
+            rec.boardGrade = "AB";
+        } else if (total.gte(91)) {
+            rec.boardGrade = "A1";
+        } else if (total.gte(81)) {
+            rec.boardGrade = "A2";
+        } else if (total.gte(71)) {
+            rec.boardGrade = "B1";
+        } else if (total.gte(61)) {
+            rec.boardGrade = "B2";
+        } else if (total.gte(51)) {
+            rec.boardGrade = "C1";
+        } else if (total.gte(41)) {
+            rec.boardGrade = "C2";
+        } else if (total.gte(33)) {
+            rec.boardGrade = "D";
+        } else {
+            rec.boardGrade = "E";
+        }
+    }
+}
+
+// -----------------------------------------------------------------------------
+// 3. NEP 2020 PARAKH Competencies & 360-Degree HPC Entries
+// -----------------------------------------------------------------------------
+
+table CompetencyMaster {
+    caption = "NCERT / PARAKH Competency";
+
+    competencyCode: String(30) {
+        caption = "NCERT Learning Outcome / Competency Code";
+    };
+    academicStage: Enum(AcademicStage) {
+        caption = "NEP 2020 Pedagogical Stage";
+        default = Preparatory;
+    };
+    domainArea: String(50) {
+        caption = "Domain (e.g. Cognitive, Physical/Motor, Socio-Emotional, FLN)";
+        default = "Cognitive Development";
+    };
+    learningOutcomeTitle: String(100) {
+        caption = "Learning Outcome Title";
+    };
+    rubricGuideline: String(250) {
+        caption = "Observational Rubric Benchmark Criteria";
+    };
+    isActive: Boolean {
+        caption = "Is Active Competency";
+        default = true;
+    };
+
+    primaryKey(competencyCode);
+}
+
+table HolisticProgressEntry {
+    caption = "360-Degree HPC Progress Record";
+
+    entryId: String(60) {
+        caption = "HPC Evaluation Entry ID";
+    };
+    academicYearCode: String(20) {
+        caption = "Academic Year";
+        relation = AcademicYear.yearCode;
+    };
+    studentAdmissionNo: String(30) {
+        caption = "Student Admission No.";
+        relation = Student.admissionNo;
+    };
+    competencyCode: String(30) {
+        caption = "Target Competency";
+        relation = CompetencyMaster.competencyCode;
+    };
+    evaluatorType: Enum(EvaluatorType) {
+        caption = "Evaluator (Teacher, StudentSelf, Peer, Parent)";
+        default = Teacher;
+    };
+    evaluatorStaffOrStudentId: String(50) {
+        caption = "Evaluator Identifier (Staff ID / Peer Admission No)";
+    };
+    assessmentRating: Enum(AssessmentScale) {
+        caption = "Rubric Scale (Emerging, Progressing, Proficient, Exemplary)";
+        default = Proficient;
+    };
+    qualitativeNarrativeRemark: String(250) {
+        caption = "Teacher / Self Qualitative Narrative Observation";
+    };
+    observationDate: Date {
+        caption = "Observation Timestamp";
+    };
+
+    primaryKey(entryId);
+}
+
+tablelogic HolisticProgressEntryLogic for HolisticProgressEntry {
+    onInsert(rec, ctx) {
+        if (!rec.entryId || rec.entryId.trim().length === 0) {
+            rec.entryId = `HPC-${rec.studentAdmissionNo}-${Date.now().toString().slice(-6)}`;
+        }
+        if (!rec.observationDate) {
+            rec.observationDate = new Date().toISOString().slice(0, 10);
+        }
+    }
+}
+
+// -----------------------------------------------------------------------------
+// 4. Daily Attendance Register (CBSE Rule 13.1 Compliance)
+// -----------------------------------------------------------------------------
+
+table StudentAttendanceRecord {
+    caption = "Daily Student Attendance Register";
+
+    recordId: String(50) {
+        caption = "Record ID (AdmissionNo + Date)";
+    };
+    studentAdmissionNo: String(30) {
+        caption = "Student Admission No.";
+        relation = Student.admissionNo;
+    };
+    attendanceDate: Date {
+        caption = "Date of Roll-Call";
+    };
+    isPresent: Boolean {
+        caption = "Present in Class";
+        default = true;
+    };
+    isExcusedLeave: Boolean {
+        caption = "Sanctioned Medical / Family Leave";
+        default = false;
+    };
+    absenceReason: String(100) {
+        caption = "Absence Justification";
+    };
+
+    primaryKey(recordId);
+}
+
+tablelogic StudentAttendanceRecordLogic for StudentAttendanceRecord {
+    onInsert(rec, ctx) {
+        if (!rec.recordId || rec.recordId.trim().length === 0) {
+            rec.recordId = `${rec.studentAdmissionNo}-${rec.attendanceDate}`;
+        }
+    }
+}
+
+// -----------------------------------------------------------------------------
+// 5. Codeunit: AcademicAssessmentEngine
+// -----------------------------------------------------------------------------
+
+codeunit AcademicAssessmentEngine {
+    CalculateCbseRule13Attendance(admissionNo: string): any {
+        const student = Student.require(admissionNo, "Student not found: " + admissionNo);
+        const attendanceLogs = StudentAttendanceRecord.findMany({
+            where: { studentAdmissionNo: admissionNo }
+        });
+
+        const totalDays = attendanceLogs.length;
+        if (totalDays === 0) {
+            return { admissionNo: admissionNo, aggregatePct: "100.00", isEligibleForBoard: true };
+        }
+
+        let presentDays = 0;
+        for (let i = 0; i < totalDays; i++) {
+            if (attendanceLogs[i].isPresent) {
+                presentDays++;
+            }
+        }
+
+        const pct = ctx.decimal(presentDays).div(ctx.decimal(totalDays)).mul(100).round(2);
+        const isEligible = pct.gte(75.00);
+
+        if (!isEligible) {
+            ctx.ui.message(`WARNING: Student ${student.fullName} has ${pct.toString()}% attendance (< 75.00% mandatory under CBSE Rule 13.1). Board LOC condonation required.`);
+        } else {
+            ctx.ui.message(`Student ${student.fullName} has ${pct.toString()}% attendance. Board examination eligibility cleared.`);
+        }
+
+        return {
+            admissionNo: admissionNo,
+            totalSessionDays: totalDays,
+            daysPresent: presentDays,
+            aggregatePct: pct.toString(),
+            isEligibleForBoard: isEligible
+        };
+    }
+
+    GenerateHolisticCardSummary(admissionNo: string, academicYearCode: string): any {
+        const student = Student.require(admissionNo, "Student not found.");
+        const entries = HolisticProgressEntry.findMany({
+            where: {
+                studentAdmissionNo: admissionNo,
+                academicYearCode: academicYearCode
+            }
+        });
+
+        let teacherCount = 0;
+        let selfCount = 0;
+        let peerCount = 0;
+        let parentCount = 0;
+
+        for (let i = 0; i < entries.length; i++) {
+            const role = entries[i].evaluatorType;
+            if (role === "Teacher") teacherCount++;
+            else if (role === "StudentSelf") selfCount++;
+            else if (role === "Peer") peerCount++;
+            else if (role === "Parent") parentCount++;
+        }
+
+        const summary = {
+            student: student.fullName,
+            admissionNo: admissionNo,
+            academicYear: academicYearCode,
+            totalAssessments: entries.length,
+            teacherObservations: teacherCount,
+            selfReflections: selfCount,
+            peerEvaluations: peerCount,
+            parentFeedbackEntries: parentCount,
+            isComplete360: (teacherCount > 0 && selfCount > 0 && peerCount > 0 && parentCount > 0)
+        };
+
+        ctx.ui.message(`NEP 2020 PARAKH 360° HPC compiled for ${student.fullName}: ${entries.length} qualitative observations across all stakeholders.`);
+        return summary;
+    }
+}
+
+// -----------------------------------------------------------------------------
+// 6. UI Pages: Academics & Examination
+// -----------------------------------------------------------------------------
+
+page ExamTermList for ExamTerm {
+    pageType = Worksheet;
+    caption = "Board Examination Terms";
+
+    layout {
+        area(Content) {
+            repeater(TermGrid) {
+                field(termCode);
+                field(academicYearCode);
+                field(termName);
+                field(weightagePercentage);
+                field(isLocked);
+            }
+        }
+    }
+}
+
+page BoardSubjectList for BoardSubject {
+    pageType = Worksheet;
+    caption = "Board Curriculum Subject Directory";
+
+    layout {
+        area(Content) {
+            repeater(SubjectGrid) {
+                field(subjectCode);
+                field(subjectName);
+                field(isSkillSubject);
+                field(theoryMaxMarks);
+                field(practicalMaxMarks);
+                field(totalMaxMarks);
+            }
+        }
+    }
+}
+
+page StudentExamScoreWorksheet for StudentExamScore {
+    pageType = Worksheet;
+    caption = "Student Examination Marks Entry & CBSE Grading";
+
+    layout {
+        area(Content) {
+            repeater(ScoreGrid) {
+                field(scoreId);
+                field(studentAdmissionNo);
+                field(termCode);
+                field(subjectCode);
+                field(theoryMarksObtained);
+                field(practicalMarksObtained);
+                field(totalMarksObtained);
+                field(boardGrade);
+                field(isAbsent);
+            }
+        }
+    }
+}
+
+page CompetencyMasterList for CompetencyMaster {
+    pageType = Worksheet;
+    caption = "NEP 2020 PARAKH Competency Library";
+
+    layout {
+        area(Content) {
+            repeater(CompetencyGrid) {
+                field(competencyCode);
+                field(academicStage);
+                field(domainArea);
+                field(learningOutcomeTitle);
+                field(rubricGuideline);
+                field(isActive);
+            }
+        }
+    }
+}
+
+page HolisticProgressWorksheet for HolisticProgressEntry {
+    pageType = Worksheet;
+    caption = "360-Degree Holistic Progress Card Entries";
+
+    layout {
+        area(Content) {
+            repeater(HpcGrid) {
+                field(entryId);
+                field(studentAdmissionNo);
+                field(competencyCode);
+                field(evaluatorType);
+                field(assessmentRating);
+                field(qualitativeNarrativeRemark);
+                field(observationDate);
+            }
+        }
+    }
+}
+
+page StudentAttendanceWorksheet for StudentAttendanceRecord {
+    pageType = Worksheet;
+    caption = "Daily Attendance Roll-Call Register";
+
+    layout {
+        area(Content) {
+            repeater(AttendanceGrid) {
+                field(recordId);
+                field(studentAdmissionNo);
+                field(attendanceDate);
+                field(isPresent);
+                field(isExcusedLeave);
+                field(absenceReason);
+            }
+        }
+    }
+}

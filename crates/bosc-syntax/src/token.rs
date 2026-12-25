@@ -1,16 +1,29 @@
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub struct Span {
-    pub start: usize,
-    pub end: usize,
-    pub line: usize,
-    pub column: usize,
+    pub start: u32,
+    pub end: u32,
+    pub line: u32,
+    pub column: u32,
 }
 
 impl Span {
-    pub fn new(start: usize, end: usize, line: usize, column: usize) -> Self {
+    pub const fn new(start: u32, end: u32, line: u32, column: u32) -> Self {
         Self { start, end, line, column }
+    }
+
+    pub fn from_usize(start: usize, end: usize, line: usize, column: usize) -> Self {
+        Self {
+            start: start.min(u32::MAX as usize) as u32,
+            end: end.min(u32::MAX as usize) as u32,
+            line: line.min(u32::MAX as usize) as u32,
+            column: column.min(u32::MAX as usize) as u32,
+        }
+    }
+
+    pub const fn byte_range(self) -> std::ops::Range<usize> {
+        self.start as usize..self.end as usize
     }
 }
 
@@ -32,7 +45,10 @@ pub enum TokenKind {
     View,
     Query,
     Report,
+    ReportExtension,
     CustomMetadata,
+    Job,
+    WasmPlugin,
     PermissionSet,
     Elements,
     Dataitem,
@@ -76,7 +92,7 @@ pub enum TokenKind {
     Ident(String),
     StringLit(String),
     IntLit(i64),
-    FloatLit(f64),
+    DecimalLit(String),
 
     // Symbols & Operators
     OpenBrace,      // {
@@ -113,6 +129,9 @@ pub enum TokenKind {
     Ampersand,      // &
     Caret,          // ^
     Tilde,          // ~
+
+    // Recoverable lexer error token (emitted only in lossy mode)
+    Error(String),
 
     // End of File
     Eof,

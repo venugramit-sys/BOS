@@ -31,7 +31,7 @@ export const RUNTIME_SPECIFIERS = [
   'svelte/attachments',
 ]
 const PAGE_KIT = '@bos/page-kit'
-const PAGE_KIT_ENTRY = path.resolve(root, 'src/lib/page-kit/index.js')
+const PAGE_KIT_ENTRY = path.resolve(root, 'src/lib/bos-ui/page-kit/index.js')
 
 const entryName = (spec) => 'bos-rt-' + spec.replace(/[^a-z0-9]+/gi, '-')
 
@@ -52,14 +52,41 @@ function importMapOf(bundle) {
     const spec = RUNTIME_SPECIFIERS.find((s) => entryName(s) === chunk.name)
     if (spec) imports[spec] = `/${chunk.fileName}`
   }
+  if (imports['svelte']) imports['@bos/runtime/svelte'] = imports['svelte']
+  if (imports['svelte/internal/client']) imports['@bos/runtime/svelte-client'] = imports['svelte/internal/client']
+  if (imports[PAGE_KIT]) imports['@bos/runtime/page-kit'] = imports[PAGE_KIT]
   return imports
+}
+
+// CSP `script-src` hash sources for every inline <script> of the built HTML entries (the import map).
+// Written to dist/bos-runtime/csp.json and dist/bos-runtime/csp-script-hashes.txt; the deployment passes
+// the latter to Caddy as BOS_CSP_SCRIPT_HASHES so script-src needs no 'unsafe-inline'.
+function inlineScriptHashes(outDir) {
+  const hashes = new Set()
+  for (const file of fs.readdirSync(outDir).filter((f) => f.endsWith('.html'))) {
+    const html = fs.readFileSync(path.join(outDir, file), 'utf8')
+    for (const m of html.matchAll(/<script\b(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/gi)) {
+      hashes.add(`'sha256-${crypto.createHash('sha256').update(m[1], 'utf8').digest('base64')}'`)
+    }
+  }
+  return [...hashes].sort()
 }
 
 function bosRuntimePlugin() {
   let imports = null
+  let outDir = path.resolve(root, 'dist')
   return {
     name: 'bos-page-runtime',
     apply: 'build',
+    configResolved(config) {
+      outDir = path.resolve(config.root, config.build.outDir)
+    },
+    closeBundle() {
+      const scriptHashes = inlineScriptHashes(outDir)
+      fs.mkdirSync(path.join(outDir, 'bos-runtime'), { recursive: true })
+      fs.writeFileSync(path.join(outDir, 'bos-runtime/csp.json'), JSON.stringify({ scriptHashes }, null, 2))
+      fs.writeFileSync(path.join(outDir, 'bos-runtime/csp-script-hashes.txt'), scriptHashes.join(' '))
+    },
     generateBundle(_options, bundle) {
       imports = importMapOf(bundle)
       const missing = [...RUNTIME_SPECIFIERS, PAGE_KIT].filter((s) => !imports[s])
@@ -81,11 +108,20 @@ function bosRuntimePlugin() {
     },
     transformIndexHtml: {
       order: 'post',
-      handler(_html, ctx) {
+      handler(html, ctx) {
         const map = ctx.bundle ? importMapOf(ctx.bundle) : imports
-        if (!map) return
+        let cleaned = html
+        if (ctx.filename && ctx.filename.replace(/\\/g, '/').endsWith('/index.html')) {
+          cleaned = cleaned
+            .replace(/<link rel="stylesheet"[^>]*monaco[^>]*>\r?\n?/gi, '')
+            .replace(/<link rel="modulepreload"[^>]*monaco[^>]*>\r?\n?/gi, '')
+        }
+        if (!map) return cleaned
         // Must precede every module script of the page.
-        return [{ tag: 'script', attrs: { type: 'importmap' }, children: JSON.stringify({ imports: map }), injectTo: 'head-prepend' }]
+        return {
+          html: cleaned,
+          tags: [{ tag: 'script', attrs: { type: 'importmap' }, children: JSON.stringify({ imports: map }), injectTo: 'head-prepend' }],
+        }
       },
     },
   }
@@ -172,6 +208,15 @@ function bosPagesDevPlugin() {
 
 // https://vite.dev/config/
 export default defineConfig({
+  optimizeDeps: {
+    entries: [
+      path.resolve(root, 'index.html'),
+      path.resolve(root, 'showcase.html'),
+      path.resolve(root, 'api-studio.html'),
+      path.resolve(root, 'dev-studio.html'),
+    ],
+    exclude: ['lucide-svelte', '@lucide/svelte'],
+  },
   plugins: [
     tailwindcss(),
     svelte(),
@@ -210,6 +255,7 @@ export default defineConfig({
   },
   build: {
     target: 'es2022',
+    modulePreload: false,
     rollupOptions: {
       input: {
         main: path.resolve(root, 'index.html'),
@@ -224,6 +270,16 @@ export default defineConfig({
       output: {
         entryFileNames: (chunk) =>
           chunk.name.startsWith('bos-rt-') || chunk.name === 'bos-page-kit' ? 'bos-runtime/[name]-[hash].js' : 'assets/[name]-[hash].js',
+        chunkFileNames: 'assets/[name]-[hash].js',
+        manualChunks(id) {
+          const norm = id.replace(/\\/g, '/');
+          if (norm.includes('node_modules/monaco-editor')) {
+            return 'monaco-editor';
+          }
+          if (norm.includes('node_modules/prettier')) {
+            return 'vendor-studio-prettier';
+          }
+        },
       },
     },
   },

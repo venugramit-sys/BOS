@@ -15,6 +15,7 @@ enum ApiKeyStatus {
 
 enum AuthProviderType {
     extensible = true;
+    OIDC;
     Google;
     Microsoft;
     Okta;
@@ -33,27 +34,39 @@ table ApiKey {
     dataPerCompany = false;
 
     id: UUID {
+        caption = "ID";
         default = auto();
     };
     name: String(100) {
+        caption = "Name";
         notNull = true;
     };
     keyPrefix: String(16) {
+        caption = "Key Prefix";
         notNull = true;
     };
     keyHash: String(64) {
+        caption = "Key Hash";
         notNull = true;
         unique = true;
     };
     scopes: String(255) {
+        caption = "Scopes";
         default = "api:read";
     };
-    expiresAt: DateTime;
-    lastUsedAt: DateTime;
+    expiresAt: DateTime {
+        caption = "Expires At";
+    };
+    lastUsedAt: DateTime {
+        caption = "Last Used At";
+    };
     status: Enum(ApiKeyStatus) {
+        caption = "Status";
         default = "Active";
     };
-    createdBy: String(50);
+    createdBy: String(50) {
+        caption = "Created By";
+    };
 
     primaryKey(id);
     key(keyHash);
@@ -66,25 +79,64 @@ table ExternalAuthProvider {
     dataPerCompany = false;
 
     providerId: String(30) {
+        caption = "Provider ID";
         notNull = true;
         unique = true;
     };
     name: String(100) {
+        caption = "Name";
         notNull = true;
     };
     providerType: Enum(AuthProviderType) {
-        default = "Google";
+        caption = "Provider Type";
+        default = "OIDC";
     };
-    issuerUrl: String(255);
+    issuerUrl: String(500) {
+        caption = "Issuer URL";
+    };
+    authorizationEndpoint: String(500) {
+        caption = "Authorization Endpoint";
+    };
+    tokenEndpoint: String(500) {
+        caption = "Token Endpoint";
+    };
+    jwksUri: String(500) {
+        caption = "JWKS URI";
+    };
     clientId: String(255) {
+        caption = "Client ID";
         notNull = true;
     };
-    clientSecretHash: String(255);
+    clientSecret: String(500) {
+        caption = "Client Secret";
+    };
+    clientSecretHash: String(255) {
+        caption = "Client Secret Hash";
+    };
+    scopes: String(250) {
+        caption = "OIDC Scopes";
+        default = "openid profile email";
+    };
+    allowedDomains: String(500) {
+        caption = "Allowed Email Domains";
+    };
+    enforceSso: Boolean {
+        caption = "Enforce SSO Only (Disable Password)";
+        default = false;
+    };
+    defaultRoleCode: String(50) {
+        caption = "Default JIT Role";
+    };
+    iconName: String(50) {
+        caption = "Icon Name";
+    };
     isEnabled: Boolean {
+        caption = "Is Enabled";
         default = true;
     };
     allowJitProvisioning: Boolean {
-        default = true;
+        caption = "Allow JIT Provisioning";
+        default = false;
     };
 
     primaryKey(providerId);
@@ -97,17 +149,23 @@ table ServiceAccount {
     dataPerCompany = false;
 
     code: String(50) {
+        caption = "Code";
         notNull = true;
         unique = true;
     };
     name: String(100) {
+        caption = "Name";
         notNull = true;
     };
-    description: String(255);
+    description: String(255) {
+        caption = "Description";
+    };
     defaultRoleCode: String(30) {
+        caption = "Default Role Code";
         relation = Role.code;
     };
     isActive: Boolean {
+        caption = "Active";
         default = true;
     };
 
@@ -124,7 +182,21 @@ tablelogic ApiKeyLogic for ApiKey {
             throw new Error("Validation Failed: API Key requires a descriptive 'name'.");
         }
         if (!rec.keyHash) {
-            throw new Error("Validation Failed: API Key requires 'keyHash'.");
+            const rawSecret = ctx.crypto.randomBytes(32).toHex();
+            const fullKey = `bos_live_${rawSecret}`;
+            if (!rec.keyPrefix || String(rec.keyPrefix).trim().length === 0) {
+                rec.keyPrefix = `bos_live_${rawSecret.substring(0, 7)}`;
+            }
+            rec.keyHash = ctx.crypto.sha256(fullKey);
+            if (!rec.status) {
+                rec.status = "Active";
+            }
+            if (!rec.createdBy) {
+                rec.createdBy = (ctx.user && ctx.user.id) || "admin";
+            }
+            if (ctx.ui && typeof ctx.ui.notify === "function") {
+                ctx.ui.notify("info", `Generated API Key (copy once): ${fullKey}`);
+            }
         }
     }
 
@@ -220,7 +292,9 @@ codeunit IntegrationManager {
         }
 
         const keyHash = ctx.crypto.sha256(String(k).trim());
-        const keyRecords = ApiKey.find({ keyHash: keyHash }) || [];
+        const keyRecords = (typeof ApiKey.findMany === "function"
+            ? ApiKey.findMany({ where: { keyHash: keyHash }, take: 1 })
+            : ApiKey.find({ keyHash: keyHash })) || [];
         if (keyRecords.length === 0) {
             return { valid: false, reason: "KEY_NOT_FOUND" };
         }
@@ -230,12 +304,16 @@ codeunit IntegrationManager {
             return { valid: false, reason: `KEY_${keyRecord.status.toUpperCase()}` };
         }
 
-        if (keyRecord.expiresAt && new Date(keyRecord.expiresAt) <= new Date()) {
+        const now = new Date();
+        if (keyRecord.expiresAt && new Date(keyRecord.expiresAt) <= now) {
             ApiKey.update(keyRecord.id, { status: "Expired" });
             return { valid: false, reason: "KEY_EXPIRED" };
         }
 
-        ApiKey.update(keyRecord.id, { lastUsedAt: new Date().toISOString() });
+        const lastUsedMs = keyRecord.lastUsedAt ? new Date(keyRecord.lastUsedAt).getTime() : 0;
+        if (!lastUsedMs || (now.getTime() - lastUsedMs) >= 60000) {
+            ApiKey.update(keyRecord.id, { lastUsedAt: now.toISOString() });
+        }
 
         return {
             valid: true,
@@ -267,8 +345,9 @@ codeunit IntegrationManager {
 // ----------------------------------------------------------------------------
 
 page ApiKeyList for ApiKey {
-    pageType = List;
+    pageType = Worksheet;
     caption = "API Keys";
+    cardPage = ApiKeyCard;
 
     layout {
         area(Content) {
@@ -334,6 +413,24 @@ page ApiKeyCard for ApiKey {
 
     actions {
         area(Processing) {
+            action(GenerateKeyAction) {
+                caption = "Generate API Key";
+                icon = "KeyRound";
+                promotes = true;
+                onAction(rec, ctx) {
+                    const keyName = (rec && rec.name) ? rec.name : `API Key ${Date.now()}`;
+                    const res = ctx.call("IntegrationManager", "GenerateApiKey", {
+                        name: keyName,
+                        scopes: (rec && rec.scopes) || "api:read",
+                        expiryDays: 365,
+                        createdBy: (ctx.user && ctx.user.id) || "admin"
+                    });
+                    if (res && res.apiKey) {
+                        ctx.ui.notify("success", `Generated Key: ${res.apiKey}`);
+                    }
+                    return res;
+                }
+            }
             action(RevokeKeyAction) {
                 caption = "Revoke API Key";
                 icon = "Trash";
@@ -348,7 +445,8 @@ page ApiKeyCard for ApiKey {
 }
 
 page ExternalAuthProviderList for ExternalAuthProvider {
-    pageType = List;
+    pageType = Worksheet;
+    cardPage = ExternalAuthProviderCard;
     caption = "External Identity Providers";
 
     layout {
@@ -397,8 +495,36 @@ page ExternalAuthProviderCard for ExternalAuthProvider {
                 field(issuerUrl) {
                     caption = "OIDC Issuer / Metadata URL";
                 }
+                field(authorizationEndpoint) {
+                    caption = "Authorization Endpoint";
+                }
+                field(tokenEndpoint) {
+                    caption = "Token Endpoint";
+                }
+                field(jwksUri) {
+                    caption = "JWKS URI";
+                }
                 field(clientId) {
-                    caption = "OAuth / SAML Client ID";
+                    caption = "OAuth / OIDC Client ID";
+                }
+                field(clientSecret) {
+                    caption = "OAuth Client Secret";
+                    style = "password";
+                }
+                field(scopes) {
+                    caption = "OIDC Scopes";
+                }
+                field(allowedDomains) {
+                    caption = "Allowed Email Domains (HRD)";
+                }
+                field(enforceSso) {
+                    caption = "Enforce SSO Only (Disable Password)";
+                }
+                field(defaultRoleCode) {
+                    caption = "Default JIT Role";
+                }
+                field(iconName) {
+                    caption = "Icon Name";
                 }
                 field(isEnabled) {
                     caption = "Enabled For Sign In";
@@ -412,7 +538,8 @@ page ExternalAuthProviderCard for ExternalAuthProvider {
 }
 
 page ServiceAccountList for ServiceAccount {
-    pageType = List;
+    pageType = Worksheet;
+    cardPage = ServiceAccountCard;
     caption = "Service Accounts";
 
     layout {

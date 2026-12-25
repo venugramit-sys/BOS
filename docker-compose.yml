@@ -9,6 +9,26 @@ services:
   # ----------------------------------------------------------------------------
   # BOS Backend Runtime Engine & Static UI
   # ----------------------------------------------------------------------------
+  bos-bootstrap:
+    image: bos/business-operating-system:latest
+    container_name: bos_bootstrap
+    restart: "no"
+    entrypoint: ["/bin/sh", "/usr/local/bin/bos-bootstrap.sh"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      - DATABASE_OWNER_URL=postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}@postgres:5432/${POSTGRES_DB:-bos_prod}
+      - POSTGRES_APP_USER=${POSTGRES_APP_USER:-bos_app}
+      # First admin is created via one-time setup token / `bosc setup` — never bake BOS_ADMIN_PASSWORD.
+      - BOS_STORAGE_STRATEGY=${BOS_STORAGE_STRATEGY:-shared_rls}
+      - TZ=Asia/Kolkata
+    volumes:
+      - ./scripts/cloud/bos-bootstrap.sh:/usr/local/bin/bos-bootstrap.sh:ro
+      - ./packages:/home/bos/app/packages:ro
+    networks:
+      - bos_network
+
   bos-app:
     build:
       context: .
@@ -19,12 +39,22 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-    ports:
-      - "3000:3000"
-    # NOTE: the app reads its DB connection from nodes/docker.toml (baked into the image); those
-    # credentials must match the postgres service below. Secrets management (OpenBao) comes in a later phase.
+      pgbouncer:
+        condition: service_started
+      bos-bootstrap:
+        condition: service_completed_successfully
+    expose:
+      - "3000"
+    # Non-superuser application role via PgBouncer transaction pooler (SCL-01 / I01),
+    # with owner URL direct to PostgreSQL for DDL migrations & LISTEN/NOTIFY.
+    # Passwords must be provided via .env (SEC-11 / PLT-01 zero baked secrets).
     environment:
-      - DATABASE_URL=postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-bos_secure_pass_2026}@postgres:5432/${POSTGRES_DB:-bos_prod}
+      - BOS_ENV=production
+      - DATABASE_URL=postgres://${POSTGRES_APP_USER:-bos_app}:${POSTGRES_APP_PASSWORD:?POSTGRES_APP_PASSWORD must be set in .env}@pgbouncer:6432/${POSTGRES_DB:-bos_prod}
+      - DATABASE_APP_URL=postgres://${POSTGRES_APP_USER:-bos_app}:${POSTGRES_APP_PASSWORD:?POSTGRES_APP_PASSWORD must be set in .env}@pgbouncer:6432/${POSTGRES_DB:-bos_prod}
+      - DATABASE_OWNER_URL=postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}@postgres:5432/${POSTGRES_DB:-bos_prod}
+      - DATABASE_LISTEN_URL=postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}@postgres:5432/${POSTGRES_DB:-bos_prod}
+      - BOS_CORS_ORIGINS=https://${DOMAIN_NAME:-localhost},http://${DOMAIN_NAME:-localhost}
       - PORT=3000
       - RUST_LOG=info
       - TZ=Asia/Kolkata
@@ -41,21 +71,24 @@ services:
       - bos_network
 
   # ----------------------------------------------------------------------------
-  # PostgreSQL 16 Enterprise Database
+  # PostgreSQL 18 Enterprise Database (Native Async I/O + Multitenancy RLS)
   # ----------------------------------------------------------------------------
   postgres:
-    image: postgres:16-alpine
+    image: postgres:18-alpine
     container_name: bos_postgres
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-postgres}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-bos_secure_pass_2026}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}
       POSTGRES_DB: ${POSTGRES_DB:-bos_prod}
+      POSTGRES_APP_PASSWORD: ${POSTGRES_APP_PASSWORD:?POSTGRES_APP_PASSWORD must be set in .env}
+      PGDATA: /var/lib/postgresql/data
       TZ: Asia/Kolkata
     volumes:
       - postgres_data:/var/lib/postgresql/data
       - ./scripts/cloud/postgres-tuning.conf:/etc/postgresql/postgresql.conf:ro
-    command: postgres -c config_file=/etc/postgresql/postgresql.conf
+      - ./scripts/cloud/init-db.sh:/docker-entrypoint-initdb.d/init-db.sh:ro
+    command: postgres -c config_file=/etc/postgresql/postgresql.conf -c listen_addresses=*
     ports:
       # Expose only to localhost for security (never expose 5432 to public internet)
       - "127.0.0.1:5432:5432"
@@ -65,6 +98,37 @@ services:
       timeout: 5s
       retries: 5
       start_period: 10s
+    networks:
+      - bos_network
+
+  # ----------------------------------------------------------------------------
+  # PgBouncer Connection Pooler (SCL-01 / I01: Transaction Mode)
+  # ----------------------------------------------------------------------------
+  pgbouncer:
+    image: edoburu/pgbouncer:v1.26.1-p0
+    container_name: bos_pgbouncer
+    restart: unless-stopped
+    environment:
+      - DB_USER=${POSTGRES_APP_USER:-bos_app}
+      - DB_PASSWORD=${POSTGRES_APP_PASSWORD:?POSTGRES_APP_PASSWORD must be set in .env}
+      - DB_HOST=postgres
+      - DB_PORT=5432
+      - DB_NAME=${POSTGRES_DB:-bos_prod}
+      - LISTEN_PORT=6432
+      - POOL_MODE=transaction
+      - MAX_CLIENT_CONN=1000
+      - DEFAULT_POOL_SIZE=25
+      - MIN_POOL_SIZE=5
+      - RESERVE_POOL_SIZE=5
+      - MAX_DB_CONNECTIONS=50
+      - MAX_PREPARED_STATEMENTS=200
+      - AUTH_TYPE=scram-sha-256
+      - IGNORE_STARTUP_PARAMETERS=extra_float_digits
+    expose:
+      - "6432"
+    depends_on:
+      postgres:
+        condition: service_healthy
     networks:
       - bos_network
 
@@ -94,14 +158,14 @@ services:
   # Automated Backup Runner (Daily Encrypted Snapshots to S3/EOS)
   # ----------------------------------------------------------------------------
   backup:
-    image: postgres:16-alpine
+    image: postgres:18-alpine
     container_name: bos_backup
     restart: unless-stopped
     environment:
       - PGHOST=postgres
       - PGPORT=5432
       - PGUSER=${POSTGRES_USER:-postgres}
-      - PGPASSWORD=${POSTGRES_PASSWORD:-bos_secure_pass_2026}
+      - PGPASSWORD=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}
       - PGDATABASE=${POSTGRES_DB:-bos_prod}
       - BACKUP_RETENTION_DAYS=30
       - S3_ENDPOINT=${S3_ENDPOINT:-https://s3.ap-south-1.amazonaws.com}

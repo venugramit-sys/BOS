@@ -1,0 +1,170 @@
+enum ProofStatus {
+    Open;
+    Posted;
+}
+
+table ProofDoc {
+    caption = "Proof Document";
+    tableType = Document;
+
+    code: String(20) {
+        caption = "Code";
+        notNull = true;
+        series = "PROOF";
+    };
+    status: Enum(ProofStatus) {
+        caption = "Status";
+    };
+    amount: Decimal {
+        caption = "Amount";
+    };
+    note: String(100) {
+        caption = "Note";
+    };
+
+    primaryKey(code);
+}
+
+tablelogic ProofDocLogic for ProofDoc {
+    onInsert(rec, ctx) {
+        rec.note = "opened";
+        if (!rec.status) {
+            rec.status = "Open";
+        }
+    }
+}
+
+codeunit ProofPost {
+    procedure post(code: String): boolean {
+        const row = ProofDoc.get(code);
+        if (!row) {
+            throw new Error("Proof document not found");
+        }
+        row.note = "posted";
+        ProofDoc.modify(row);
+        return true;
+    }
+}
+
+statemachine ProofFlow for ProofDoc.status {
+    initial state Open {
+        allowModify: true;
+        allowDelete: true;
+    }
+    state Posted {
+        allowModify: false;
+        allowDelete: false;
+    }
+    transition post from Open to Posted;
+}
+
+tableextension ProofDocShip extends ProofDoc {
+    shipNote: String(50) {
+        caption = "Ship Note";
+    };
+}
+
+tableextension ProofDocRank extends ProofDoc {
+    rank: Integer {
+        caption = "Rank";
+    };
+}
+
+page ProofList for ProofDoc {
+    pageType = Worksheet;
+    cardPage = ProofCard;
+    caption = "Proof List";
+    layout {
+        area(Content) {
+            repeater(Lines) {
+                field(code) { caption = "Code"; }
+                field(status) { caption = "Status"; }
+                field(amount) { caption = "Amount"; }
+            }
+        }
+    }
+}
+
+page ProofDocument for ProofDoc {
+    pageType = Document;
+    caption = "Proof Document";
+    layout {
+        area(Content) {
+            group(General) {
+                caption = "General";
+                field(code) { caption = "Code"; }
+                field(status) { caption = "Status"; }
+                field(amount) { caption = "Amount"; }
+                field(note) { caption = "Note"; }
+            }
+        }
+    }
+}
+
+page ProofCard for ProofDoc {
+    pageType = Card;
+    caption = "Proof Card";
+    layout {
+        area(Content) {
+            group(General) {
+                caption = "General";
+                field(code) { caption = "Code"; }
+                field(status) { caption = "Status"; }
+                field(amount) { caption = "Amount"; }
+                field(note) { caption = "Note"; }
+            }
+        }
+    }
+}
+
+page ProofHome for ProofDoc {
+    pageType = RoleCenter;
+    caption = "Proof Home";
+    layout {
+        area(Content) {
+            part(ProofDocs; ProofList) {
+                caption = "Proof Documents";
+            }
+        }
+    }
+}
+
+pageextension ProofCardAction extends ProofCard {
+    actions {
+        action(ProofApprove) { caption = "Proof Approve"; }
+    }
+}
+
+pageextension ProofCardLayout extends ProofCard {
+    layout {
+        modify(status) { caption = "Document Status"; }
+        hide(note);
+    }
+}
+
+query ProofQuery {
+    caption = "Proof Query";
+    sourceTable: ProofDoc;
+    columns { column(code, code); }
+}
+
+view ProofView {
+    caption = "Proof View";
+    select { code }
+    from ProofDoc
+}
+
+report ProofReport {
+    caption = "Proof Report";
+    dataset: ProofDoc;
+}
+
+permissionset USER {
+    caption = "Proof User";
+    permissions = {
+        ProofDoc = RIM;
+        NoSeries = R;
+        NoSeriesLine = RM;
+    };
+    execute = [NumberSeriesManagement, NoSeriesManagement, ProofPost, ProofReport];
+}

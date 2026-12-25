@@ -1,0 +1,11 @@
+page ProofExtList for ProofDoc {
+    pageType = Worksheet;
+    caption = "Proof Extension List";
+    layout {
+        area(Content) {
+            repeater(Lines) {
+                field(code) { caption = "Code"; }
+            }
+        }
+    }
+}

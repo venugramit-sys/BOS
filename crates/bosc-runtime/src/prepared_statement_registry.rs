@@ -6,50 +6,49 @@ use std::sync::Arc;
 use tracing::{info, warn};
 use crate::RuntimeError;
 
+fn normalize_key_part(s: &str) -> String {
+    s.bytes()
+        .filter(|b| !matches!(b, b'"' | b'_' | b' '))
+        .map(|b| (b as char).to_ascii_lowercase())
+        .collect()
+}
+
 /// High-Performance In-Memory AOT Prepared SQL Statement Registry
 #[derive(Clone, Default)]
 pub struct PreparedStatementRegistry {
     /// In-memory cache of AOT prepared SQL statements keyed by query name (lowercase)
-    statements: Arc<DashMap<String, AotPreparedStatementIR>>,
+    statements: Arc<DashMap<String, Arc<AotPreparedStatementIR>>>,
+    /// O(1) secondary index keyed by normalized `(table, kind)`
+    by_table_kind: Arc<DashMap<(String, String), Arc<AotPreparedStatementIR>>>,
 }
 
 impl PreparedStatementRegistry {
     pub fn new() -> Self {
         Self {
             statements: Arc::new(DashMap::new()),
+            by_table_kind: Arc::new(DashMap::new()),
         }
     }
 
     /// Register a verified AOT prepared statement
     pub fn register(&self, stmt: AotPreparedStatementIR) {
         let key = stmt.name.to_ascii_lowercase();
-        self.statements.insert(key, stmt);
+        let tk = (normalize_key_part(&stmt.table), normalize_key_part(&stmt.kind));
+        let shared = Arc::new(stmt);
+        self.by_table_kind.insert(tk, Arc::clone(&shared));
+        self.statements.insert(key, shared);
     }
 
-    /// Lookup a prepared statement by exact name
-    pub fn get(&self, name: &str) -> Option<AotPreparedStatementIR> {
+    /// Lookup a prepared statement by exact name (zero-clone Arc handle)
+    pub fn get(&self, name: &str) -> Option<Arc<AotPreparedStatementIR>> {
         let key = name.to_ascii_lowercase();
-        self.statements.get(&key).map(|v| v.value().clone())
+        self.statements.get(&key).map(|v| Arc::clone(v.value()))
     }
 
     /// Lookup a prepared statement by table name and kind (e.g. "User", "get_by_id" or "insert")
-    pub fn get_table_kind(&self, table: &str, kind: &str) -> Option<AotPreparedStatementIR> {
-        let direct_key = format!("{}_{}", table, kind).to_ascii_lowercase();
-        if let Some(stmt) = self.statements.get(&direct_key) {
-            return Some(stmt.value().clone());
-        }
-
-        // Try PascalCase / snake_case variants
-        let table_clean = table.replace(['"', '_', ' '], "");
-        let kind_clean = kind.replace(['"', '_', ' '], "");
-        for item in self.statements.iter() {
-            let item_tbl = item.table.replace(['"', '_', ' '], "");
-            let item_kind = item.kind.replace(['"', '_', ' '], "");
-            if item_tbl.eq_ignore_ascii_case(&table_clean) && item_kind.eq_ignore_ascii_case(&kind_clean) {
-                return Some(item.value().clone());
-            }
-        }
-        None
+    pub fn get_table_kind(&self, table: &str, kind: &str) -> Option<Arc<AotPreparedStatementIR>> {
+        let tk = (normalize_key_part(table), normalize_key_part(kind));
+        self.by_table_kind.get(&tk).map(|v| Arc::clone(v.value()))
     }
 
     /// Check if a prepared statement exists in registry
@@ -60,6 +59,36 @@ impl PreparedStatementRegistry {
     /// Total count of loaded prepared statements
     pub fn count(&self) -> usize {
         self.statements.len()
+    }
+
+    /// Clear all cached AOT prepared statements (e.g. on database switch).
+    pub fn clear(&self) {
+        self.statements.clear();
+        self.by_table_kind.clear();
+    }
+
+    /// Remove cached AOT prepared statements for a single table (e.g. before drop/alter).
+    pub fn invalidate_table(&self, table: &str) {
+        let norm = normalize_key_part(table);
+        self.by_table_kind.retain(|(t, _), _| t != &norm);
+        self.statements.retain(|_, stmt| normalize_key_part(&stmt.table) != norm);
+    }
+
+    /// Regenerate and register AOT prepared statements for a slice of compiled tables.
+    pub fn register_tables(
+        &self,
+        generator: &bosc_codegen_db::PostgresGenerator,
+        tables: &[bosc_ir::TableIR],
+    ) -> usize {
+        for table in tables {
+            self.invalidate_table(&table.name);
+        }
+        let stmts = generator.generate_aot_prepared_queries(tables);
+        let count = stmts.len();
+        for stmt in stmts {
+            self.register(stmt);
+        }
+        count
     }
 
     /// Scan directory, load all prepared_queries.json files, and register statements into memory

@@ -1,0 +1,88 @@
+// ============================================================================
+// Matrix register sample: row_groups + column_groups (up to two nested sub_groups levels).
+// Layer-1 rebind BLOCKED until bos.sales / GST packages exist (D3 gate).
+// Then: SampleMatrixLine → Sales Invoice Line (or GST outward) mapping region/month/amount.
+// ============================================================================
+
+table SampleMatrixLine {
+    caption = "Sample Matrix Line";
+
+    entryNo: Integer {
+        caption = "Entry No.";
+        autoIncrement = true;
+    };
+    region: String(40) {
+        caption = "Region";
+        notNull = true;
+    };
+    monthCode: String(7) {
+        caption = "Month";
+        notNull = true;
+    };
+    amount: Decimal {
+        caption = "Amount";
+        default = 0.00;
+    };
+
+    primaryKey(entryNo);
+}
+
+report MatrixRegisterSample for SampleMatrixLine {
+    caption: "Matrix Register Sample";
+    usageCategory: ReportsAndAnalysis;
+    defaultLayout: "MatrixPDF";
+    processingOnly: false;
+
+    dataset {
+        dataitem Lines from table SampleMatrixLine {
+            requestFilterFields: region, monthCode;
+            sorting: region asc, monthCode asc;
+            column(region; region) { includeCaption: true; }
+            column(month_code; monthCode) { includeCaption: true; }
+            column(amount; amount) { includeCaption: true; }
+        }
+    }
+
+    requestpage {
+        saveValues: true;
+        layout {
+            area(Content) {
+                group(Options) {
+                    caption: "Options";
+                    label(MatrixHint) {
+                        caption: "Crosstab: regions as rows, months as columns (one column_groups level).";
+                    }
+                }
+            }
+        }
+    }
+
+    rendering {
+        layout(MatrixPDF) {
+            layoutType: BosLayout;
+            caption: "Matrix PDF";
+            bands {
+                band(PageHeader) {
+                    height: 12mm;
+                    controls {
+                        textbox Title {
+                            x: 0mm; y: 0mm; width: 180mm; height: 8mm;
+                            sourceExpr: "\"Matrix Register Sample\"";
+                        }
+                    }
+                }
+                band(Detail) {
+                    height: 80mm;
+                    controls {
+                        tablix MatrixBody {
+                            x: 0mm; y: 0mm; width: 190mm; height: 70mm;
+                            // Engine pivots month_code columns; region rows via rowGroup.
+                            rowGroup: "region";
+                            // column_groups expressed via properties for designers that emit IR.
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

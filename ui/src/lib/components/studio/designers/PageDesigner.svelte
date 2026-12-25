@@ -8,10 +8,10 @@
    * The canvas is the real compiled page (design build) with real records.
    */
   import { onMount, untrack } from "svelte";
-  import { Code2, Monitor, Redo2, Smartphone, Tablet, Undo2, Maximize2, Rocket, RotateCcw, Columns2, Sparkles, UserCheck, PanelLeft, PanelRight, PanelLeftClose, PanelRightClose, Sliders, X } from "lucide-svelte";
+  import { Code2, Monitor, Smartphone, Tablet, Maximize2, Rocket, RotateCcw, Columns2, Sparkles, UserCheck, PanelLeft, PanelRight, PanelLeftClose, PanelRightClose, Sliders, X } from "lucide-svelte";
   import MonacoCodeStudio from "../code-editor/MonacoCodeStudio.svelte";
   import { Button, Banner, Spinner } from "$lib/bos-ui/index.js";
-  import { pageManifest } from "$lib/page-kit/loader.svelte.js";
+  import { pageManifest } from "$lib/bos-ui/page-kit/loader.svelte.js";
   import DesignerCanvas from "./page/DesignerCanvas.svelte";
   import LayersPanel from "./page/LayersPanel.svelte";
   import Outline from "./page/Outline.svelte";
@@ -19,7 +19,9 @@
   import PropertyPanel from "./page/PropertyPanel.svelte";
   import BreadcrumbBar from "./page/BreadcrumbBar.svelte";
   import ActionBuilderModal from "./page/ActionBuilderModal.svelte";
+  import PageTemplateModal from "./page/PageTemplateModal.svelte";
   import { PageDesignerModel } from "./page/designer-model.svelte.js";
+  import { shell } from "$lib/bos-ui/shell/index.js";
 
   let {
     pageName = "",
@@ -29,30 +31,73 @@
     onJumpToCode = null,
     mode = $bindable("design"),
     isDirty = $bindable(false),
+    previewRole = "",
     theme = "dark"
   } = $props();
 
   const model = untrack(() => new PageDesignerModel({ name: pageName, packageName, onSourceChange: (src) => onSourceChange?.(src) }));
   let leftTab = $state("layers");
-  let showLeftPanel = $state(true);
-  let showRightPanel = $state(true);
+  let showLeftPanel = $state(typeof window === "undefined" || window.innerWidth >= 768);
+  let showRightPanel = $state(typeof window === "undefined" || window.innerWidth >= 768);
   let root = $state(null);
   let viewMode = $state("design"); // "design" | "split"
   let isActionModalOpen = $state(false);
+  let isTemplateModalOpen = $state(false);
   let modalDefaultArea = $state("Processing");
   let modalDefaultGroup = $state("");
-  let simulatedPersona = $state("admin");
-
-  // Ensure property sheet is visible when an element is actively selected
+  let modalActionToEdit = $state(null);
+  let simulatedPersona = $state("");
   $effect(() => {
-    if (model.selected) {
+    simulatedPersona = previewRole || "";
+  });
+  $effect(() => {
+    if (mode === "preview") model.setMode("preview");
+    else if (mode === "design") model.setMode("develop");
+  });
+  let previewRoles = $state([]);
+  let previewContext = $state("");
+
+  $effect(() => {
+    window.__bos_preview_role = simulatedPersona || "";
+    return () => {
+      window.__bos_preview_role = "";
+    };
+  });
+
+  $effect(() => {
+    fetch("/api/node/info")
+      .then((res) => res.json())
+      .then((info) => {
+        previewContext = `${info.activeDatabase || ""} · ${shell.activeTenant?.code || shell.activeTenant?.name || ""} · ${shell.activeCompany || ""}`;
+      })
+      .catch(() => {});
+    fetch("/api/entities/Role?limit=50")
+      .then((res) => (res.ok ? res.json() : []))
+      .then((data) => {
+        const rows = Array.isArray(data) ? data : data.records || data.rows || data.data || [];
+        previewRoles = rows.map((row) => row.code || row.name || row.role).filter(Boolean);
+      })
+      .catch(() => {
+        previewRoles = [];
+      });
+  });
+
+  // Ensure docked desktop property sheet is visible when an element is selected; never auto-open mobile modal backdrop
+  $effect(() => {
+    if (model.selected && (typeof window === "undefined" || window.innerWidth >= 768)) {
       showRightPanel = true;
     }
   });
 
-  function openActionModal(area = "Processing", group = "") {
+  function openActionModal(area = "Processing", group = "", actionName = null) {
     modalDefaultArea = area || "Processing";
     modalDefaultGroup = group || "";
+    if (actionName) {
+      const act = model.compiled?.actions?.find((a) => a.name.toLowerCase() === actionName.toLowerCase());
+      modalActionToEdit = act || { name: actionName };
+    } else {
+      modalActionToEdit = null;
+    }
     isActionModalOpen = true;
   }
 
@@ -69,12 +114,26 @@
   onMount(() => {
     pageManifest.start();
     model.init(untrack(() => sourceCode));
+    const undo = () => model.undo();
+    const redo = () => model.redo();
+    window.addEventListener("bos:studio-undo", undo);
+    window.addEventListener("bos:studio-redo", redo);
     const handleOpenActionModal = (e) => {
-      openActionModal(e.detail?.area, e.detail?.group);
+      openActionModal(e.detail?.area, e.detail?.group, e.detail?.actionName);
+    };
+    const handleSelectAction = (e) => {
+      if (e.detail?.name) {
+        model.selected = `action:${e.detail.name}`;
+        showRightPanel = true;
+      }
     };
     window.addEventListener("bos:open-action-builder", handleOpenActionModal);
+    window.addEventListener("bos:select-action", handleSelectAction);
     return () => {
       window.removeEventListener("bos:open-action-builder", handleOpenActionModal);
+      window.removeEventListener("bos:select-action", handleSelectAction);
+      window.removeEventListener("bos:studio-undo", undo);
+      window.removeEventListener("bos:studio-redo", redo);
     };
   });
 
@@ -111,9 +170,24 @@
     } else if (k === "y" || (k === "z" && e.shiftKey)) {
       e.preventDefault();
       model.redo();
-    } else if (k === "s") {
-      e.preventDefault();
-      model.save();
+    }
+  }
+
+  function shellTenant() {
+    try {
+      const env = JSON.parse(localStorage.getItem("bos_environment") || "null");
+      return env?.tenantId || "";
+    } catch {
+      return "";
+    }
+  }
+
+  function shellCompany() {
+    try {
+      const env = JSON.parse(localStorage.getItem("bos_environment") || "null");
+      return env?.companyName || "";
+    } catch {
+      return "";
     }
   }
 
@@ -134,19 +208,6 @@
       <div class="font-mono text-[10px] text-slate-400">{model.objectKind} {pageName}{model.objectKind === "pageextension" ? ` → ${model.targetPage}` : ""}</div>
     </div>
 
-    <div class="inline-flex rounded-md bg-slate-100 p-0.5 dark:bg-slate-800" role="radiogroup" aria-label="Designer mode">
-      {#each [["develop", "Design"], ["preview", "Interact"]] as [id, label] (id)}
-        <button
-          type="button"
-          role="radio"
-          aria-checked={model.mode === id}
-          disabled={id === "develop" && !model.object}
-          class={"rounded px-2.5 py-1 text-xs font-semibold disabled:opacity-40 " + (model.mode === id ? "bg-white text-indigo-600 shadow-xs dark:bg-slate-950 dark:text-indigo-300" : "text-slate-600 dark:text-slate-300")}
-          onclick={() => model.setMode(id)}
-        >{label}</button>
-      {/each}
-    </div>
-
     <div class="inline-flex rounded-md border border-slate-200 dark:border-slate-700" role="radiogroup" aria-label="Preview width">
       {#each VIEWPORTS as v (v.id)}
         <button type="button" role="radio" aria-checked={model.viewport === v.id} title={v.label} aria-label={v.label} class={"p-1.5 " + (model.viewport === v.id ? "bg-indigo-50 text-indigo-600 dark:bg-indigo-950 dark:text-indigo-300" : "text-slate-500")} onclick={() => (model.viewport = v.id)}>
@@ -155,10 +216,6 @@
       {/each}
     </div>
 
-    <div class="flex items-center gap-1">
-      <button type="button" class="rounded p-1.5 text-slate-500 hover:bg-slate-100 disabled:opacity-30 dark:hover:bg-slate-800" disabled={!model.canUndo || model.busy} title="Undo (Ctrl+Z)" aria-label="Undo" onclick={() => model.undo()}><Undo2 class="size-4" /></button>
-      <button type="button" class="rounded p-1.5 text-slate-500 hover:bg-slate-100 disabled:opacity-30 dark:hover:bg-slate-800" disabled={!model.canRedo || model.busy} title="Redo (Ctrl+Y)" aria-label="Redo" onclick={() => model.redo()}><Redo2 class="size-4" /></button>
-    </div>
     {#if model.busy}<Spinner size="sm" label="Updating" />{/if}
 
     <div class="inline-flex rounded-md bg-slate-100 p-0.5 dark:bg-slate-800" role="radiogroup" aria-label="Layout view">
@@ -181,6 +238,27 @@
     </div>
 
     <div class="ml-auto flex items-center gap-1.5">
+      {#if model.hasAppliedTemplate}
+        <Button
+          size="xs"
+          variant="outline"
+          class="border-amber-300 dark:border-amber-700 bg-amber-50/70 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/60 font-medium gap-1"
+          icon={RotateCcw}
+          title="Restore Original Design (Revert applied template)"
+          onclick={() => model.restoreOriginalDesign()}
+        >
+          <span class="hidden sm:inline">Restore Design</span>
+        </Button>
+      {/if}
+      <Button
+        size="xs"
+        variant="ghost"
+        icon={Sparkles}
+        title="Page Templates & Ready-Made Archetypes"
+        onclick={() => (isTemplateModalOpen = true)}
+      >
+        <span class="hidden sm:inline">Templates</span>
+      </Button>
       <Button
         size="xs"
         variant={showLeftPanel ? "secondary" : "ghost"}
@@ -198,10 +276,6 @@
         onclick={() => (showRightPanel = !showRightPanel)}
       >
         <span class="hidden md:inline">Properties</span>
-      </Button>
-      <Button size="xs" variant="ghost" icon={Code2} onclick={() => jumpToCode()}>Full Code</Button>
-      <Button size="xs" icon={Rocket} loading={model.saving} disabled={!model.dirty || model.errors.length > 0} onclick={() => model.save()}>
-        Apply
       </Button>
     </div>
   </div>
@@ -268,22 +342,14 @@
             <span class="absolute inline-flex size-full animate-ping rounded-full bg-emerald-400 opacity-75"></span>
             <span class="relative inline-flex size-2 rounded-full bg-emerald-500"></span>
           </span>
-          Interactive Multi-Device Preview &middot; Live Draft
+          Interactive Multi-Device Preview &middot; Live Draft{previewContext ? ` · ${previewContext}` : ""}
         </span>
         <div class="flex items-center gap-2">
           <span class="text-[11px] font-semibold text-slate-500 flex items-center gap-1">
             <UserCheck class="size-3 text-indigo-500" />
             <span>Simulate Persona:</span>
           </span>
-          <select
-            class="rounded border border-slate-300 bg-white px-2 py-0.5 text-xs font-semibold text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 focus:outline-none focus:ring-1 focus:ring-indigo-500"
-            bind:value={simulatedPersona}
-          >
-            <option value="admin">System Administrator (Full Access)</option>
-            <option value="sales">Sales Representative (Orders Only)</option>
-            <option value="accountant">Financial Accountant (Posting Active)</option>
-            <option value="auditor">Auditor (Read-Only Enforced)</option>
-          </select>
+          <span class="text-xs font-semibold text-slate-700 dark:text-slate-300">{simulatedPersona || "Current session"}</span>
         </div>
       </div>
       <main class="min-h-0 flex-1">
@@ -294,7 +360,7 @@
     <div class="relative flex min-h-0 flex-1 overflow-hidden">
       <!-- Left Sidebar: Layers & Elements (Collapsible & Responsive) -->
       {#if showLeftPanel}
-        <aside class="flex w-60 sm:w-64 md:w-64 lg:w-68 shrink-0 flex-col border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 z-10 transition-all duration-150">
+        <aside class="flex w-56 xl:w-64 shrink-0 flex-col border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 z-10 transition-all duration-150">
           <div class="flex items-center justify-between border-b border-slate-200 px-2 pt-1.5 dark:border-slate-800" role="tablist">
             <div class="flex gap-1">
               {#each [["layers", "Layers"], ["toolbox", "Elements"]] as [id, label] (id)}
@@ -336,10 +402,10 @@
         <DesignerCanvas {model} />
       </main>
 
-      <!-- Right Panel: Properties Inspector (Docked on lg+, Overlay Drawer on <lg) -->
+      <!-- Right Panel: Properties Inspector (Docked on md+, Overlay Drawer on <md) -->
       {#if showRightPanel}
-        <!-- Desktop Docked Aside (visible on lg+) -->
-        <aside class="hidden lg:flex w-72 xl:w-80 shrink-0 flex-col border-l border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden z-10 transition-all duration-150">
+        <!-- Desktop Docked Aside (visible on md+) -->
+        <aside class="hidden md:flex w-64 xl:w-72 shrink-0 flex-col border-l border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden z-10 transition-all duration-150">
           <div class="flex items-center justify-between border-b border-slate-200 px-3 py-1.5 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60">
             <span class="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">Properties</span>
             <button
@@ -356,8 +422,8 @@
           </div>
         </aside>
 
-        <!-- Tablet / Mobile Slide-over Drawer (visible on <lg) -->
-        <div class="lg:hidden fixed inset-0 z-50 flex justify-end bg-slate-900/40 backdrop-blur-xs" role="dialog" aria-modal="true">
+        <!-- Phone Slide-over Drawer (visible on <md) -->
+        <div class="md:hidden fixed inset-0 z-50 flex justify-end bg-slate-900/25" role="dialog" aria-modal="true">
           <button
             type="button"
             class="absolute inset-0 size-full cursor-default bg-transparent"
@@ -384,41 +450,22 @@
     </div>
   {/if}
 
-  <!-- diagnostics -->
-  {#if model.diagnostics.length}
-    <div class="max-h-36 overflow-y-auto border-t border-slate-200 px-3 py-2 text-xs dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/40">
-      <div class="flex items-center justify-between pb-1 mb-1 border-b border-slate-200 dark:border-slate-800">
-        <span class="font-bold text-[10px] uppercase tracking-wider text-slate-500">
-          Problems & Diagnostics ({model.diagnostics.length})
-        </span>
-      </div>
-      {#each model.diagnostics as d, i (i)}
-        {@const missingCu = (d.code === "BOS3004" || d.message?.includes("Codeunit '")) ? d.message?.match(/Codeunit '([^']+)'/)?.[1] : null}
-        <div class="flex items-center justify-between gap-2 py-1 hover:bg-slate-100/60 dark:hover:bg-slate-800/60 rounded px-1.5 transition-colors">
-          <button type="button" class="flex min-w-0 flex-1 items-start gap-2 text-left hover:underline" onclick={() => d.path && (model.selected = d.path)}>
-            <span class={"font-mono font-semibold shrink-0 " + (d.severity === "error" ? "text-rose-600" : "text-amber-600")}>{d.code}</span>
-            <span class="truncate text-slate-700 dark:text-slate-300">{d.message}</span>
-            {#if d.path}<span class="ml-auto shrink-0 font-mono text-[10px] text-slate-400">{d.path}</span>{/if}
-          </button>
-          {#if missingCu}
-            <Button
-              size="xs"
-              variant="outline"
-              class="h-5 px-2 text-[10px] gap-1 shrink-0 text-indigo-600 border-indigo-300 dark:border-indigo-800 hover:bg-indigo-50 dark:hover:bg-indigo-950 font-semibold"
-              onclick={() => model.scaffoldCodeunit(missingCu)}
-            >
-              <Sparkles class="size-2.5" /> Scaffold {missingCu}
-            </Button>
-          {/if}
-        </div>
-      {/each}
-    </div>
-  {/if}
-
   <ActionBuilderModal
     bind:open={isActionModalOpen}
     {model}
     defaultArea={modalDefaultArea}
     defaultGroup={modalDefaultGroup}
+    actionToEdit={modalActionToEdit}
+  />
+
+  <PageTemplateModal
+    bind:isOpen={isTemplateModalOpen}
+    currentPageType={model.ir?.page_type ?? "Card"}
+    pageName={pageName}
+    currentSource={model.source}
+    isDirty={model.dirty}
+    hasAppliedTemplate={model.hasAppliedTemplate}
+    onRestore={() => model.restoreOriginalDesign()}
+    onApply={(newSource, templateInfo) => model.applyTemplate(newSource, templateInfo)}
   />
 </div>

@@ -33,6 +33,24 @@ fn normalize_key(s: &str) -> String {
     s.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_ascii_lowercase()
 }
 
+fn eq_normalized_key(a: &str, b: &str) -> bool {
+    let mut ia = a
+        .bytes()
+        .filter(|b| b.is_ascii_alphanumeric())
+        .map(|b| b.to_ascii_lowercase());
+    let mut ib = b
+        .bytes()
+        .filter(|b| b.is_ascii_alphanumeric())
+        .map(|b| b.to_ascii_lowercase());
+    loop {
+        match (ia.next(), ib.next()) {
+            (Some(ca), Some(cb)) if ca == cb => continue,
+            (None, None) => return true,
+            _ => return false,
+        }
+    }
+}
+
 // ----------------------------------------------------
 // PAGE TYPES & CONTROL KINDS
 // ----------------------------------------------------
@@ -498,9 +516,8 @@ macro_rules! keyword_enum {
             pub const ALL: &'static [$name] = &[$($name::$variant),+];
 
             pub fn parse(raw: &str) -> Option<$name> {
-                let key = normalize_key(raw);
                 $(
-                    if key == normalize_key($text) $(|| key == normalize_key($alias))* {
+                    if eq_normalized_key(raw, $text) $(|| eq_normalized_key(raw, $alias))* {
                         return Some($name::$variant);
                     }
                 )+
@@ -685,6 +702,9 @@ pub struct PageStyleIR {
     /// Flex wrap ("wrap", "nowrap", "wrap-reverse").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flex_wrap: Option<String>,
+    /// Theme token or custom theme identifier (e.g. "vibrant-gradient-hub", "gradient-hub-form").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub theme: Option<String>,
 }
 
 impl PageStyleIR {
@@ -806,6 +826,9 @@ impl PageStyleIR {
         }
         if other.flex_wrap.is_some() {
             self.flex_wrap = other.flex_wrap.clone();
+        }
+        if other.theme.is_some() {
+            self.theme = other.theme.clone();
         }
     }
 }
@@ -996,6 +1019,8 @@ pub struct PageIR {
     #[serde(default, skip_serializing_if = "is_false")]
     pub refresh_on_activate: bool,
     #[serde(default, skip_serializing_if = "is_false")]
+    pub public_access: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
     pub delayed_insert: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub multiple_new_lines: bool,
@@ -1022,6 +1047,11 @@ impl PageIR {
     /// Typed page type; `None` when the authored value is not a known page type.
     pub fn page_type_kind(&self) -> Option<PageType> {
         PageType::parse(&self.page_type)
+    }
+
+    /// Looks up a page action by its authored name.
+    pub fn find_action(&self, name: &str) -> Option<&PageActionIR> {
+        self.actions.iter().find(|a| a.name == name)
     }
 }
 
@@ -1377,6 +1407,8 @@ pub struct DrillDownIR {
     pub table: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter_dsl: Option<String>,
 }
 
 /// Field binding with every NAV-style property resolved from the source table.
@@ -1418,6 +1450,15 @@ pub struct ResolvedFieldIR {
     pub quick_entry: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub placeholder: Option<String>,
+    /// Optional scalar check constraint expression resolved from the source table column.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check_constraint: Option<String>,
+    /// SIFT aggregation calculation (sum, average, count, min, max, lookup, exist) for FlowFields.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calculation: Option<String>,
+    /// Target column aggregated by the FlowField.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flow_column: Option<String>,
     /// Property names filled from the table instead of being authored (shown as "auto" in the designer).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub auto_filled: Vec<String>,
@@ -1584,6 +1625,8 @@ pub struct CompiledPageIR {
     pub data_caption_fields: Vec<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub refresh_on_activate: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub public_access: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub delayed_insert: bool,
     #[serde(default, skip_serializing_if = "is_false")]

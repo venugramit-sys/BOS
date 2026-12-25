@@ -1,6 +1,7 @@
-param(
+﻿param(
     [string]$Config = "bos-node.toml",
     [switch]$Release,
+    [switch]$Daemon,
     [switch]$Force
 )
 
@@ -37,6 +38,13 @@ Write-Host "Profile Config: $resolvedConfig" -ForegroundColor Gray
 Write-Host "Target Port:    $port" -ForegroundColor Gray
 Write-Host "============================================================" -ForegroundColor Cyan
 
+# Terminate lingering bosc and bosd instances to release target binaries file lock
+try {
+    taskkill /F /IM bosc.exe 2>$null
+    taskkill /F /IM bosd.exe 2>$null
+} catch {}
+Get-Process -Name 'bosc','bosd' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+
 # Port Guardian: Inspect and reclaim port if occupied
 $connections = Get-NetTCPConnection -LocalPort $port -ErrorAction SilentlyContinue
 if ($connections) {
@@ -59,12 +67,16 @@ if ($stillInUse) {
     Start-Sleep -Seconds 1
 }
 
-# Run the node
+# Run the node (bosc CLI or bosd Server Daemon)
 $cargoArgs = @("run")
 if ($Release) {
     $cargoArgs += "--release"
 }
-$cargoArgs += @("-p", "bosc-cli", "--", "node", "run", "--config", $resolvedConfig)
-
-Write-Host "🚀 Launching BOS Server Node..." -ForegroundColor Green
+if ($Daemon) {
+    $cargoArgs += @("-p", "bosc-server", "--", "run", "--config", $resolvedConfig)
+    Write-Host "🚀 Launching BOS Server Production Daemon (bosd)..." -ForegroundColor Green
+} else {
+    $cargoArgs += @("-p", "bosc-cli", "--", "node", "run", "--config", $resolvedConfig)
+    Write-Host "🚀 Launching BOS Server Node (bosc)..." -ForegroundColor Green
+}
 & cargo @cargoArgs

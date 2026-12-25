@@ -6,26 +6,36 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "test:page-kit": "node --test src/lib/page-kit/page-kit.test.js",
+    "test": "node --test \"src/**/*.test.js\"",
+    "test:page-kit": "node --test src/lib/bos-ui/page-kit/page-kit.test.js",
+    "test:e2e": "playwright test",
+    "test:e2e:smoke": "playwright test e2e/smoke.spec.js e2e/visual-smoke.spec.js",
+    "test:visual:smoke": "playwright test -c playwright.visual-smoke.config.js",
+    "test:visual:smoke:e2e-node": "playwright test e2e/visual-smoke.spec.js",
+    "test:uiux:golden": "playwright test -c playwright.uiux-golden.config.js",
+    "test:uiux:a11y": "playwright test -c playwright.uiux-labs.config.js e2e/uiux-a11y.spec.js",
+    "test:uiux:keyboard": "playwright test -c playwright.uiux-labs.config.js e2e/uiux-keyboard.spec.js",
+    "test:uiux:labs": "playwright test -c playwright.uiux-labs.config.js",
+    "test:e2e:full": "vite build && playwright test",
     "preview": "vite preview"
   },
   "devDependencies": {
-    "@lucide/svelte": "^1.55.0",
+    "@axe-core/playwright": "^4.14.1",
+    "@playwright/test": "^1.65.2",
     "@sveltejs/vite-plugin-svelte": "^7.3.0",
-    "@tailwindcss/vite": "^4.3.3",
+    "@tailwindcss/vite": "^4.3.5",
     "clsx": "^2.1.1",
     "lucide-svelte": "^1.0.1",
-    "pg": "^8.23.1",
-    "playwright": "^1.64.0",
-    "svelte": "^5.57.0",
+    "playwright": "^1.65.1",
+    "svelte": "^5.57.3",
     "tailwind-merge": "^3.7.0",
-    "tailwindcss": "^4.3.3",
-    "vite": "^8.3.0"
+    "tailwindcss": "^4.3.5",
+    "vite": "^8.3.8"
   },
   "dependencies": {
     "@tanstack/svelte-table": "^9.3.1",
-    "bits-ui": "^2.19.5",
+    "bits-ui": "^2.21.0",
     "monaco-editor": "^0.57.0",
-    "prettier": "^3.6.2"
+    "prettier": "^3.10.1"
   }
 }

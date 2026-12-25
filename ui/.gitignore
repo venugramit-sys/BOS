@@ -25,3 +25,6 @@ dist-ssr
 
 # compiled page sources fetched by the bos-pages-dev Vite plugin
 .bos-pages
+
+# Playwright e2e: generated credentials, node log, traces and reports
+e2e/.state

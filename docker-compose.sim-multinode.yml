@@ -1,0 +1,227 @@
+# ==============================================================================
+# BOS (Business Operating System) - Multi-Node Cluster Simulation
+# Mimics 2x Interactive App Nodes + 1x NAS Worker + PgBouncer + PG 18 + Caddy LB
+# ==============================================================================
+
+x-bos-common-env: &bos-common-env
+  BOS_ENV: production
+  DATABASE_URL: postgres://${POSTGRES_APP_USER:-bos_app}:${POSTGRES_APP_PASSWORD:?POSTGRES_APP_PASSWORD must be set in .env}@pgbouncer:6432/${POSTGRES_DB:-bos_prod}
+  DATABASE_APP_URL: postgres://${POSTGRES_APP_USER:-bos_app}:${POSTGRES_APP_PASSWORD:?POSTGRES_APP_PASSWORD must be set in .env}@pgbouncer:6432/${POSTGRES_DB:-bos_prod}
+  DATABASE_OWNER_URL: postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}@postgres:5432/${POSTGRES_DB:-bos_prod}
+  DATABASE_LISTEN_URL: postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}@postgres:5432/${POSTGRES_DB:-bos_prod}
+  BOS_CORS_ORIGINS: http://localhost:8080,http://127.0.0.1:8080,http://localhost:3000
+  PORT: "3000"
+  RUST_LOG: info
+  TZ: Asia/Kolkata
+
+services:
+  postgres:
+    image: postgres:18-alpine
+    container_name: bos_multi_postgres
+    restart: unless-stopped
+    cpus: "2.0"
+    mem_limit: 3g
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-bos_prod}
+      POSTGRES_APP_PASSWORD: ${POSTGRES_APP_PASSWORD:?POSTGRES_APP_PASSWORD must be set in .env}
+      PGDATA: /var/lib/postgresql/data
+      TZ: Asia/Kolkata
+    volumes:
+      - postgres_multi_data:/var/lib/postgresql/data
+      - ./scripts/cloud/postgres-tuning.conf:/etc/postgresql/postgresql.conf:ro
+      - ./scripts/cloud/init-db.sh:/docker-entrypoint-initdb.d/init-db.sh:ro
+    command: postgres -c config_file=/etc/postgresql/postgresql.conf -c listen_addresses=*
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-bos_prod}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - bos_multi_net
+
+  pgbouncer:
+    image: edoburu/pgbouncer:v1.26.1-p0
+    container_name: bos_multi_pgbouncer
+    restart: unless-stopped
+    cpus: "0.5"
+    mem_limit: 128m
+    environment:
+      - DB_USER=${POSTGRES_APP_USER:-bos_app}
+      - DB_PASSWORD=${POSTGRES_APP_PASSWORD:?POSTGRES_APP_PASSWORD must be set in .env}
+      - DB_HOST=postgres
+      - DB_PORT=5432
+      - DB_NAME=${POSTGRES_DB:-bos_prod}
+      - LISTEN_PORT=6432
+      - POOL_MODE=transaction
+      - MAX_CLIENT_CONN=1000
+      - DEFAULT_POOL_SIZE=25
+      - MIN_POOL_SIZE=5
+      - RESERVE_POOL_SIZE=5
+      - MAX_DB_CONNECTIONS=50
+      - MAX_PREPARED_STATEMENTS=200
+      - AUTH_TYPE=scram-sha-256
+      - IGNORE_STARTUP_PARAMETERS=extra_float_digits
+    expose:
+      - "6432"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - bos_multi_net
+
+  bos-bootstrap:
+    image: bos/business-operating-system:latest
+    container_name: bos_multi_bootstrap
+    restart: "no"
+    entrypoint: ["/bin/sh", "/usr/local/bin/bos-bootstrap.sh"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      - DATABASE_OWNER_URL=postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}@postgres:5432/${POSTGRES_DB:-bos_prod}
+      - POSTGRES_APP_USER=${POSTGRES_APP_USER:-bos_app}
+      - BOS_STORAGE_STRATEGY=shared_rls
+      - TZ=Asia/Kolkata
+    volumes:
+      - ./scripts/cloud/bos-bootstrap.sh:/usr/local/bin/bos-bootstrap.sh:ro
+      - ./packages:/home/bos/app/packages:ro
+    networks:
+      - bos_multi_net
+
+  bos-app-1:
+    image: bos/business-operating-system:latest
+    container_name: bos_multi_app_1
+    restart: unless-stopped
+    cpus: "1.5"
+    mem_limit: 2g
+    command: ["run", "--config", "/home/bos/app/config/bos-node-interactive.toml"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      pgbouncer:
+        condition: service_started
+      bos-bootstrap:
+        condition: service_completed_successfully
+    expose:
+      - "3000"
+    environment:
+      <<: *bos-common-env
+      BOS_NODE_ID: node-app-01
+      BOS_NODE_NAME: BOS Interactive Node 01
+    volumes:
+      - bos_multi_app1_data:/home/bos/app/data
+      - ./packages:/home/bos/app/packages:ro
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3000/api/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    networks:
+      - bos_multi_net
+
+  bos-app-2:
+    image: bos/business-operating-system:latest
+    container_name: bos_multi_app_2
+    restart: unless-stopped
+    cpus: "1.5"
+    mem_limit: 2g
+    command: ["run", "--config", "/home/bos/app/config/bos-node-interactive.toml"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      pgbouncer:
+        condition: service_started
+      bos-bootstrap:
+        condition: service_completed_successfully
+    expose:
+      - "3000"
+    environment:
+      <<: *bos-common-env
+      BOS_NODE_ID: node-app-02
+      BOS_NODE_NAME: BOS Interactive Node 02
+    volumes:
+      - bos_multi_app2_data:/home/bos/app/data
+      - ./packages:/home/bos/app/packages:ro
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3000/api/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    networks:
+      - bos_multi_net
+
+  bos-nas:
+    image: bos/business-operating-system:latest
+    container_name: bos_multi_nas
+    restart: unless-stopped
+    cpus: "1.0"
+    mem_limit: 1500m
+    command: ["run", "--config", "/home/bos/app/config/bos-node-nas.toml"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      pgbouncer:
+        condition: service_started
+      bos-bootstrap:
+        condition: service_completed_successfully
+    expose:
+      - "3000"
+    environment:
+      <<: *bos-common-env
+      BOS_NODE_ID: node-nas-01
+      BOS_NODE_NAME: BOS NAS Worker Node 01
+    volumes:
+      - bos_multi_nas_data:/home/bos/app/data
+      - ./packages:/home/bos/app/packages:ro
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3000/api/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    networks:
+      - bos_multi_net
+
+  caddy:
+    image: caddy:2.8-alpine
+    container_name: bos_multi_caddy
+    restart: unless-stopped
+    cpus: "0.5"
+    mem_limit: 128m
+    ports:
+      - "8080:80"
+    volumes:
+      - ./Caddyfile.sim-multinode:/etc/caddy/Caddyfile:ro
+      - caddy_multi_data:/data
+      - caddy_multi_config:/config
+    depends_on:
+      bos-app-1:
+        condition: service_healthy
+      bos-app-2:
+        condition: service_healthy
+    networks:
+      - bos_multi_net
+
+volumes:
+  postgres_multi_data:
+    name: bos_multi_postgres_data
+  bos_multi_app1_data:
+    name: bos_multi_app1_data
+  bos_multi_app2_data:
+    name: bos_multi_app2_data
+  bos_multi_nas_data:
+    name: bos_multi_nas_data
+  caddy_multi_data:
+    name: bos_multi_caddy_data
+  caddy_multi_config:
+    name: bos_multi_caddy_config
+
+networks:
+  bos_multi_net:
+    name: bos_multi_net
+    driver: bridge

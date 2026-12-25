@@ -21,1029 +21,41 @@ export function setBosScriptOpenObjectHandler(handler) {
     openObjectCallback = typeof handler === "function" ? handler : null;
 }
 
-/**
- * Live catalog context shared with Monaco providers (persisted on globalThis across HMR).
- * Updated dynamically by MonacoCodeStudio / monacoLspProvider.
- */
-const liveWorkspaceCatalog =
-    globalThis.__bosLiveWorkspaceCatalog ||
-    (globalThis.__bosLiveWorkspaceCatalog = {
-        tables: new Map(),      // name -> { name, fields: [{ name, data_type, is_primary_key, is_flow_field }], description }
-        enums: new Map(),       // name -> { name, values: [string] }
-        codeunits: new Map(),   // name -> { name, methods: [{ name, params, return_type }] }
-        interfaces: new Map(),  // name -> { name, methods: [string] }
-        pages: new Map(),       // name -> { name, source_table }
-        views: new Map(),       // name -> { name }
-        queries: new Map()      // name -> { name }
-    });
 
-/**
- * Update the live catalog context used by BOS-Script IntelliSense providers.
- * When `catalogData.replace` is true, replaces the catalog maps with only the active database's objects
- * (while preserving already-loaded field schemas for tables that still exist in the active database).
- * @param {object} catalogData
- */
-export function updateBosScriptCatalogContext(catalogData = {}) {
-    const shouldReplace = Boolean(catalogData.replace);
+import {
+    liveWorkspaceCatalog,
+    availableIconNames,
+    setAvailableIconsForIntelliSense,
+    updateBosScriptCatalogContext,
+    registerTableSchemaForIntelliSense,
+    hydrateCatalogFromAmbientDts,
+    parseDocumentSymbolsAndContext,
+    analyzeEnclosingModelCallContext,
+    analyzeCursorScope,
+    resolveKnownTableName,
+    resolveTableFieldPrimitiveKind,
+    HOVER_DOCS,
+    dedupeCompletionResult,
+} from "./bosScriptContext.js";
 
-    if (Array.isArray(catalogData.tables)) {
-        const previousTables = new Map(liveWorkspaceCatalog.tables);
-        if (shouldReplace) {
-            liveWorkspaceCatalog.tables.clear();
-        }
-        for (const t of catalogData.tables) {
-            if (!t || !t.name) continue;
-            const existing = previousTables.get(t.name) || { name: t.name, fields: [] };
-            liveWorkspaceCatalog.tables.set(t.name, {
-                ...existing,
-                ...t,
-                fields: Array.isArray(t.fields) && t.fields.length > 0 ? t.fields : existing.fields
-            });
-        }
-    }
-    if (Array.isArray(catalogData.enums)) {
-        if (shouldReplace) {
-            liveWorkspaceCatalog.enums.clear();
-        }
-        for (const e of catalogData.enums) {
-            if (!e || !e.name) continue;
-            liveWorkspaceCatalog.enums.set(e.name, {
-                name: e.name,
-                values: Array.isArray(e.values) ? e.values : []
-            });
-        }
-    }
-    if (Array.isArray(catalogData.codeunits)) {
-        if (shouldReplace) {
-            liveWorkspaceCatalog.codeunits.clear();
-        }
-        for (const c of catalogData.codeunits) {
-            if (!c || !c.name) continue;
-            liveWorkspaceCatalog.codeunits.set(c.name, {
-                name: c.name,
-                methods: Array.isArray(c.methods) ? c.methods : []
-            });
-        }
-    }
-    if (Array.isArray(catalogData.interfaces)) {
-        if (shouldReplace) {
-            liveWorkspaceCatalog.interfaces.clear();
-        }
-        for (const iface of catalogData.interfaces) {
-            if (!iface || !iface.name) continue;
-            liveWorkspaceCatalog.interfaces.set(iface.name, iface);
-        }
-    }
-}
+import {
+    getDslSchema,
+    getMetaObjectSchema,
+    getBlockSchema,
+    resolvePropertySchema,
+    getAllowedControlsForPageType,
+    getSchemaHoverDoc,
+} from "./bosDslSchema.js";
 
-/**
- * Register a single table schema (e.g., from /api/meta/tables/:name/schema) into live IntelliSense.
- */
-export function registerTableSchemaForIntelliSense(tableName, fields = []) {
-    if (!tableName) return;
-    const normalizedFields = (Array.isArray(fields) ? fields : [])
-        .map((f) => ({
-            name: f.name || f.field_name || f.column_name,
-            data_type: f.data_type || f.field_type || f.sql_type || f.type || "any",
-            is_primary_key: Boolean(f.is_primary_key),
-            is_flow_field: Boolean(f.is_flow_field || f.is_flowfield)
-        }))
-        .filter((f) => Boolean(f.name));
-
-    const existing = liveWorkspaceCatalog.tables.get(tableName) || { name: tableName, fields: [] };
-    liveWorkspaceCatalog.tables.set(tableName, {
-        ...existing,
-        name: tableName,
-        fields: normalizedFields.length > 0 ? normalizedFields : existing.fields
-    });
-}
-
-/**
- * Parse `declare interface <Table>Record { ... }` and `declare type <Enum>Enum = ...`
- * from `/api/meta/ambient.d.ts` so every active database table has its exact fields
- * populated in `liveWorkspaceCatalog.tables` immediately.
- */
-export function hydrateCatalogFromAmbientDts(dtsText = "") {
-    if (!dtsText || typeof dtsText !== "string") return;
-
-    const recordRe = /declare\s+interface\s+([A-Za-z_][A-Za-z0-9_]*)Record\s*\{([\s\S]*?)\n\}/g;
-    let match;
-    while ((match = recordRe.exec(dtsText)) !== null) {
-        const tableName = match[1];
-        const body = match[2] || "";
-        const fields = [];
-        const lines = body.split("\n");
-        let lastComment = "";
-
-        for (const rawLine of lines) {
-            const line = rawLine.trim();
-            if (line.startsWith("/**") && line.endsWith("*/")) {
-                lastComment = line;
-                continue;
-            }
-            const propMatch = line.match(/^(readonly\s+)?([A-Za-z_][A-Za-z0-9_]*)\??\s*:\s*([^;(]+);$/);
-            if (propMatch) {
-                const isReadonly = Boolean(propMatch[1]);
-                const fName = propMatch[2];
-                const fType = propMatch[3].trim();
-                const isFlow = isReadonly || lastComment.includes("FlowField");
-                fields.push({
-                    name: fName,
-                    data_type: fType,
-                    is_primary_key: fName === "id" || fName === "code" || fName === "no",
-                    is_flow_field: isFlow
-                });
-            }
-            lastComment = "";
-        }
-
-        if (tableName && fields.length > 0) {
-            registerTableSchemaForIntelliSense(tableName, fields);
-        }
-    }
-
-    const enumRe = /declare\s+type\s+([A-Za-z_][A-Za-z0-9_]*)Enum\s*=\s*([^;]+);/g;
-    let enumMatch;
-    while ((enumMatch = enumRe.exec(dtsText)) !== null) {
-        const enumName = enumMatch[1];
-        const rawVals = enumMatch[2] || "";
-        const values = Array.from(rawVals.matchAll(/"([^"]+)"/g)).map((m) => m[1]);
-        if (enumName && values.length > 0) {
-            liveWorkspaceCatalog.enums.set(enumName, { name: enumName, values });
-        }
-    }
-}
-
-/**
- * Resolve a known table name (case-insensitive) from the active catalog or current document.
- */
-function resolveKnownTableName(candidate, docSymbols = [], targetTable = null) {
-    if (!candidate) return null;
-    const clean = candidate.replace(/Record$/, "");
-    if (liveWorkspaceCatalog.tables.has(clean)) return clean;
-    if (targetTable && targetTable.toLowerCase() === clean.toLowerCase()) return targetTable;
-    for (const key of liveWorkspaceCatalog.tables.keys()) {
-        if (key.toLowerCase() === clean.toLowerCase()) return key;
-    }
-    for (const sym of docSymbols) {
-        if (sym.kind === "table" && sym.name && sym.name.toLowerCase() === clean.toLowerCase()) {
-            return sym.name;
-        }
-    }
-    return null;
-}
-
-/**
- * Map a BOS-Script or SQL field type (e.g., `String(100)`, `Decimal(18, 2)`, `Integer`, `Boolean`, `DateTime`, `Json`)
- * to its corresponding primitive runtime category for IntelliSense (`string`, `decimal`, `number`, `boolean`, `date`, `json`).
- */
-function inferPrimitiveKindFromFieldType(dataType = "") {
-    const dt = String(dataType || "").toLowerCase().trim();
-    if (!dt) return null;
-    if (dt === "decimal" || dt.startsWith("decimal(") || dt.startsWith("numeric(")) {
-        return "decimal";
-    }
-    if (
-        dt === "string" ||
-        dt.startsWith("string(") ||
-        dt === "text" ||
-        dt === "code" ||
-        dt.startsWith("code(") ||
-        dt === "uuid" ||
-        dt === "guid" ||
-        dt.startsWith("varchar") ||
-        dt.startsWith("char")
-    ) {
-        return "string";
-    }
-    if (
-        dt === "integer" ||
-        dt === "int" ||
-        dt === "bigint" ||
-        dt === "biginteger" ||
-        dt === "number" ||
-        dt === "float"
-    ) {
-        return "number";
-    }
-    if (dt === "boolean" || dt === "bool") {
-        return "boolean";
-    }
-    if (dt === "date" || dt === "datetime" || dt === "time" || dt.startsWith("timestamp")) {
-        return "date";
-    }
-    if (dt === "json" || dt === "jsonb" || dt === "object") {
-        return "json";
-    }
-    return null;
-}
-
-/**
- * Look up a field's declared type on a table (consulting both live catalog and current buffer `localFields`).
- */
-function resolveTableFieldPrimitiveKind(tableName, fieldName, localFields = [], targetTable = null) {
-    if (!fieldName) return null;
-    const fLower = fieldName.toLowerCase();
-    if (!tableName || (targetTable && tableName.toLowerCase() === targetTable.toLowerCase())) {
-        const localHit = localFields.find((lf) => lf.name.toLowerCase() === fLower);
-        if (localHit && localHit.data_type) {
-            return inferPrimitiveKindFromFieldType(localHit.data_type);
-        }
-    }
-    const tbl = tableName ? liveWorkspaceCatalog.tables.get(tableName) : null;
-    if (tbl && Array.isArray(tbl.fields)) {
-        const catHit = tbl.fields.find((f) => (f.name || f.column_name || "").toLowerCase() === fLower);
-        if (catHit) {
-            return inferPrimitiveKindFromFieldType(catHit.data_type || catHit.type);
-        }
-    }
-    return null;
-}
-
-/**
- * Parse the current editor buffer to extract local tables, fields, target table, states, methods,
- * and local variable / parameter types (`localVarTypes`) so completions work immediately on unsaved code.
- */
-export function parseDocumentSymbolsAndContext(source = "") {
-    const lines = source.split("\n");
-    const symbols = [];
-    const localFields = [];
-    const localStates = [];
-    const localMethods = [];
-    const localVarTypes = new Map(); // varName -> { kind: "model" | "record" | "record_array" | "model_or_record", table: string }
-    let currentMetaObject = null;
-    let targetTable = null;
-
-    const SINGLE_RECORD_METHODS = new Set([
-        "get", "getOrThrow", "findById", "first", "findFirst", "last",
-        "create", "insert", "update", "modify", "upsert", "lock"
-    ]);
-    const ARRAY_RECORD_METHODS = new Set(["findMany", "createMany", "getMany"]);
-
-    const metaHeaderRe = /^\s*(table|tableextension|tablelogic|tablelogicextension|statemachine|statemachineextension|codeunit|interface|enum|enumextension|permissionset|view|query|page|pageextension|report|custommetadata)\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s+(?:extends|for|implements)\s+([A-Za-z_][A-Za-z0-9_]*))?/;
-    const fieldRe = /^\s*([A-Za-z_][A-Za-z0-9_]*)\s*:\s*([A-Za-z_][A-Za-z0-9_<>()[\]\s,|]*?)(?:\s+(?:notNull|unique|default|flowField|caption|editable|validate|;)|\s*(?:;|=|\{))/;
-    const methodRe = /^\s*(?:async\s+)?(?:procedure|function)\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(([^)]*)\)(?:\s*:\s*([A-Za-z_][A-Za-z0-9_<>[\]\s|]*))?/;
-    const triggerRe = /^\s*(onInsert|onModify|onDelete|onRename|onOpenPage|onAfterGetRecord|onPreReport|onPostReport|guard|effect)\s*\(([^)]*)\)/;
-    const stateBlockRe = /^\s*(?:initial\s+)?state\s+([A-Za-z_][A-Za-z0-9_]*)/;
-    const statesArrayRe = /^\s*states\s*:\s*\[([^\]]*)\]/;
-    const transitionRe = /^\s*transition\s+([A-Za-z_][A-Za-z0-9_]*)\s+from\s+([A-Za-z_][A-Za-z0-9_]*)\s+to\s+([A-Za-z_][A-Za-z0-9_]*)/;
-    const keyRe = /^\s*(primaryKey|key)\s*\(([^)]*)\)/;
-    const sourceTablePropRe = /^\s*(?:sourceTable|source_table|dataset)\s*:\s*([A-Za-z_][A-Za-z0-9_]*)/;
-
-    for (let i = 0; i < lines.length; i++) {
-        const line = lines[i];
-        const lineNum = i + 1;
-
-        const headerMatch = line.match(metaHeaderRe);
-        if (headerMatch) {
-            const [, kind, name, related] = headerMatch;
-            currentMetaObject = { kind, name, related, line: lineNum, children: [] };
-            if (kind === "table") {
-                targetTable = name;
-            } else if (related && ["tableextension", "tablelogic", "tablelogicextension", "statemachine", "page", "report"].includes(kind)) {
-                targetTable = related;
-            }
-            symbols.push(currentMetaObject);
-            continue;
-        }
-
-        const srcTblMatch = line.match(sourceTablePropRe);
-        if (srcTblMatch && !targetTable) {
-            targetTable = srcTblMatch[1];
-        }
-
-        const statesArrMatch = line.match(statesArrayRe);
-        if (statesArrMatch) {
-            const rawStates = statesArrMatch[1].split(",").map((s) => s.trim()).filter(Boolean);
-            for (const st of rawStates) {
-                if (!localStates.includes(st)) localStates.push(st);
-            }
-        }
-
-        const stateMatch = line.match(stateBlockRe);
-        if (stateMatch) {
-            const stName = stateMatch[1];
-            if (!localStates.includes(stName)) localStates.push(stName);
-            if (currentMetaObject) {
-                currentMetaObject.children.push({
-                    kind: "state",
-                    name: stName,
-                    detail: "State",
-                    line: lineNum
-                });
-            }
-            continue;
-        }
-
-        const transMatch = line.match(transitionRe);
-        if (transMatch) {
-            const [, trName, fromSt, toSt] = transMatch;
-            if (currentMetaObject) {
-                currentMetaObject.children.push({
-                    kind: "transition",
-                    name: `${trName} (${fromSt} -> ${toSt})`,
-                    detail: "Transition",
-                    line: lineNum
-                });
-            }
-            continue;
-        }
-
-        const methodMatch = line.match(methodRe);
-        if (methodMatch) {
-            const [, fnName, params, retType] = methodMatch;
-            localMethods.push({ name: fnName, params: params.trim(), returnType: (retType || "void").trim(), line: lineNum });
-            if (currentMetaObject) {
-                currentMetaObject.children.push({
-                    kind: "method",
-                    name: `${fnName}(${params.trim()})`,
-                    detail: retType ? `: ${retType.trim()}` : "procedure",
-                    line: lineNum
-                });
-            }
-            // Extract typed parameters `paramName: TableName` or `paramName: string` / `number` / `Decimal`
-            for (const rawParam of params.split(",")) {
-                const pm = rawParam.trim().match(/^([A-Za-z_][A-Za-z0-9_]*)\s*:\s*([A-Za-z_][A-Za-z0-9_]*)(\[\])?/);
-                if (pm) {
-                    const [, pName, pType, isArr] = pm;
-                    const primKind = !isArr ? inferPrimitiveKindFromFieldType(pType) : null;
-                    if (primKind) {
-                        localVarTypes.set(pName, { kind: primKind, dataType: pType });
-                    } else {
-                        const resolvedTbl = resolveKnownTableName(pType, symbols, targetTable) || pType;
-                        localVarTypes.set(pName, {
-                            kind: isArr ? "record_array" : "record",
-                            table: resolvedTbl
-                        });
-                    }
-                }
-            }
-            continue;
-        }
-
-        const validateMatch = line.match(/^\s*validate\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)/);
-        if (validateMatch && targetTable) {
-            const [, valFieldName, valParamName] = validateMatch;
-            const fieldPrim = resolveTableFieldPrimitiveKind(targetTable, valFieldName, localFields, targetTable) || "string";
-            localVarTypes.set(valParamName, { kind: fieldPrim, field: valFieldName, table: targetTable });
-        }
-
-        const trigMatch = line.match(triggerRe);
-        if (trigMatch) {
-            const [, trigName, params] = trigMatch;
-            if (currentMetaObject && !["guard", "effect"].includes(trigName)) {
-                currentMetaObject.children.push({
-                    kind: "event",
-                    name: `${trigName}(${params.trim()})`,
-                    detail: "Lifecycle Trigger",
-                    line: lineNum
-                });
-            }
-            if (targetTable) {
-                const paramNames = params.split(",").map((p) => p.trim().split(":")[0].trim()).filter(Boolean);
-                if (paramNames[0]) localVarTypes.set(paramNames[0], { kind: "record", table: targetTable });
-                if (trigName === "onModify" && paramNames[1]) {
-                    localVarTypes.set(paramNames[1], { kind: "record", table: targetTable });
-                }
-            }
-            continue;
-        }
-
-        const keyMatch = line.match(keyRe);
-        if (keyMatch) {
-            const [, keyKind, cols] = keyMatch;
-            if (currentMetaObject) {
-                currentMetaObject.children.push({
-                    kind: "key",
-                    name: `${keyKind}(${cols.trim()})`,
-                    detail: "Index / Key",
-                    line: lineNum
-                });
-            }
-            continue;
-        }
-
-        const fieldMatch = line.match(fieldRe);
-        if (fieldMatch && currentMetaObject && ["table", "tableextension", "custommetadata"].includes(currentMetaObject.kind)) {
-            const [, fName, fType] = fieldMatch;
-            const reservedProps = [
-                "tableType", "extensible", "dataPerCompany", "caption", "description",
-                "pageType", "sourceTable", "usageCategory", "applicationArea", "states",
-                "initialState", "dataset", "columns", "filters", "orderBy", "permissions"
-            ];
-            if (!reservedProps.includes(fName)) {
-                localFields.push({ name: fName, data_type: fType.trim(), line: lineNum });
-                currentMetaObject.children.push({
-                    kind: "field",
-                    name: fName,
-                    detail: fType.trim(),
-                    line: lineNum
-                });
-            }
-            continue;
-        }
-
-        // Infer local variable types in procedural blocks (`codeunit`, `tablelogic`, `statemachine`)
-        // 1. `const x = models.Note.first(...)` or `ctx.db.Note.findMany(...)` or `Note.get(...)`
-        const repoCallMatch = line.match(
-            /\b(?:const|let|var)\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?:await\s+)?(?:(?:models|ctx\.db)\.([A-Za-z_][A-Za-z0-9_]*)|([A-Za-z_][A-Za-z0-9_]*))\.([A-Za-z_][A-Za-z0-9_]*)\s*\(/
-        );
-        if (repoCallMatch) {
-            const [, varName, explicitTbl, directReceiver, methodName] = repoCallMatch;
-            let tbl = explicitTbl || null;
-            if (!tbl && directReceiver) {
-                if (localVarTypes.get(directReceiver)?.kind === "model") {
-                    tbl = localVarTypes.get(directReceiver).table;
-                } else {
-                    tbl = resolveKnownTableName(directReceiver, symbols, targetTable);
-                }
-            }
-            if (tbl) {
-                if (SINGLE_RECORD_METHODS.has(methodName)) {
-                    localVarTypes.set(varName, { kind: "record", table: tbl });
-                } else if (ARRAY_RECORD_METHODS.has(methodName)) {
-                    localVarTypes.set(varName, { kind: "record_array", table: tbl });
-                }
-            }
-            continue;
-        }
-
-        // 2. `const note = models.Note` or `ctx.db.Note` or `ctx.db.getModel("Note")` or `const note = Note`
-        const modelAliasMatch = line.match(
-            /\b(?:const|let|var)\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?:(?:models|ctx\.db)\.([A-Za-z_][A-Za-z0-9_]*)|ctx\.db\.getModel\(\s*["']([A-Za-z_][A-Za-z0-9_]*)["']\s*\)|([A-Za-z_][A-Za-z0-9_]*))\s*;?\s*$/
-        );
-        if (modelAliasMatch) {
-            const [, varName, explicitTbl, getModelTbl, bareIdent] = modelAliasMatch;
-            const tbl = explicitTbl || getModelTbl || resolveKnownTableName(bareIdent, symbols, targetTable);
-            if (tbl) {
-                localVarTypes.set(varName, { kind: "model", table: tbl });
-                continue;
-            }
-        }
-
-        // 3. Explicit TypeScript variable type annotation: `const note: Note` / `const s: string` / `let d: Decimal`
-        const typedVarMatch = line.match(
-            /\b(?:const|let|var)\s+([A-Za-z_][A-Za-z0-9_]*)\s*:\s*(?:TableModel<\s*([A-Za-z_][A-Za-z0-9_]*)>|([A-Za-z_][A-Za-z0-9_]*)(\[\])?)/
-        );
-        if (typedVarMatch) {
-            const [, varName, modelGeneric, typeIdent, isArr] = typedVarMatch;
-            if (modelGeneric) {
-                const tbl = resolveKnownTableName(modelGeneric, symbols, targetTable) || modelGeneric.replace(/Record$/, "");
-                localVarTypes.set(varName, { kind: "model", table: tbl });
-                continue;
-            }
-            if (typeIdent) {
-                const primKind = !isArr ? inferPrimitiveKindFromFieldType(typeIdent) : null;
-                if (primKind) {
-                    localVarTypes.set(varName, { kind: primKind, dataType: typeIdent });
-                    continue;
-                }
-                const tbl = resolveKnownTableName(typeIdent, symbols, targetTable);
-                if (tbl) {
-                    localVarTypes.set(varName, { kind: isArr ? "record_array" : "record", table: tbl });
-                    continue;
-                }
-            }
-        }
-
-        // 3b. Primitive / BosDecimal / Field-access variable inference:
-        // e.g. `const text = rec.content || ""`, `const amt = ctx.decimal(rec.amount)`, `const count = Note.count(...)`, `const ok = Note.exists(...)`
-        const varAssignMatch = line.match(/\b(?:const|let|var)\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.+?)\s*;?\s*$/);
-        if (varAssignMatch && !localVarTypes.has(varAssignMatch[1])) {
-            const [, varName, rhsRaw] = varAssignMatch;
-            const rhs = rhsRaw.trim();
-
-            if (/\b(?:ctx\.decimal|Decimal)\s*\(/.test(rhs)) {
-                localVarTypes.set(varName, { kind: "decimal" });
-                continue;
-            }
-            if (/\bnew\s+Date\s*\(/.test(rhs)) {
-                localVarTypes.set(varName, { kind: "date", dataType: "Date" });
-                continue;
-            }
-            if (/\bnew\s+Map\b/.test(rhs)) {
-                localVarTypes.set(varName, { kind: "map", dataType: "Map" });
-                continue;
-            }
-            if (/\bnew\s+Set\b/.test(rhs)) {
-                localVarTypes.set(varName, { kind: "set", dataType: "Set" });
-                continue;
-            }
-            const newRecordMatch = rhs.match(/\bnew\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(/);
-            if (newRecordMatch) {
-                const candidateTbl = resolveKnownTableName(newRecordMatch[1], symbols, targetTable);
-                if (candidateTbl) {
-                    localVarTypes.set(varName, { kind: "record", table: candidateTbl });
-                    continue;
-                }
-            }
-            if (/\.\s*split\s*\(/.test(rhs) || /^\[.*\]$/.test(rhs) || /\bnew\s+Array\b/.test(rhs)) {
-                localVarTypes.set(varName, { kind: "array" });
-                continue;
-            }
-            if (
-                /\.\s*(?:count|indexOf|lastIndexOf|toNumber)\s*\(/.test(rhs) ||
-                /\.\s*length\b/.test(rhs) ||
-                /^[-+]?\d+(?:\.\d+)?$/.test(rhs) ||
-                /\b(?:Math|Number|parseInt|parseFloat)\b/.test(rhs)
-            ) {
-                localVarTypes.set(varName, { kind: "number" });
-                continue;
-            }
-            if (
-                /\.\s*(?:exists|testField|hasRole|canTransition|includes|startsWith|endsWith|eq|gt|gte|lt|lte|isZero|isNegative|isPositive)\s*\(/.test(rhs) ||
-                /^(?:true|false)\b/.test(rhs) ||
-                /^Boolean\s*\(/.test(rhs)
-            ) {
-                localVarTypes.set(varName, { kind: "boolean" });
-                continue;
-            }
-            if (/\.\s*(?:add|sub|mul|div|round|abs|neg)\s*\(/.test(rhs)) {
-                localVarTypes.set(varName, { kind: "decimal" });
-                continue;
-            }
-            if (
-                /^["'`]/.test(rhs) ||
-                /\|\|\s*["'`]/.test(rhs) ||
-                /\?\?\s*["'`]/.test(rhs) ||
-                /\bString\s*\(/.test(rhs) ||
-                /\bctx\.(?:now|crypto\.sha256|tenantId|companyId|userId)\b/.test(rhs) ||
-                /\.\s*(?:trim|trimStart|trimEnd|toLowerCase|toUpperCase|slice|substring|replace|replaceAll|padStart|padEnd| toString)\s*\(/.test(rhs)
-            ) {
-                localVarTypes.set(varName, { kind: "string" });
-                continue;
-            }
-
-            // Record field access: `const text = rec.content` or `const x = item.amount`
-            const fieldAccessMatch = rhs.match(/^([A-Za-z_][A-Za-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_]*)(?:\s*(?:\|\||\?\?)\s*(.+))?$/);
-            if (fieldAccessMatch) {
-                const [, recv, propName, fallbackExpr] = fieldAccessMatch;
-                let recvTable = null;
-                if (["rec", "xRec", "Rec", "this"].includes(recv)) {
-                    recvTable = targetTable;
-                } else if (localVarTypes.get(recv)?.kind === "record") {
-                    recvTable = localVarTypes.get(recv).table;
-                }
-                if (recvTable) {
-                    const fieldPrim = resolveTableFieldPrimitiveKind(recvTable, propName, localFields, targetTable);
-                    if (fieldPrim) {
-                        localVarTypes.set(varName, { kind: fieldPrim, field: propName, table: recvTable });
-                        continue;
-                    }
-                    if (fallbackExpr) {
-                        if (/^["'`]/.test(fallbackExpr.trim())) {
-                            localVarTypes.set(varName, { kind: "string" });
-                            continue;
-                        }
-                        if (/^[-+]?\d/.test(fallbackExpr.trim())) {
-                            localVarTypes.set(varName, { kind: "number" });
-                            continue;
-                        }
-                    }
-                    // Even if field isn't in catalog yet, a property of `rec.<field>` is a scalar field value (default to string), NOT a TableModel!
-                    localVarTypes.set(varName, { kind: "string", field: propName, table: recvTable });
-                    continue;
-                }
-            }
-        }
-
-        // 4. `for (const item of notes)` or `for (const item of models.Note.findMany(...))`
-        const forOfMatch = line.match(
-            /\bfor\s*\(\s*(?:const|let|var)\s+([A-Za-z_][A-Za-z0-9_]*)\s+of\s+(?:(?:models|ctx\.db)\.([A-Za-z_][A-Za-z0-9_]*)\.findMany|([A-Za-z_][A-Za-z0-9_]*))/
-        );
-        if (forOfMatch) {
-            const [, loopVar, explicitTbl, iterVar] = forOfMatch;
-            if (explicitTbl) {
-                localVarTypes.set(loopVar, { kind: "record", table: explicitTbl });
-            } else if (iterVar && localVarTypes.get(iterVar)?.kind === "record_array") {
-                localVarTypes.set(loopVar, { kind: "record", table: localVarTypes.get(iterVar).table });
-            }
-        }
-
-        // 5. Array higher-order callbacks: `notes.filter(n => ...)` / `notes.map((n) => ...)` / `notes.forEach(n => ...)`
-        const arrayCbMatch = line.match(
-            /\b([A-Za-z_][A-Za-z0-9_]*)\.(?:filter|map|find|forEach|some|every)\s*\(\s*\(?([A-Za-z_][A-Za-z0-9_]*)\)?\s*=>/
-        );
-        if (arrayCbMatch) {
-            const [, arrVar, itemVar] = arrayCbMatch;
-            if (localVarTypes.get(arrVar)?.kind === "record_array") {
-                localVarTypes.set(itemVar, { kind: "record", table: localVarTypes.get(arrVar).table });
-            }
-        }
-
-        // 6. Incomplete variable declaration matching a table name case-insensitively (e.g. `var note` when `Note` exists)
-        const bareDeclMatch = line.match(/\b(?:const|let|var)\s+([A-Za-z_][A-Za-z0-9_]*)\b/);
-        if (bareDeclMatch) {
-            const varName = bareDeclMatch[1];
-            if (!localVarTypes.has(varName)) {
-                const matchedTable = resolveKnownTableName(varName, symbols, targetTable);
-                if (matchedTable) {
-                    localVarTypes.set(varName, { kind: "model_or_record", table: matchedTable });
-                }
-            }
-        }
-    }
-
-    return {
-        symbols,
-        localFields,
-        localStates,
-        localMethods,
-        localVarTypes,
-        targetTable,
-        currentMetaObject
-    };
-}
-
-/**
- * Brace-, bracket-, and property-key-aware backward scanner for `TableModel` / `ctx.db` calls.
- * Ensures zero manual property typing across `findMany`, `first`, `findFirst`, `last`, `get`,
- * `getOrThrow`, `findById`, `exists`, `count`, `create`, `insert`, `createMany`, `update`,
- * `modify`, and `upsert` at any nesting depth (including after closing nested `{ contains: ... }`
- * or inside `OR: [{ | }]`, `AND: [{ | }]`, `select: ["|"]`, or `field: |` value positions).
- */
-export function analyzeEnclosingModelCallContext(model, position, docCtx) {
-    const startLine = Math.max(1, position.lineNumber - 60);
-    const lines = [];
-    for (let ln = startLine; ln <= position.lineNumber; ln++) {
-        const text = model.getLineContent(ln);
-        lines.push(ln === position.lineNumber ? text.slice(0, position.column - 1) : text);
-    }
-    const textBefore = lines.join("\n");
-
-    // Walk forward from the start of `textBefore` to accurately track string literals and open `(`, `{`, `[`
-    // so an unclosed quote right at the cursor position (e.g. `select: ["|`) never corrupts backward parenthesis matching!
-    const openParens = [];
-    let scanInString = null;
-    for (let i = 0; i < textBefore.length; i++) {
-        const ch = textBefore[i];
-        const prev = i > 0 ? textBefore[i - 1] : "";
-
-        if (scanInString) {
-            if (ch === scanInString && prev !== "\\") {
-                scanInString = null;
-            }
-            continue;
-        }
-        if (ch === '"' || ch === "'" || ch === "`") {
-            scanInString = ch;
-            continue;
-        }
-        if (ch === "(") {
-            openParens.push(i);
-        } else if (ch === ")" && openParens.length > 0) {
-            openParens.pop();
-        }
-    }
-
-    let openParenIdx = -1;
-    let callMatch = null;
-    for (let k = openParens.length - 1; k >= 0; k--) {
-        const idx = openParens[k];
-        const prefixBeforeParen = textBefore.slice(0, idx);
-        const m = prefixBeforeParen.match(
-            /\b(?:(?:models|ctx\.db)\.([A-Za-z_][A-Za-z0-9_]*)|([A-Za-z_][A-Za-z0-9_]*))\.(findMany|getMany|first|findFirst|last|get|getOrThrow|findById|exists|count|create|insert|createMany|update|modify|upsert)\s*$/
-        );
-        if (m) {
-            openParenIdx = idx;
-            callMatch = m;
-            break;
-        }
-    }
-
-    if (openParenIdx === -1 || !callMatch) return null;
-
-    const [, explicitTbl, receiverIdent, calledMethod] = callMatch;
-    let queryTable = explicitTbl || null;
-    if (!queryTable && receiverIdent) {
-        const varInfo = docCtx.localVarTypes?.get(receiverIdent);
-        if (varInfo?.table) {
-            queryTable = varInfo.table;
-        } else {
-            queryTable = resolveKnownTableName(receiverIdent, docCtx.symbols, docCtx.targetTable);
-        }
-    }
-    if (!queryTable) return null;
-
-    // Now scan forward from `openParenIdx + 1` to the cursor to build the exact stack of open `{` and `[` frames!
-    const argsSlice = textBefore.slice(openParenIdx + 1);
-    const stack = []; // Each frame: { type: "brace" | "bracket", key: string | null, keysDefined: Set<string>, lastPropKey: string | null, afterColon: boolean }
-    let fInString = null;
-    let lastIdentifier = null;
-    let sawColonAfterIdent = false;
-    let topLevelArgIndex = 0;
-
-    for (let i = 0; i < argsSlice.length; i++) {
-        const ch = argsSlice[i];
-        const prev = i > 0 ? argsSlice[i - 1] : "";
-
-        if (fInString) {
-            if (ch === fInString && prev !== "\\") {
-                fInString = null;
-            }
-            continue;
-        }
-        if (ch === '"' || ch === "'" || ch === "`") {
-            fInString = ch;
-            continue;
-        }
-
-        if (/[A-Za-z_]/.test(ch)) {
-            let j = i + 1;
-            while (j < argsSlice.length && /[A-Za-z0-9_]/.test(argsSlice[j])) j++;
-            const ident = argsSlice.slice(i, j);
-            const top = stack[stack.length - 1];
-            if (!top || !top.afterColon) {
-                lastIdentifier = ident;
-            }
-            i = j - 1;
-            continue;
-        }
-
-        if (ch === ":") {
-            const top = stack[stack.length - 1];
-            if (top && top.type === "brace" && !top.afterColon && lastIdentifier) {
-                top.keysDefined.add(lastIdentifier);
-                top.lastPropKey = lastIdentifier;
-                top.afterColon = true;
-                sawColonAfterIdent = true;
-            }
-            continue;
-        }
-
-        if (ch === ",") {
-            const top = stack[stack.length - 1];
-            if (!top) {
-                topLevelArgIndex++;
-            } else if (top.type === "brace") {
-                top.afterColon = false;
-                top.lastPropKey = null;
-            }
-            lastIdentifier = null;
-            sawColonAfterIdent = false;
-            continue;
-        }
-
-        if (ch === "{") {
-            const parent = stack[stack.length - 1];
-            let frameKey = null;
-            if (parent) {
-                if (parent.type === "brace" && parent.afterColon && parent.lastPropKey) {
-                    frameKey = parent.lastPropKey;
-                } else if (parent.type === "bracket" && parent.key) {
-                    frameKey = `${parent.key}[]`;
-                }
-            }
-            stack.push({
-                type: "brace",
-                key: frameKey,
-                keysDefined: new Set(),
-                lastPropKey: null,
-                afterColon: false
-            });
-            lastIdentifier = null;
-            sawColonAfterIdent = false;
-            continue;
-        }
-
-        if (ch === "}") {
-            if (stack.length > 0 && stack[stack.length - 1].type === "brace") {
-                stack.pop();
-            }
-            lastIdentifier = null;
-            sawColonAfterIdent = false;
-            continue;
-        }
-
-        if (ch === "[") {
-            const parent = stack[stack.length - 1];
-            let frameKey = null;
-            if (parent && parent.type === "brace" && parent.afterColon && parent.lastPropKey) {
-                frameKey = parent.lastPropKey;
-            }
-            stack.push({
-                type: "bracket",
-                key: frameKey,
-                keysDefined: new Set(),
-                lastPropKey: null,
-                afterColon: false
-            });
-            lastIdentifier = null;
-            sawColonAfterIdent = false;
-            continue;
-        }
-
-        if (ch === "]") {
-            if (stack.length > 0 && stack[stack.length - 1].type === "bracket") {
-                stack.pop();
-            }
-            lastIdentifier = null;
-            sawColonAfterIdent = false;
-            continue;
-        }
-    }
-
-    return {
-        queryTable,
-        calledMethod,
-        topLevelArgIndex,
-        stack,
-        inStringQuote: fInString,
-        argsSlice
-    };
-}
-
-const HOVER_DOCS = {
-    // Meta-Objects
-    table: {
-        title: "Meta-Object: `table`",
-        body: "Declares a physical PostgreSQL entity table with automatic multi-tenant isolation (`tenant_id`, `company_id`), optimistic concurrency (`$system_version`), FlowFields, and constraints. Lifecycle scripts belong in `tablelogic`.\n\n```bos\ntable Customer {\n    tableType: Master;\n    id: UUID notNull;\n    name: String(100) notNull;\n    primaryKey(id);\n}\n```"
-    },
-    tableextension: {
-        title: "Meta-Object: `tableextension`",
-        body: "Non-invasively appends new columns, secondary indexes, or field validation rules onto an existing base `table` without modifying base package source.\n\n```bos\ntableextension CustomerCrmExt extends Customer {\n    loyalty_tier: String(20) default(\"Standard\");\n}\n```"
-    },
-    tablelogic: {
-        title: "Meta-Object: `tablelogic`",
-        body: "Holds every executable script for one table: field `validate field(val)`, lifecycle triggers (`onInsert`, `onModify`, `onDelete`, `before*` / `after*`, draft hooks), and record methods. The table file stays structural."
-    },
-    codeunit: {
-        title: "Meta-Object: `codeunit`",
-        body: "Encapsulates transactional domain procedures, ledger posting routines, and event handlers (`@businessEvent`, `@subscribeEvent`, `@pushdown`). Executed in the QuickJS sandbox or compiled to PL/pgSQL."
-    },
-    statemachine: {
-        title: "Meta-Object: `statemachine`",
-        body: "Defines a deterministic finite-state workflow governing a table's lifecycle states, transitions, guards, and side effects.\n\n```bos\nstatemachine SalesOrderWorkflow for SalesHeader.status {\n    initial state Draft { allowModify: true; allowDelete: true; }\n    state Released { allowModify: false; }\n    transition release from Draft to Released {}\n}\n```"
-    },
-    page: {
-        title: "Meta-Object: `page`",
-        body: "Declarative UI layout definition (`Card`, `List`, `Document`, `RoleCenter`, `Worksheet`) bound to a `sourceTable` with `layout` groups/repeaters and header `actions`."
-    },
-    pageextension: {
-        title: "Meta-Object: `pageextension`",
-        body: "Extends an existing `page` with additional fields, groups, or ribbon actions."
-    },
-    view: {
-        title: "Meta-Object: `view`",
-        body: "Declares a database SQL view (`CREATE OR REPLACE VIEW`) for high-speed analytical projection."
-    },
-    query: {
-        title: "Meta-Object: `query`",
-        body: "Read-only multi-table analytical query meta-object supporting joins, aggregations (`sum`, `count`, `average`), filters, and ordering."
-    },
-    enum: {
-        title: "Meta-Object: `enum`",
-        body: "Strongly-typed enumeration of domain values (`extensible: true | false`)."
-    },
-    interface: {
-        title: "Meta-Object: `interface`",
-        body: "Polymorphic contract defining method signatures that one or more `codeunit` objects can implement."
-    },
-    permissionset: {
-        title: "Meta-Object: `permissionset`",
-        body: "Role-Based Access Control (RBAC) matrix granting `read`, `insert`, `modify`, `delete`, `execute` rights and RLS row filters."
-    },
-    report: {
-        title: "Meta-Object: `report`",
-        body: "Structured document/analytical report bound to a `dataset` table with columns, filters, and pre/post triggers."
-    },
-    custommetadata: {
-        title: "Meta-Object: `custommetadata`",
-        body: "Deployable configuration records and application settings shipped inside a `.bospkg` bundle."
-    },
-    // Types
-    UUID: { title: "Type: `UUID`", body: "128-bit universally unique identifier (`UUID` in PostgreSQL, `string` in TypeScript)." },
-    Decimal: { title: "Type: `Decimal(precision, scale)`", body: "Exact fixed-point currency/quantity number (`NUMERIC(p, s)` in PostgreSQL). Avoids IEEE-754 floating-point rounding bugs." },
-    String: { title: "Type: `String(maxLength)`", body: "Variable-length UTF-8 string up to `maxLength` characters (`VARCHAR(n)` in PostgreSQL)." },
-    Text: { title: "Type: `Text`", body: "Unlimited-length UTF-8 string (`TEXT` in PostgreSQL)." },
-    Integer: { title: "Type: `Integer`", body: "32-bit signed integer (`INTEGER` in PostgreSQL)." },
-    BigInteger: { title: "Type: `BigInteger`", body: "64-bit signed integer (`BIGINT` in PostgreSQL)." },
-    Boolean: { title: "Type: `Boolean`", body: "Logical `true` / `false` (`BOOLEAN` in PostgreSQL)." },
-    Date: { title: "Type: `Date`", body: "Calendar date without time (`DATE` in PostgreSQL, `YYYY-MM-DD`)." },
-    DateTime: { title: "Type: `DateTime`", body: "UTC timestamp with timezone (`TIMESTAMPTZ` in PostgreSQL)." },
-    Json: { title: "Type: `Json`", body: "Binary indexed JSON document (`JSONB` in PostgreSQL)." },
-    // FlowFields & Triggers
-    flowField: {
-        title: "Property: `flowField(...)`",
-        body: "Declarative virtual calculated field evaluated at query time via SQL subquery.\nSupported formulas: `sum`, `count`, `average`, `min`, `max`, `lookup`, `exist`.\n\n```bos\nbalance: Decimal(18, 2) flowField(sum(CustomerLedgerEntry.amount where (customer_id == this.id)));\n```"
-    },
-    onInsert: {
-        title: "Trigger: `onInsert(rec)`",
-        body: "Executed inside the database transaction immediately before a new record is inserted. Mutate `rec.<field>` or call `ctx.ui.toast(...)` / `error(...)` to abort."
-    },
-    onModify: {
-        title: "Trigger: `onModify(rec, xRec)`",
-        body: "Executed before an existing record is updated. `rec` holds the new values; `xRec` holds the prior committed snapshot."
-    },
-    onDelete: {
-        title: "Trigger: `onDelete(rec)`",
-        body: "Executed before a record is deleted. Throw an error or call `error(...)` to prevent deletion."
-    },
-    validate: {
-        title: "Field Trigger: `validate(val)`",
-        body: "Executed whenever the field value is modified via UI or codeunit. `val` is the incoming value; `this` / `rec` references the current record."
-    },
-    ctx: {
-        title: "Runtime Context: `ctx: BosSessionContext`",
-        body: "Global transactional execution context providing:\n- `ctx.db`: Parameterized SQL & ORM operations\n- `ctx.ui`: Toast notifications, dialogs, dynamic field visibility\n- `ctx.events`: Transactional outbox event publishing\n- `ctx.crypto`: Native SHA-256 & CSPRNG utilities\n- `ctx.audit`: System audit log recording\n- `ctx.dimension`: Accounting dimension validation\n- `ctx.workflow`: State machine transitions\n- `ctx.security`: Permission & role checks"
-    },
-    models: {
-        title: "Typed ORM Registry: `models`",
-        body: "Strongly-typed repository access for all registered BOS tables.\n\n```ts\nconst cust = models.Customer.findById(rec.customer_id);\nconst openOrders = models.SalesHeader.findMany({ status: \"Draft\" });\n```"
-    },
-    // Page & PageExtension Keywords
-    pageType: {
-        title: "Page Property: `pageType = Archetype`",
-        body: "Archetype layout style for the page.\nSupported: `Card`, `List`, `Document`, `StandardDialog`, `Workspace`, `Worksheet`, `RoleCenter`."
-    },
-    sourceTable: {
-        title: "Page Property: `sourceTable = TableName`",
-        body: "Binds the page directly to a underlying database table entity.\nCan also be specified concisely in the header: `page CustomerCard for Customer { ... }`."
-    },
-    layout: {
-        title: "Page Section: `layout { ... }`",
-        body: "Defines the visual hierarchy of areas, groups, repeater grids, and data fields."
-    },
-    area: {
-        title: "Page Container: `area(AreaName) { ... }`",
-        body: "Top-level layout region.\nCommon areas: `Content` (main form/body), `FactBoxes` (right sidebar insights), `Processing` (actions ribbon)."
-    },
-    group: {
-        title: "Page Container: `group(GroupName) { ... }`",
-        body: "Collapsible card section or card panel grouping related fields together."
-    },
-    repeater: {
-        title: "Page Container: `repeater(RepeaterName) { ... }`",
-        body: "Data grid table rendering multiple records (such as subform document lines or list items)."
-    },
-    part: {
-        title: "Page Part: `part(PartName, TargetPage) { ... }`",
-        body: "Embeds another page (e.g. subform lines or factbox) with parent-child link synchronization.\n\n```bos\npart(Lines, SalesLinesSubform) {\n    subFormLink = [document_id == this.id];\n}\n```"
-    },
-    subFormLink: {
-        title: "Part Property: `subFormLink = [...] `",
-        body: "Array of expressions that filter and bind embedded part records to the active parent header record.\nExample: `subFormLink = [customer_id == this.id];`."
-    },
-    actions: {
-        title: "Page Section: `actions { ... }`",
-        body: "Declares actionable toolbar commands, dialog buttons, and state machine transition triggers."
-    },
-    action: {
-        title: "Page Action: `action(ActionName) { ... }`",
-        body: "Defines an actionable button or command with a caption, icon, and trigger onAction() handler."
-    },
-    onAction: {
-        title: "Action Trigger: `trigger onAction() { ... }`",
-        body: "Transactional client/server routine executed when the user clicks the action button."
-    },
-    addFirst: {
-        title: "Extension Directive: `addFirst(TargetContainer) { ... }`",
-        body: "Places new controls or groups at the very start of the specified target container."
-    },
-    addLast: {
-        title: "Extension Directive: `addLast(TargetContainer) { ... }`",
-        body: "Appends new controls or groups to the end of the specified target container."
-    },
-    addAfter: {
-        title: "Extension Directive: `addAfter(TargetControl) { ... }`",
-        body: "Inserts new controls immediately following the specified sibling control."
-    },
-    addBefore: {
-        title: "Extension Directive: `addBefore(TargetControl) { ... }`",
-        body: "Inserts new controls immediately preceding the specified sibling control."
-    },
-    modify: {
-        title: "Extension Directive: `modify(TargetControl) { ... }`",
-        body: "Non-invasively changes properties (such as `caption`, `visible`, `editable`, `importance`) of an existing base control."
-    },
-    drillDown: {
-        title: "Field Property: `drillDown = true`",
-        body: "Enables interactive drill-down navigation clicking on calculated FlowFields or ledger balances."
-    },
-    promoted: {
-        title: "Action/Field Property: `promoted = true`",
-        body: "Highlights the item prominently in the ribbon toolbar or summary card header."
-    }
+export {
+    updateBosScriptCatalogContext,
+    registerTableSchemaForIntelliSense,
+    hydrateCatalogFromAmbientDts,
+    parseDocumentSymbolsAndContext,
+    analyzeEnclosingModelCallContext,
+    analyzeCursorScope,
+    setAvailableIconsForIntelliSense,
 };
-
-function dedupeCompletionResult(result) {
-    if (!result || !Array.isArray(result.suggestions)) return result;
-    const seen = new Set();
-    const unique = [];
-    for (const item of result.suggestions) {
-        if (!item) continue;
-        const labelStr = typeof item.label === "object" && item.label !== null ? item.label.label : String(item.label ?? "");
-        const key = `${labelStr}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        unique.push(item);
-    }
-    return {
-        ...result,
-        incomplete: false,
-        suggestions: unique
-    };
-}
 
 export function registerBosScriptLanguage(monaco) {
     if (!monaco || !monaco.languages) return;
@@ -1079,7 +91,7 @@ export function registerBosScriptLanguage(monaco) {
         });
     }
 
-    // 1. Monarch Tokenizer for all 14 Meta-Objects + Embedded TypeScript
+    // 1. Monarch Tokenizer for all 21 Meta-Objects + Embedded TypeScript
     track(monaco.languages.setMonarchTokensProvider("bos-script", {
         defaultToken: "",
         tokenPostfix: ".bos",
@@ -1088,40 +100,66 @@ export function registerBosScriptLanguage(monaco) {
             "table", "tableextension", "tablelogic", "tablelogicextension",
             "statemachine", "statemachineextension", "codeunit", "interface",
             "enum", "enumextension", "permissionset", "view", "query",
-            "page", "pageextension", "report", "custommetadata"
+            "page", "pageextension", "navmenu", "menu", "report",
+            "reportextension", "custommetadata", "job", "wasmplugin"
         ],
 
         keywords: [
             "extends", "implements", "for", "where", "from", "to", "initial",
-            "state", "states", "transition", "guard", "effect", "procedure",
-            "function", "async", "await", "validate", "onInsert", "onModify",
-            "onDelete", "onRename", "onTransition", "onOpenPage", "onAfterGetRecord",
-            "onPreReport", "onPostReport", "primaryKey", "key", "indexes",
+            "state", "states", "transition", "guard", "effect", "onTransition",
+            "procedure", "function", "async", "await", "validate",
+            "onInsert", "onModify", "onDelete", "onRename",
+            "beforeInsert", "afterInsert", "beforeModify", "afterModify", "beforeDelete", "afterDelete",
+            "onOpenPage", "onAfterGetRecord", "onNewRecord", "onInsertRecord",
+            "onModifyRecord", "onDeleteRecord", "onClosePage", "onAction",
+            "onValidate", "onLookup", "onDrillDown", "onAssistEdit",
+            "onInitReport", "onPreReport", "onPostReport", "onPreDataItem", "onPostDataItem",
+            "primaryKey", "key", "fieldgroup", "indexes",
             "flowField", "notNull", "unique", "default", "caption", "description",
+            "relation", "onDelete", "dataClassification", "series", "check", "copyFrom",
             "editable", "visible", "tableType", "extensible", "dataPerCompany",
             "pageType", "sourceTable", "usageCategory", "applicationArea",
             "layout", "area", "group", "repeater", "part", "field", "actions",
-            "action", "dataset", "columns", "filters", "orderBy", "permissions",
+            "action", "actionref", "separator", "views", "variables", "vars", "triggers",
+            "style", "responsive", "subPageLink", "runPageLink", "link",
+            "addFirst", "addLast", "addBefore", "addAfter", "modify",
+            "moveFirst", "moveLast", "moveBefore", "moveAfter", "replace", "hide", "wrap",
+            "dataset", "dataitem", "datasource", "columns", "column", "parameters", "params",
+            "requestpage", "rendering", "bands", "band", "elements", "record", "item",
+            "filters", "orderBy", "permissions", "tabledata", "execute", "exclude",
+            "leftJoin", "innerJoin", "value", "timeout", "approvalMatrix", "tier",
             "return", "if", "else", "for", "while", "do", "switch", "case",
             "break", "continue", "let", "const", "var", "new", "throw", "try",
             "catch", "finally", "typeof", "instanceof", "in", "of", "as"
         ],
 
         typeKeywords: [
-            "UUID", "String", "Code", "Text", "Integer", "BigInteger", "Decimal",
-            "Boolean", "Date", "DateTime", "Time", "Json", "Blob", "Option", "Enum",
-            "Master", "Document", "Ledger", "Setup", "Supplemental", "Register", "Temporary",
-            "Card", "List", "RoleCenter", "Worksheet", "ListPart", "CardPart",
-            "void", "any", "string", "number", "boolean", "Record", "Promise", "Array"
+            "Id", "UUID", "String", "Code", "Name", "Description", "Text",
+            "Integer", "BigInt", "BigInteger", "Decimal", "Money", "Amount",
+            "UnitPrice", "Quantity", "Percent", "Boolean", "Date", "DateTime",
+            "PostingDate", "CreatedAt", "UpdatedAt", "DurationMinutes", "Rating",
+            "Email", "Phone", "Url", "Secret", "PasswordHash", "IpAddress", "Hash256",
+            "Enum", "Json", "Blob", "FlowFilter",
+            "Normal", "Document", "Ledger", "Temporal", "Temporary", "Virtual", "Setup",
+            "Card", "List", "Document", "ListPart", "CardPart", "Worksheet",
+            "StandardDialog", "ConfirmationDialog", "NavigatePage", "RoleCenter",
+            "Api", "Board", "Timeline", "Custom",
+            "CustomerContent", "EUII", "EUPI", "OII", "AccountData", "SystemMetadata", "ToBeClassified",
+            "void", "any", "string", "number", "boolean", "Record", "Promise", "Array", "BosDecimal", "TableModel"
         ],
 
         builtinFunctions: [
             "sum", "count", "average", "min", "max", "lookup", "exist",
-            "error", "calcFields", "testField", "init", "validateField"
+            "isEmpty", "isNotEmpty", "workDate", "len", "lower", "upper", "trim",
+            "contains", "startsWith", "endsWith", "round", "abs", "coalesce",
+            "error", "calcFields", "testField", "testNotEmpty", "testPositive",
+            "testRange", "testEmail", "transferFields", "orError", "validate",
+            "today", "now", "afterMinutes", "afterDays", "require", "assert",
+            "requireActive", "lockRequired", "ensure", "insertMany", "toast", "message", "notify"
         ],
 
         contextVariables: [
-            "this", "rec", "xRec", "Rec", "ctx", "models", "true", "false", "null", "undefined", "Math", "JSON", "Date", "console"
+            "this", "rec", "xRec", "Rec", "ctx", "models", "vars", "true", "false", "null", "undefined", "Math", "JSON", "Date", "console"
         ],
 
         operators: [
@@ -1248,97 +286,22 @@ export function registerBosScriptLanguage(monaco) {
         }
     }));
 
-    // Cursor is in quoted text or in the literal part of a template, not in a `${}` hole.
-    function scriptContextAt(model, position) {
-        const text = model.getValueInRange({
-            startLineNumber: 1,
-            startColumn: 1,
-            endLineNumber: position.lineNumber,
-            endColumn: position.column
-        });
-        let mode = "code";
-        const holes = [];
-        for (let i = 0; i < text.length; i++) {
-            const c = text[i];
-            const n = text[i + 1];
-            if (mode === "line") {
-                if (c === "\n") mode = "code";
-                continue;
-            }
-            if (mode === "block") {
-                if (c === "*" && n === "/") {
-                    mode = "code";
-                    i += 1;
-                }
-                continue;
-            }
-            if (mode === "sq" || mode === "dq") {
-                const quote = mode === "sq" ? "'" : '"';
-                if (c === "\\") {
-                    i += 1;
-                    continue;
-                }
-                if (c === quote) mode = "code";
-                continue;
-            }
-            if (mode === "tpl") {
-                if (c === "\\") {
-                    i += 1;
-                    continue;
-                }
-                if (c === "`") {
-                    mode = "code";
-                    continue;
-                }
-                if (c === "$" && n === "{") {
-                    holes.push(1);
-                    mode = "code";
-                    i += 1;
-                }
-                continue;
-            }
-            if (c === "/" && n === "/") {
-                mode = "line";
-                i += 1;
-                continue;
-            }
-            if (c === "/" && n === "*") {
-                mode = "block";
-                i += 1;
-                continue;
-            }
-            if (c === "'") {
-                mode = "sq";
-                continue;
-            }
-            if (c === '"') {
-                mode = "dq";
-                continue;
-            }
-            if (c === "`") {
-                mode = "tpl";
-                continue;
-            }
-            if (holes.length && c === "{") {
-                holes[holes.length - 1] += 1;
-                continue;
-            }
-            if (holes.length && c === "}") {
-                holes[holes.length - 1] -= 1;
-                if (holes[holes.length - 1] === 0) {
-                    holes.pop();
-                    mode = "tpl";
-                }
-            }
-        }
-        return mode === "code" ? "code" : "string";
-    }
+    const FALLBACK_LUCIDE_ICONS = [
+        "Users", "User", "UserPlus", "UserCheck", "UserCog", "Shield", "ShieldCheck", "Key", "Lock", "Unlock",
+        "Settings", "Sliders", "FileText", "Files", "Folder", "FolderOpen", "LayoutDashboard", "LayoutGrid",
+        "List", "Table", "Plus", "PlusCircle", "Check", "CheckCircle", "CheckCircle2", "X", "XCircle",
+        "Trash2", "Edit", "Pencil", "Save", "Send", "Download", "Upload", "Search", "Filter", "RefreshCw",
+        "Mail", "Phone", "Globe", "Building", "Building2", "Package", "Box", "Boxes", "ShoppingCart",
+        "Receipt", "CreditCard", "Wallet", "Banknote", "DollarSign", "Percent", "Calculator",
+        "Calendar", "Clock", "History", "AlertTriangle", "AlertCircle", "Info", "HelpCircle", "Bell",
+        "Star", "Bookmark", "Tag", "Tags", "Eye", "EyeOff", "Link", "ExternalLink", "Copy",
+        "ArrowRight", "ArrowLeft", "ChevronRight", "ChevronDown", "Database", "Server", "Cpu",
+        "Activity", "BarChart3", "PieChart", "TrendingUp", "Printer", "Play", "Pause", "Workflow",
+        "Sparkles", "Zap", "Layers", "Archive", "ClipboardList", "BookOpen", "Briefcase"
+    ];
 
     // 3. Context-Aware Completion Item Provider
     const rawProvideCompletionItems = (model, position) => {
-            if (scriptContextAt(model, position) === "string") {
-                return { suggestions: [] };
-            }
             const word = model.getWordUntilPosition(position);
             const range = {
                 startLineNumber: position.lineNumber,
@@ -1347,15 +310,46 @@ export function registerBosScriptLanguage(monaco) {
                 endColumn: word.endColumn
             };
 
-            const linePrefix = model.getLineContent(position.lineNumber).slice(0, position.column - 1);
+            const fullLine = model.getLineContent(position.lineNumber);
+            const linePrefix = fullLine.slice(0, position.column - 1);
+            const lineSuffix = fullLine.slice(position.column - 1);
             const fullSource = model.getValue();
-            const docCtx = parseDocumentSymbolsAndContext(fullSource);
+            const docCtx = parseDocumentSymbolsAndContext(fullSource, position.lineNumber);
+            const scope = analyzeCursorScope(model, position, docCtx);
 
-            // Resolve all fields for a table (merging live catalog + local unsaved fields)
+            if (scope.inComment) {
+                return { suggestions: [] };
+            }
+
+            const activeTargetTable = scope.metaObject?.targetTable || docCtx.targetTable;
+            const activePageType = scope.metaObject?.pageType || docCtx.pageType || "Card";
+            const dslSchema = getDslSchema();
+
+            const lookupCatalogEntry = (map, name) => {
+                if (!map || !name) return null;
+                if (map.has(name)) return map.get(name);
+                const lower = String(name).toLowerCase();
+                for (const [k, v] of map.entries()) {
+                    if (k.toLowerCase() === lower) return v;
+                }
+                return null;
+            };
+
+            const collectCatalogNames = (map, docKind = null) => {
+                const names = new Set(map ? map.keys() : []);
+                if (docKind) {
+                    for (const sym of docCtx.symbols) {
+                        if (sym.kind === docKind && sym.name) names.add(sym.name);
+                    }
+                }
+                return Array.from(names).sort();
+            };
+
+            // Resolve all fields for a table (merging live catalog + buffer table definitions + local unsaved fields)
             const getFieldsForTable = (tblName) => {
                 const merged = new Map();
-                const resolvedName = resolveKnownTableName(tblName, docCtx.symbols, docCtx.targetTable) || tblName;
-                const catalogTbl = resolvedName ? liveWorkspaceCatalog.tables.get(resolvedName) : null;
+                const resolvedName = resolveKnownTableName(tblName, docCtx.symbols, activeTargetTable) || tblName;
+                const catalogTbl = lookupCatalogEntry(liveWorkspaceCatalog.tables, resolvedName);
                 if (catalogTbl && Array.isArray(catalogTbl.fields)) {
                     for (const f of catalogTbl.fields) {
                         const fName = f.name || f.column_name;
@@ -1363,19 +357,33 @@ export function registerBosScriptLanguage(monaco) {
                             merged.set(fName, {
                                 name: fName,
                                 data_type: f.data_type || f.type || "any",
+                                enum_name: f.enum_name || null,
                                 is_primary_key: Boolean(f.is_primary_key),
                                 is_flow_field: Boolean(f.is_flow_field)
                             });
                         }
                     }
                 }
-                if (!resolvedName || resolvedName === docCtx.targetTable) {
+                const docTblFields = resolvedName ? docCtx.tableLocalFieldsMap?.get(resolvedName) : null;
+                if (Array.isArray(docTblFields)) {
+                    for (const lf of docTblFields) {
+                        merged.set(lf.name, {
+                            name: lf.name,
+                            data_type: lf.data_type || "any",
+                            enum_name: lf.enum_name || null,
+                            is_primary_key: false,
+                            is_flow_field: Boolean(lf.is_flow_field)
+                        });
+                    }
+                }
+                if (!resolvedName || resolvedName === activeTargetTable) {
                     for (const lf of docCtx.localFields) {
                         merged.set(lf.name, {
                             name: lf.name,
                             data_type: lf.data_type || "any",
+                            enum_name: lf.enum_name || null,
                             is_primary_key: false,
-                            is_flow_field: false
+                            is_flow_field: Boolean(lf.is_flow_field)
                         });
                     }
                 }
@@ -1393,6 +401,7 @@ export function registerBosScriptLanguage(monaco) {
                     { label: "first", insert: `first({ where: { \${1:${sampleField}}: \${2:val} } })`, detail: `(query?) => ${tblName}Record | null`, doc: `Find the first \`${tblName}\` record matching filter criteria.` },
                     { label: "findFirst", insert: `findFirst({ where: { \${1:${sampleField}}: \${2:val} } })`, detail: `(query?) => ${tblName}Record | null`, doc: `Find the first \`${tblName}\` record matching filter criteria.` },
                     { label: "last", insert: `last({ where: { \${1:${sampleField}}: \${2:val} } })`, detail: `(query?) => ${tblName}Record | null`, doc: `Find the last \`${tblName}\` record matching filter criteria.` },
+                    { label: "find", insert: `find({ where: { \${1:${sampleField}}: \${2:val} } })`, detail: `(query?) => ${tblName}Record[]`, doc: `Query an array of \`${tblName}\` records.` },
                     { label: "findMany", insert: `findMany({ where: { \${1:${sampleField}}: \${2:val} } })`, detail: `(query?) => ${tblName}Record[]`, doc: `Query an array of \`${tblName}\` records matching filter criteria.` },
                     {
                         label: "findMany (Filter Operators & Sort)",
@@ -1400,10 +409,12 @@ export function registerBosScriptLanguage(monaco) {
                         detail: `Advanced Filter + Sort + Pagination`,
                         doc: `Query \`${tblName}\` records using comparison/text operators (\`contains\`, \`gt\`, \`lte\`, \`in\`, etc.), \`orderBy\`, and \`take\`/\`skip\`.`
                     },
-                    { label: "create", insert: `create({ \${1:${sampleField}}: \${2:val} })`, detail: `(data) => ${tblName}Record`, doc: `Insert a new \`${tblName}\` record (runs table validations & onInsert).` },
-                    { label: "insert", insert: `insert({ \${1:${sampleField}}: \${2:val} })`, detail: `(data) => ${tblName}Record`, doc: `Insert a new \`${tblName}\` record (runs table validations & onInsert).` },
-                    { label: "getMany", insert: `getMany([\${1:key}])`, detail: `(keys[]) => ${tblName}Record[]`, doc: `Load many \`${tblName}\` rows by primary key in one query. The compiler hoists \`Model.get(row.field)\` inside \`for...of\` into this.` },
+                    { label: "cursor", insert: `cursor({ where: { \${1:${sampleField}}: \${2:val} } })`, detail: `(query?) => Iterable<${tblName}Record>`, doc: `Stream \`${tblName}\` records lazily via a batched SQL cursor.` },
+                    { label: "getMany", insert: `getMany([\${1:key}])`, detail: `(keys[]) => ${tblName}Record[]`, doc: `Load many \`${tblName}\` rows by primary key in one query.` },
+                    { label: "create", insert: `create({ \${1:${sampleField}}: \${2:val} })`, detail: `(data) => ${tblName}Record`, doc: `Insert a new \`${tblName}\` record (runs validations & onInsert).` },
+                    { label: "insert", insert: `insert({ \${1:${sampleField}}: \${2:val} })`, detail: `(data) => ${tblName}Record`, doc: `Insert a new \`${tblName}\` record (runs validations & onInsert).` },
                     { label: "createMany", insert: `createMany([{ \${1:${sampleField}}: \${2:val} }])`, detail: `(records[]) => ${tblName}Record[]`, doc: `Insert many \`${tblName}\` records in one SQL statement.` },
+                    { label: "insertMany", insert: `insertMany([{ \${1:${sampleField}}: \${2:val} }])`, detail: `(records[]) => ${tblName}Record[]`, doc: `Batch-insert \`${tblName}\` records.` },
                     { label: "update", insert: `update(\${1:rec.${pkField}}, { \${2:${sampleField}}: \${3:val} })`, detail: `(pk, patch) => ${tblName}Record`, doc: `Update an existing \`${tblName}\` record by primary key.` },
                     { label: "modify", insert: "modify(${1:rec})", detail: `(record) => ${tblName}Record`, doc: `Update an existing \`${tblName}\` record (runs onModify & OCC check).` },
                     { label: "upsert", insert: `upsert({ where: { \${1:${pkField}}: \${2:val} }, create: { \${3} }, update: { \${4} } })`, detail: `(options) => ${tblName}Record`, doc: `Insert or update a \`${tblName}\` record atomically.` },
@@ -1411,12 +422,18 @@ export function registerBosScriptLanguage(monaco) {
                     { label: "exists", insert: `exists({ \${1:${sampleField}}: \${2:val} })`, detail: `(where?) => boolean`, doc: `Return true if at least one \`${tblName}\` record matches the filter.` },
                     { label: "count", insert: `count({ \${1:${sampleField}}: \${2:val} })`, detail: `(where?) => number`, doc: `Count \`${tblName}\` records matching optional filter.` },
                     { label: "lock", insert: `lock(\${1:rec.${pkField}})`, detail: `(pk) => ${tblName}Record | null`, doc: `Acquire a row-level \`FOR UPDATE\` lock on a \`${tblName}\` record.` },
-                    { label: "modifyAll", insert: `modifyAll({ \${1:${sampleField}}: \${2:val} }, { \${3:${sampleField}}: \${4:filterVal} })`, detail: `(patch, where?) => number`, doc: `Set-based bulk SQL UPDATE across all matching \`${tblName}\` records (zero N+1 overhead).` },
-                    { label: "deleteAll", insert: `deleteAll({ \${1:${sampleField}}: \${2:filterVal} })`, detail: `(where?) => number`, doc: `Set-based bulk SQL DELETE across all matching \`${tblName}\` records.` },
-                    { label: "sumField", insert: `sumField("\${1:${sampleField}}", { \${2} })`, detail: `(fieldName, where?) => BosDecimal`, doc: `Compute exact SQL \`SUM(field)\` across matching \`${tblName}\` records as a \`BosDecimal\`.` },
-                    { label: "avgField", insert: `avgField("\${1:${sampleField}}", { \${2} })`, detail: `(fieldName, where?) => BosDecimal`, doc: `Compute exact SQL \`AVG(field)\` across matching \`${tblName}\` records as a \`BosDecimal\`.` },
-                    { label: "minField", insert: `minField("\${1:${sampleField}}", { \${2} })`, detail: `(fieldName, where?) => BosDecimal`, doc: `Compute SQL \`MIN(field)\` across matching \`${tblName}\` records as a \`BosDecimal\`.` },
-                    { label: "maxField", insert: `maxField("\${1:${sampleField}}", { \${2} })`, detail: `(fieldName, where?) => BosDecimal`, doc: `Compute SQL \`MAX(field)\` across matching \`${tblName}\` records as a \`BosDecimal\`.` }
+                    { label: "require", insert: `require(\${1:rec.${pkField}})`, detail: `(pk, customMsg?) => ${tblName}Record`, doc: `Fetch \`${tblName}\` by primary key or throw NotFound.` },
+                    { label: "requireActive", insert: `requireActive(\${1:rec.${pkField}})`, detail: `(pk, customMsg?) => ${tblName}Record`, doc: `Fetch non-blocked/active \`${tblName}\` record or throw.` },
+                    { label: "lockRequired", insert: `lockRequired(\${1:rec.${pkField}})`, detail: `(pk, customMsg?) => ${tblName}Record`, doc: `Acquire a mandatory \`FOR UPDATE\` row lock or throw.` },
+                    { label: "ensure", insert: `ensure(\${1:pk}, { \${2:${sampleField}}: \${3:val} })`, detail: `(pk, defaults?) => ${tblName}Record`, doc: `Return existing \`${tblName}\` record or create one with defaults.` },
+                    { label: "modifyAll", insert: `modifyAll({ \${1:${sampleField}}: \${2:val} }, { \${3:${sampleField}}: \${4:filterVal} })`, detail: `(patch, where?) => number`, doc: `Set-based bulk SQL UPDATE across matching \`${tblName}\` records.` },
+                    { label: "updateMany", insert: `updateMany({ \${1:${sampleField}}: \${2:val} }, { \${3:${sampleField}}: \${4:filterVal} })`, detail: `(patch, where?) => number`, doc: `Alias for \`modifyAll\`: bulk update matching records.` },
+                    { label: "deleteAll", insert: `deleteAll({ \${1:${sampleField}}: \${2:filterVal} })`, detail: `(where?) => number`, doc: `Set-based bulk SQL DELETE across matching \`${tblName}\` records.` },
+                    { label: "deleteMany", insert: `deleteMany({ \${1:${sampleField}}: \${2:filterVal} })`, detail: `(where?) => number`, doc: `Alias for \`deleteAll\`: bulk delete matching records.` },
+                    { label: "sumField", insert: `sumField("\${1:${sampleField}}", { \${2} })`, detail: `(fieldName, where?) => BosDecimal`, doc: `Compute exact SQL \`SUM(field)\` across matching \`${tblName}\` records.` },
+                    { label: "avgField", insert: `avgField("\${1:${sampleField}}", { \${2} })`, detail: `(fieldName, where?) => BosDecimal`, doc: `Compute exact SQL \`AVG(field)\` across matching \`${tblName}\` records.` },
+                    { label: "minField", insert: `minField("\${1:${sampleField}}", { \${2} })`, detail: `(fieldName, where?) => BosDecimal`, doc: `Compute SQL \`MIN(field)\` across matching \`${tblName}\` records.` },
+                    { label: "maxField", insert: `maxField("\${1:${sampleField}}", { \${2} })`, detail: `(fieldName, where?) => BosDecimal`, doc: `Compute SQL \`MAX(field)\` across matching \`${tblName}\` records.` }
                 ];
                 return repoMethods.map((m) => ({
                     label: m.label,
@@ -1437,7 +454,7 @@ export function registerBosScriptLanguage(monaco) {
                     kind: monaco.languages.CompletionItemKind.Field,
                     insertText: f.name,
                     detail: `${tblName || "Record"}.${f.name}: ${f.data_type}${f.is_primary_key ? " (PK)" : ""}${f.is_flow_field ? " (FlowField)" : ""}`,
-                    documentation: `Field \`${f.name}\` (${f.data_type}) on table \`${tblName || docCtx.targetTable || "CurrentTable"}\`.`,
+                    documentation: `Field \`${f.name}\` (${f.data_type}) on table \`${tblName || activeTargetTable || "CurrentTable"}\`.`,
                     range: targetRange
                 }));
                 const recordHelpers = [
@@ -1446,8 +463,70 @@ export function registerBosScriptLanguage(monaco) {
                         kind: monaco.languages.CompletionItemKind.Method,
                         insertText: `testField("\${1:${firstField}}")`,
                         insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
-                        detail: `(fieldName, expectedValue?) => boolean`,
-                        documentation: "Assert that a field on this record is non-blank (or equals `expectedValue`), throwing a validation error if not.",
+                        detail: `(fieldName, expectedValue?, customMessage?) => boolean`,
+                        documentation: "Assert that a field on this record is non-blank (or equals `expectedValue`).",
+                        range: targetRange
+                    },
+                    {
+                        label: "testNotEmpty",
+                        kind: monaco.languages.CompletionItemKind.Method,
+                        insertText: `testNotEmpty("\${1:${firstField}}")`,
+                        insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
+                        detail: `(fieldName, customMessage?) => boolean`,
+                        documentation: "Assert that a field is non-null and non-empty.",
+                        range: targetRange
+                    },
+                    {
+                        label: "testPositive",
+                        kind: monaco.languages.CompletionItemKind.Method,
+                        insertText: `testPositive("\${1:${firstField}}")`,
+                        insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
+                        detail: `(fieldName, customMessage?) => boolean`,
+                        documentation: "Assert that a numeric/decimal field is strictly > 0.",
+                        range: targetRange
+                    },
+                    {
+                        label: "testRange",
+                        kind: monaco.languages.CompletionItemKind.Method,
+                        insertText: `testRange("\${1:${firstField}}", \${2:0}, \${3:100})`,
+                        insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
+                        detail: `(fieldName, min, max, customMessage?) => boolean`,
+                        documentation: "Assert that a numeric field lies within `[min, max]`.",
+                        range: targetRange
+                    },
+                    {
+                        label: "testEmail",
+                        kind: monaco.languages.CompletionItemKind.Method,
+                        insertText: `testEmail("\${1:email}")`,
+                        insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
+                        detail: `(fieldName, customMessage?) => boolean`,
+                        documentation: "Assert that a field contains a valid email address.",
+                        range: targetRange
+                    },
+                    {
+                        label: "transferFields",
+                        kind: monaco.languages.CompletionItemKind.Method,
+                        insertText: `transferFields(\${1:sourceRec})`,
+                        insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
+                        detail: `(source, options?) => this`,
+                        documentation: "Copy matching column values from `source` record (with optional `{ except, only, includePks }`).",
+                        range: targetRange
+                    },
+                    {
+                        label: "setFlowFilter",
+                        kind: monaco.languages.CompletionItemKind.Method,
+                        insertText: `setFlowFilter({ \${1:date_filter}: \${2:ctx.today()} })`,
+                        insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
+                        detail: `(filters) => this`,
+                        documentation: "Apply dynamic FlowFilter dimensions before calling `calcFields(...)`.",
+                        range: targetRange
+                    },
+                    {
+                        label: "resetFlowFilters",
+                        kind: monaco.languages.CompletionItemKind.Method,
+                        insertText: "resetFlowFilters()",
+                        detail: `() => this`,
+                        documentation: "Clear all active FlowFilter dimensions on this record.",
                         range: targetRange
                     },
                     {
@@ -1466,6 +545,23 @@ export function registerBosScriptLanguage(monaco) {
                         insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
                         detail: `(fieldName, newValue?) => this`,
                         documentation: "Assign a field value and trigger its field-level `validate` handler.",
+                        range: targetRange
+                    },
+                    {
+                        label: "orError",
+                        kind: monaco.languages.CompletionItemKind.Method,
+                        insertText: `orError("\${1:Record not found}")`,
+                        insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
+                        detail: `(customMessage?) => this`,
+                        documentation: "Return this record or throw an error if missing.",
+                        range: targetRange
+                    },
+                    {
+                        label: "delete",
+                        kind: monaco.languages.CompletionItemKind.Method,
+                        insertText: "delete()",
+                        detail: `() => boolean`,
+                        documentation: `Delete this \`${tblName || "Record"}\` instance from PostgreSQL.`,
                         range: targetRange
                     },
                     {
@@ -1527,9 +623,14 @@ export function registerBosScriptLanguage(monaco) {
                         { label: "sub", insert: "sub(${1:other})", detail: "(other: Decimal | number | string) => BosDecimal", doc: "Exact fixed-point subtraction (`this - other`)." },
                         { label: "mul", insert: "mul(${1:other})", detail: "(other: Decimal | number | string) => BosDecimal", doc: "Exact fixed-point multiplication (`this * other`)." },
                         { label: "div", insert: "div(${1:other})", detail: "(other: Decimal | number | string) => BosDecimal", doc: "Exact fixed-point division (`this / other`)." },
-                        { label: "round", insert: "round(${1:2})", detail: "(scale?: number) => BosDecimal", doc: "Round to `scale` decimal places using banker's / half-up rounding." },
+                        { label: "round", insert: "round(${1:2})", detail: "(scale?: number) => BosDecimal", doc: "Round to `scale` decimal places." },
                         { label: "abs", insert: "abs()", detail: "() => BosDecimal", doc: "Return the absolute value of this Decimal." },
                         { label: "neg", insert: "neg()", detail: "() => BosDecimal", doc: "Negate this Decimal (`-this`)." },
+                        { label: "pct", insert: "pct(${1:18})", detail: "(percentage) => BosDecimal", doc: "Compute `this * (percentage / 100)` with exact fixed-point arithmetic." },
+                        { label: "clamp", insert: "clamp(${1:0}, ${2:100})", detail: "(minVal, maxVal) => BosDecimal", doc: "Clamp this Decimal into `[minVal, maxVal]`." },
+                        { label: "min", insert: "min(${1:other})", detail: "(...others) => BosDecimal", doc: "Return the smallest Decimal among `this` and `others`." },
+                        { label: "max", insert: "max(${1:other})", detail: "(...others) => BosDecimal", doc: "Return the largest Decimal among `this` and `others`." },
+                        { label: "cmp", insert: "cmp(${1:other})", detail: "(other) => -1 | 0 | 1", doc: "Three-way comparison (`-1`, `0`, or `1`)." },
                         { label: "eq", insert: "eq(${1:other})", detail: "(other) => boolean", doc: "Return true if equal to `other`." },
                         { label: "gt", insert: "gt(${1:other})", detail: "(other) => boolean", doc: "Return true if strictly greater than `other`." },
                         { label: "gte", insert: "gte(${1:other})", detail: "(other) => boolean", doc: "Return true if greater than or equal to `other`." },
@@ -1538,9 +639,11 @@ export function registerBosScriptLanguage(monaco) {
                         { label: "isZero", insert: "isZero()", detail: "() => boolean", doc: "Return true if this Decimal equals zero." },
                         { label: "isNegative", insert: "isNegative()", detail: "() => boolean", doc: "Return true if this Decimal is strictly negative (`< 0`)." },
                         { label: "isPositive", insert: "isPositive()", detail: "() => boolean", doc: "Return true if this Decimal is strictly positive (`> 0`)." },
+                        { label: "valueOf", insert: "valueOf()", detail: "() => number", doc: "Numeric value coercion helper." },
                         { label: "toNumber", insert: "toNumber()", detail: "() => number", doc: "Convert this Decimal to a JavaScript number." },
                         { label: "toFixed", insert: "toFixed(${1:2})", detail: "(fractionDigits?: number) => string", doc: "Format this Decimal with a fixed number of decimal places." },
-                        { label: "toString", insert: "toString()", detail: "() => string", doc: "Return the exact string representation of this Decimal." }
+                        { label: "toString", insert: "toString()", detail: "() => string", doc: "Return the exact string representation of this Decimal." },
+                        { label: "toJSON", insert: "toJSON()", detail: "() => number", doc: "JSON serialization representation." }
                     ];
                     return decMethods.map((m) => ({
                         label: m.label,
@@ -1732,66 +835,976 @@ export function registerBosScriptLanguage(monaco) {
                 }));
             };
 
+            const getAllKnownTables = () => {
+                const tableNames = new Set(liveWorkspaceCatalog.tables.keys());
+                for (const sym of docCtx.symbols) {
+                    if (sym.kind === "table" && sym.name) tableNames.add(sym.name);
+                }
+                if (activeTargetTable) tableNames.add(activeTargetTable);
+                return Array.from(tableNames).sort();
+            };
+
+            const buildPropertyMemberSnippet = (propDef, canonicalAssign = "=") => {
+                const name = propDef.name;
+                let rhs = "${1}";
+                if (propDef.valueType === "bool") {
+                    rhs = "${1|true,false|}";
+                } else if (propDef.valueType === "enum" && propDef.enumRef) {
+                    const opts = (dslSchema.enums?.[propDef.enumRef] || []).map((o) => o.value).filter(Boolean);
+                    const choice = opts.length > 0 ? `\${1|${opts.join(",")}|}` : "${1}";
+                    rhs = propDef.quoted ? `"${choice}"` : choice;
+                } else if (propDef.valueType === "enum" && Array.isArray(propDef.options) && propDef.options.length > 0) {
+                    const choice = `\${1|${propDef.options.join(",")}|}`;
+                    rhs = propDef.quoted ? `"${choice}"` : choice;
+                } else if (propDef.quoted || ["string", "icon", "dimension", "spacing"].includes(propDef.valueType)) {
+                    rhs = '"${1}"';
+                }
+                return `${name} ${canonicalAssign} ${rhs};`;
+            };
+
+            const buildPropertyValueSuggestions = (propDef, valDetail = {}, targetRange = range) => {
+                if (!propDef) return [];
+                const inQuotes = Boolean(valDetail.inQuotes);
+                const quoteWrap = (val, shouldQuote) => (shouldQuote && !inQuotes ? `"${val}"` : val);
+                const items = [];
+                const kindEnum = monaco.languages.CompletionItemKind.EnumMember;
+                const kindValue = monaco.languages.CompletionItemKind.Value;
+
+                if (propDef.valueType === "bool") {
+                    if (inQuotes) return [];
+                    return ["true", "false"].map((b) => ({
+                        label: b,
+                        kind: kindValue,
+                        insertText: b,
+                        detail: `${propDef.name}: boolean`,
+                        documentation: propDef.description,
+                        range: targetRange
+                    }));
+                }
+
+                if (propDef.valueType === "enum") {
+                    const enumOpts = propDef.enumRef
+                        ? (dslSchema.enums?.[propDef.enumRef] || [])
+                        : (propDef.options || []).map((v) => ({ value: v, label: null, description: null }));
+                    if (inQuotes && !propDef.quoted) return [];
+                    for (const opt of enumOpts) {
+                        const val = opt.value;
+                        items.push({
+                            label: opt.label ? `${val} — ${opt.label}` : val,
+                            filterText: val,
+                            kind: kindEnum,
+                            insertText: quoteWrap(val, propDef.quoted),
+                            detail: `${propDef.name} option`,
+                            documentation: opt.description || propDef.description,
+                            range: targetRange
+                        });
+                    }
+                    return items;
+                }
+
+                if (propDef.valueType === "icon") {
+                    const mergedIcons = new Set([...availableIconNames, ...FALLBACK_LUCIDE_ICONS]);
+                    return Array.from(mergedIcons).sort().map((iconName) => ({
+                        label: iconName,
+                        kind: monaco.languages.CompletionItemKind.EnumMember,
+                        insertText: quoteWrap(iconName, true),
+                        detail: "Lucide Icon",
+                        documentation: `Lucide icon \`${iconName}\``,
+                        range: targetRange
+                    }));
+                }
+
+                if (propDef.valueType === "table") {
+                    if (inQuotes && !propDef.quoted) return [];
+                    return getAllKnownTables().map((tName) => ({
+                        label: tName,
+                        kind: monaco.languages.CompletionItemKind.Class,
+                        insertText: quoteWrap(tName, propDef.quoted),
+                        detail: `Table (${getFieldsForTable(tName).length} fields)`,
+                        range: targetRange
+                    }));
+                }
+
+                if (propDef.valueType === "page") {
+                    return collectCatalogNames(liveWorkspaceCatalog.pages, "page").map((pgName) => {
+                        const pg = lookupCatalogEntry(liveWorkspaceCatalog.pages, pgName);
+                        return {
+                            label: pgName,
+                            kind: monaco.languages.CompletionItemKind.Reference,
+                            insertText: quoteWrap(pgName, propDef.quoted),
+                            detail: pg?.page_type ? `Page (${pg.page_type})` : "BOS Page",
+                            range: targetRange
+                        };
+                    });
+                }
+
+                if (propDef.valueType === "codeunit") {
+                    return collectCatalogNames(liveWorkspaceCatalog.codeunits, "codeunit").map((cuName) => ({
+                        label: cuName,
+                        kind: monaco.languages.CompletionItemKind.Class,
+                        insertText: quoteWrap(cuName, propDef.quoted),
+                        detail: "BOS Codeunit",
+                        range: targetRange
+                    }));
+                }
+
+                if (propDef.valueType === "codeunit_method") {
+                    const cuName = scope.frameProps?.codeunit || scope.frameProps?.runcodeunit || "";
+                    const cu = lookupCatalogEntry(liveWorkspaceCatalog.codeunits, cuName);
+                    const docCu = docCtx.objects?.find((o) => o.kind === "codeunit" && (!cuName || o.name.toLowerCase() === cuName.toLowerCase()));
+                    const methods = cu?.methods?.length ? cu.methods : (docCu?.localMethods || []);
+                    return methods.map((m) => ({
+                        label: m.name,
+                        kind: monaco.languages.CompletionItemKind.Method,
+                        insertText: quoteWrap(m.name, propDef.quoted),
+                        detail: `${cuName || "Codeunit"}.${m.name}(${m.params || ""})`,
+                        range: targetRange
+                    }));
+                }
+
+                if (propDef.valueType === "table_field" || propDef.valueType === "table_field_list") {
+                    if (inQuotes) return [];
+                    const fields = getFieldsForTable(activeTargetTable);
+                    return fields.map((f) => ({
+                        label: f.name,
+                        kind: monaco.languages.CompletionItemKind.Field,
+                        insertText: f.name,
+                        detail: `${activeTargetTable || "Table"}.${f.name}: ${f.data_type}`,
+                        range: targetRange
+                    }));
+                }
+
+                if (propDef.valueType === "state" || propDef.valueType === "state_list") {
+                    return (docCtx.localStates || []).map((st) => ({
+                        label: st,
+                        kind: kindEnum,
+                        insertText: quoteWrap(st, propDef.quoted),
+                        detail: "Workflow State",
+                        range: targetRange
+                    }));
+                }
+
+                if (propDef.valueType === "permission_flags") {
+                    if (inQuotes) return [];
+                    return (dslSchema.enums?.permissionFlags || []).map((p) => ({
+                        label: p.value,
+                        kind: kindEnum,
+                        insertText: p.value,
+                        detail: "RIMD Permission Flags",
+                        range: targetRange
+                    }));
+                }
+
+                if (propDef.valueType === "color") {
+                    const colors = [...(dslSchema.enums?.colorTokens || []).map((c) => c.value), "inherit"];
+                    return colors.map((c) => ({
+                        label: c,
+                        kind: monaco.languages.CompletionItemKind.Color,
+                        insertText: quoteWrap(c, propDef.quoted),
+                        detail: "BOS Design Token Color",
+                        range: targetRange
+                    }));
+                }
+
+                if (propDef.valueType === "dimension" || propDef.valueType === "spacing") {
+                    const tokens = propDef.valueType === "spacing"
+                        ? ["none", "xs", "sm", "md", "lg", "xl", "2xl", "0", "8px", "16px", "24px"]
+                        : ["auto", "100%", "fit-content", "240px", "360px", "480px"];
+                    return tokens.map((t) => ({
+                        label: t,
+                        kind: kindValue,
+                        insertText: quoteWrap(t, true),
+                        detail: `BOS ${propDef.valueType}`,
+                        range: targetRange
+                    }));
+                }
+
+                if (propDef.valueType === "expr") {
+                    if (inQuotes) return [];
+                    for (const f of getFieldsForTable(activeTargetTable)) {
+                        items.push({
+                            label: `rec.${f.name}`,
+                            kind: monaco.languages.CompletionItemKind.Field,
+                            insertText: `rec.${f.name}`,
+                            detail: `${activeTargetTable || "Record"}.${f.name}: ${f.data_type}`,
+                            range: targetRange
+                        });
+                    }
+                    for (const v of docCtx.pageVariables || []) {
+                        items.push({
+                            label: v.name,
+                            kind: monaco.languages.CompletionItemKind.Variable,
+                            insertText: v.name,
+                            detail: `Page variable (${v.data_type})`,
+                            range: targetRange
+                        });
+                    }
+                    for (const fn of dslSchema.clientExprFunctions || []) {
+                        items.push({
+                            label: fn.name,
+                            kind: monaco.languages.CompletionItemKind.Function,
+                            insertText: fn.signature || `${fn.name}($1)`,
+                            insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
+                            detail: "Page Expression Function",
+                            documentation: fn.description,
+                            range: targetRange
+                        });
+                    }
+                    items.push(
+                        { label: "true", kind: kindValue, insertText: "true", detail: "Boolean true", range: targetRange },
+                        { label: "false", kind: kindValue, insertText: "false", detail: "Boolean false", range: targetRange }
+                    );
+                    return items;
+                }
+
+                if (Array.isArray(propDef.options) && propDef.options.length > 0) {
+                    return propDef.options.map((v) => ({
+                        label: v,
+                        kind: kindEnum,
+                        insertText: quoteWrap(v, propDef.quoted),
+                        detail: `${propDef.name} option`,
+                        documentation: propDef.description,
+                        range: targetRange
+                    }));
+                }
+
+                return [];
+            };
+
+            const provideDeclarativeSuggestions = () => {
+                const pk = scope.positionKind;
+                const metaKind = scope.metaObject?.kind || "";
+
+                if (pk === "top_level") {
+                    return null; // Handled cleanly by top-level Case G meta-object snippets
+                }
+
+                if (pk === "header_clause") {
+                    const hdrMeta = getMetaObjectSchema(scope.detail.metaKind);
+                    const clauseText = scope.detail.clauseText || "";
+                    const smDotMatch = clauseText.match(/\bfor\s+([A-Za-z_][A-Za-z0-9_]*)\.[A-Za-z0-9_]*$/);
+                    if (scope.detail.metaKind === "statemachine" && smDotMatch) {
+                        return {
+                            suggestions: getFieldsForTable(smDotMatch[1]).map((f) => ({
+                                label: f.name,
+                                kind: monaco.languages.CompletionItemKind.Field,
+                                insertText: f.name,
+                                detail: `${smDotMatch[1]}.${f.name}: ${f.data_type}`,
+                                range
+                            }))
+                        };
+                    }
+                    const clauseTargetMatch = clauseText.match(/\b(for|extends|implements)\s+[A-Za-z0-9_]*$/);
+                    if (clauseTargetMatch) {
+                        const kw = clauseTargetMatch[1];
+                        const clauseSpec = (hdrMeta?.headerClauses || []).find((c) => c.keyword === kw);
+                        const tKind = clauseSpec?.targetKind || (kw === "implements" ? "interface" : "table");
+                        let names = [];
+                        if (tKind === "table") names = getAllKnownTables();
+                        else if (tKind === "page") names = collectCatalogNames(liveWorkspaceCatalog.pages, "page");
+                        else if (tKind === "enum") names = collectCatalogNames(liveWorkspaceCatalog.enums, "enum");
+                        else if (tKind === "interface") names = collectCatalogNames(liveWorkspaceCatalog.interfaces, "interface");
+                        else if (tKind === "statemachine") names = collectCatalogNames(liveWorkspaceCatalog.statemachines, "statemachine");
+                        else if (tKind === "report") names = collectCatalogNames(liveWorkspaceCatalog.reports, "report");
+                        return {
+                            suggestions: names.map((n) => ({
+                                label: n,
+                                kind: monaco.languages.CompletionItemKind.Class,
+                                insertText: clauseSpec?.allowMemberDot ? `${n}.\${1:status}` : n,
+                                insertTextRules: clauseSpec?.allowMemberDot ? monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet : undefined,
+                                detail: `${tKind} \`${n}\``,
+                                range
+                            }))
+                        };
+                    }
+                    return {
+                        suggestions: (hdrMeta?.headerClauses || []).map((c) => ({
+                            label: c.keyword,
+                            kind: monaco.languages.CompletionItemKind.Keyword,
+                            insertText: c.allowMemberDot ? `${c.keyword} \${1:TableName}.\${2:status}` : `${c.keyword} \${1:TargetName}`,
+                            insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
+                            detail: `Header clause (${c.targetKind})`,
+                            range
+                        }))
+                    };
+                }
+
+                if (pk === "property_value") {
+                    const { propName, valuePrefix = "" } = scope.detail;
+                    if (propName === "__link_rhs__") {
+                        if (/\b(?:rec|parent|this)\.[A-Za-z0-9_]*$/.test(linePrefix)) {
+                            return {
+                                suggestions: getFieldsForTable(activeTargetTable).map((f) => ({
+                                    label: f.name,
+                                    kind: monaco.languages.CompletionItemKind.Field,
+                                    insertText: f.name,
+                                    detail: `${activeTargetTable || "Record"}.${f.name}: ${f.data_type}`,
+                                    range
+                                }))
+                            };
+                        }
+                        if (scope.inString) return { suggestions: [] };
+                        return {
+                            suggestions: [
+                                ...getFieldsForTable(activeTargetTable).map((f) => ({
+                                    label: `rec.${f.name}`,
+                                    kind: monaco.languages.CompletionItemKind.Field,
+                                    insertText: `rec.${f.name}`,
+                                    detail: `${activeTargetTable || "Record"}.${f.name}: ${f.data_type}`,
+                                    range
+                                })),
+                                { label: "true", kind: monaco.languages.CompletionItemKind.Value, insertText: "true", range },
+                                { label: "false", kind: monaco.languages.CompletionItemKind.Value, insertText: "false", range }
+                            ]
+                        };
+                    }
+
+                    const curFrame = scope.blockStack[scope.blockStack.length - 1];
+                    if (curFrame?.kind === "permissions") {
+                        return {
+                            suggestions: (dslSchema.enums?.permissionFlags || []).map((p) => ({
+                                label: p.value,
+                                kind: monaco.languages.CompletionItemKind.EnumMember,
+                                insertText: p.value,
+                                detail: "RIMD Permission Flags",
+                                range
+                            }))
+                        };
+                    }
+
+                    const propDef =
+                        resolvePropertySchema(metaKind, scope.blockPath, propName) ||
+                        resolvePropertySchema(metaKind, [], propName);
+
+                    if (propDef?.valueType === "expr" && /\b(?:rec|xRec|Rec|this)\.[A-Za-z0-9_]*$/.test(linePrefix)) {
+                        return {
+                            suggestions: getFieldsForTable(activeTargetTable).map((f) => ({
+                                label: f.name,
+                                kind: monaco.languages.CompletionItemKind.Field,
+                                insertText: f.name,
+                                detail: `${activeTargetTable || "Record"}.${f.name}: ${f.data_type}`,
+                                range
+                            }))
+                        };
+                    }
+                    if (!propDef && !scope.inString && /\b(?:rec|xRec|Rec|this)\.[A-Za-z0-9_]*$/.test(linePrefix)) {
+                        return {
+                            suggestions: getFieldsForTable(activeTargetTable).map((f) => ({
+                                label: f.name,
+                                kind: monaco.languages.CompletionItemKind.Field,
+                                insertText: f.name,
+                                detail: `${activeTargetTable || "Record"}.${f.name}: ${f.data_type}`,
+                                range
+                            }))
+                        };
+                    }
+                    return { suggestions: buildPropertyValueSuggestions(propDef, scope.detail, range) };
+                }
+
+                if (pk === "block_arg") {
+                    const { blockKind, argsText = "" } = scope.detail;
+                    const blkLower = (blockKind || "").toLowerCase();
+
+                    if (blkLower === "transition_clause") {
+                        if (/\b(?:from|to)\s+(?:[A-Za-z_][A-Za-z0-9_]*\s*,\s*)*[A-Za-z0-9_]*$/.test(argsText)) {
+                            return {
+                                suggestions: (docCtx.localStates || []).map((st) => ({
+                                    label: st,
+                                    kind: monaco.languages.CompletionItemKind.EnumMember,
+                                    insertText: st,
+                                    detail: "Workflow State",
+                                    range
+                                }))
+                            };
+                        }
+                        return {
+                            suggestions: [
+                                {
+                                    label: "from ... to ... { ... }",
+                                    kind: monaco.languages.CompletionItemKind.Snippet,
+                                    insertText: "from ${1:Draft} to ${2:Released} {\n    $0\n}",
+                                    insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
+                                    detail: "State transition definition",
+                                    range
+                                }
+                            ]
+                        };
+                    }
+
+                    if (blkLower === "field") {
+                        const hasClosingParen = lineSuffix.trimStart().startsWith(")");
+                        const pageFields = [
+                            ...getFieldsForTable(activeTargetTable),
+                            ...(docCtx.pageVariables || []).map((v) => ({ name: v.name, data_type: v.data_type, is_variable: true }))
+                        ];
+                        return {
+                            suggestions: pageFields.map((f) => {
+                                const prettyCaption = f.name.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+                                return {
+                                    label: f.name,
+                                    kind: f.is_variable ? monaco.languages.CompletionItemKind.Variable : monaco.languages.CompletionItemKind.Field,
+                                    insertText: hasClosingParen ? f.name : `${f.name}) {\n    caption = "\${1:${prettyCaption}}";\n}`,
+                                    insertTextRules: hasClosingParen ? undefined : monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
+                                    detail: f.is_variable ? `Page variable: ${f.data_type}` : `${activeTargetTable || "Table"}.${f.name}: ${f.data_type}`,
+                                    range
+                                };
+                            })
+                        };
+                    }
+
+                    if (blkLower === "area") {
+                        const inActions = scope.blockPath.some((b) => b.toLowerCase() === "actions" || b.toLowerCase() === "commands");
+                        const opts = inActions ? (dslSchema.enums?.actionAreas || []) : (dslSchema.enums?.layoutAreas || []);
+                        return {
+                            suggestions: opts.map((o) => ({
+                                label: o.value,
+                                kind: monaco.languages.CompletionItemKind.EnumMember,
+                                insertText: o.value,
+                                detail: inActions ? "Action Area" : "Layout Area",
+                                documentation: o.description,
+                                range
+                            }))
+                        };
+                    }
+
+                    if (blkLower === "part") {
+                        if (/[,;]/.test(argsText)) {
+                            return {
+                                suggestions: collectCatalogNames(liveWorkspaceCatalog.pages, "page").map((pgName) => {
+                                    const pg = lookupCatalogEntry(liveWorkspaceCatalog.pages, pgName);
+                                    return {
+                                        label: pgName,
+                                        kind: monaco.languages.CompletionItemKind.Reference,
+                                        insertText: pgName,
+                                        detail: pg?.page_type ? `Page (${pg.page_type})` : "BOS Page",
+                                        range
+                                    };
+                                })
+                            };
+                        }
+                        return { suggestions: [] };
+                    }
+
+                    if (blkLower === "actionref") {
+                        if (/[,;]/.test(argsText)) {
+                            const actionNames = new Set(docCtx.localActions || []);
+                            if (metaKind === "pageextension" && scope.metaObject?.related) {
+                                const basePg = lookupCatalogEntry(liveWorkspaceCatalog.pages, scope.metaObject.related);
+                                for (const a of basePg?.actions || []) actionNames.add(a);
+                            }
+                            return {
+                                suggestions: Array.from(actionNames).sort().map((a) => ({
+                                    label: a,
+                                    kind: monaco.languages.CompletionItemKind.Method,
+                                    insertText: a,
+                                    detail: "Page Action",
+                                    range
+                                }))
+                            };
+                        }
+                        return { suggestions: [] };
+                    }
+
+                    if (["addfirst", "addlast", "addbefore", "addafter", "modify", "movefirst", "movelast", "movebefore", "moveafter", "replace", "hide", "wrap"].includes(blkLower)) {
+                        const inActions = scope.blockPath.some((b) => b.toLowerCase() === "actions" || b.toLowerCase() === "commands");
+                        const targets = new Set();
+                        if (inActions) {
+                            for (const a of docCtx.localActions || []) targets.add(a);
+                            for (const areaOpt of dslSchema.enums?.actionAreas || []) targets.add(areaOpt.value);
+                            if (metaKind === "pageextension" && scope.metaObject?.related) {
+                                const basePg = lookupCatalogEntry(liveWorkspaceCatalog.pages, scope.metaObject.related);
+                                for (const a of basePg?.actions || []) targets.add(a);
+                            }
+                        } else {
+                            for (const c of docCtx.localControls || []) targets.add(c);
+                            for (const areaOpt of dslSchema.enums?.layoutAreas || []) targets.add(areaOpt.value);
+                            for (const f of getFieldsForTable(activeTargetTable)) targets.add(f.name);
+                            if (metaKind === "pageextension" && scope.metaObject?.related) {
+                                const basePg = lookupCatalogEntry(liveWorkspaceCatalog.pages, scope.metaObject.related);
+                                for (const c of basePg?.controls || []) targets.add(c);
+                            }
+                        }
+                        return {
+                            suggestions: Array.from(targets).sort().map((t) => ({
+                                label: t,
+                                kind: monaco.languages.CompletionItemKind.Reference,
+                                insertText: t,
+                                detail: "Page Extension Anchor",
+                                range
+                            }))
+                        };
+                    }
+
+                    if (blkLower === "primarykey" || blkLower === "key" || blkLower === "fieldgroup") {
+                        const sepCount = (argsText.match(/[,;]/g) || []).length;
+                        if (blkLower === "fieldgroup" && sepCount === 0) {
+                            return {
+                                suggestions: ["DropDown", "Brick"].map((g) => ({
+                                    label: g,
+                                    kind: monaco.languages.CompletionItemKind.EnumMember,
+                                    insertText: g,
+                                    detail: "Standard Table FieldGroup",
+                                    range
+                                }))
+                            };
+                        }
+                        if (blkLower !== "key" || sepCount >= 1) {
+                            return {
+                                suggestions: getFieldsForTable(activeTargetTable).map((f) => ({
+                                    label: f.name,
+                                    kind: monaco.languages.CompletionItemKind.Field,
+                                    insertText: f.name,
+                                    detail: `${activeTargetTable || "Table"}.${f.name}: ${f.data_type}`,
+                                    range
+                                }))
+                            };
+                        }
+                        return { suggestions: [] };
+                    }
+
+                    if (blkLower === "dataitem") {
+                        if (/[,;]/.test(argsText)) {
+                            return {
+                                suggestions: getAllKnownTables().map((tName) => ({
+                                    label: tName,
+                                    kind: monaco.languages.CompletionItemKind.Class,
+                                    insertText: tName,
+                                    detail: "DataItem Source Table",
+                                    range
+                                }))
+                            };
+                        }
+                        return { suggestions: [] };
+                    }
+
+                    if (blkLower === "column") {
+                        const sepCount = (argsText.match(/[,;]/g) || []).length;
+                        if (sepCount >= 2 && metaKind === "query") {
+                            return {
+                                suggestions: (dslSchema.enums?.aggregations || []).map((a) => ({
+                                    label: a.value,
+                                    kind: monaco.languages.CompletionItemKind.EnumMember,
+                                    insertText: a.value,
+                                    detail: "Query Aggregation",
+                                    range
+                                }))
+                            };
+                        }
+                        if (sepCount >= 1) {
+                            let diTable = activeTargetTable;
+                            for (let idx = scope.blockStack.length - 1; idx >= 0; idx--) {
+                                const fr = scope.blockStack[idx];
+                                if (fr.kind === "dataitem" && fr.argsText) {
+                                    const parts = fr.argsText.split(/[;,]/).map((s) => s.trim()).filter(Boolean);
+                                    if (parts[1]) {
+                                        diTable = parts[1];
+                                        break;
+                                    }
+                                }
+                            }
+                            return {
+                                suggestions: getFieldsForTable(diTable).map((f) => ({
+                                    label: f.name,
+                                    kind: monaco.languages.CompletionItemKind.Field,
+                                    insertText: f.name,
+                                    detail: `${diTable || "Table"}.${f.name}: ${f.data_type}`,
+                                    range
+                                }))
+                            };
+                        }
+                        return { suggestions: [] };
+                    }
+
+                    if (blkLower === "band") {
+                        return {
+                            suggestions: (dslSchema.enums?.reportBandTypes || []).map((b) => ({
+                                label: b.value,
+                                kind: monaco.languages.CompletionItemKind.EnumMember,
+                                insertText: b.value,
+                                detail: "Report Band Type",
+                                range
+                            }))
+                        };
+                    }
+
+                    return { suggestions: [] };
+                }
+
+                if (pk === "field_type") {
+                    const hasSemi = lineSuffix.trimStart().startsWith(";");
+                    const hasParenClose = lineSuffix.trimStart().startsWith(")");
+                    if (scope.detail.subKind === "enum_arg") {
+                        return {
+                            suggestions: collectCatalogNames(liveWorkspaceCatalog.enums, "enum").map((enumName) => {
+                                const en = lookupCatalogEntry(liveWorkspaceCatalog.enums, enumName);
+                                return {
+                                    label: enumName,
+                                    kind: monaco.languages.CompletionItemKind.Enum,
+                                    insertText: hasParenClose ? enumName : `${enumName})${hasSemi ? "" : ";"}`,
+                                    detail: `Enum (${(en?.values || []).join(" | ")})`,
+                                    range
+                                };
+                            })
+                        };
+                    }
+                    const typeSuggestions = (dslSchema.fieldTypes || []).map((ft) => ({
+                        label: ft.name,
+                        kind: monaco.languages.CompletionItemKind.TypeParameter,
+                        insertText: hasSemi ? ft.snippet : `${ft.snippet};`,
+                        insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
+                        detail: `${ft.sqlType} — ${ft.description}`,
+                        documentation: ft.description,
+                        range
+                    }));
+                    for (const enumName of collectCatalogNames(liveWorkspaceCatalog.enums, "enum")) {
+                        const enumDef = lookupCatalogEntry(liveWorkspaceCatalog.enums, enumName);
+                        typeSuggestions.push({
+                            label: `Enum(${enumName})`,
+                            kind: monaco.languages.CompletionItemKind.Enum,
+                            insertText: hasSemi ? `Enum(${enumName})` : `Enum(${enumName});`,
+                            detail: `Enum (${(enumDef?.values || []).join(" | ")})`,
+                            range
+                        });
+                    }
+                    return { suggestions: typeSuggestions };
+                }
+
+                if (pk === "field_modifier") {
+                    const sub = scope.detail.subKind;
+                    if (sub === "relation") {
+                        const args = scope.detail.argsText || "";
+                        const dotMatch = args.match(/([A-Za-z_][A-Za-z0-9_]*)\.[A-Za-z0-9_]*$/);
+                        if (dotMatch) {
+                            return {
+                                suggestions: getFieldsForTable(dotMatch[1]).map((f) => ({
+                                    label: f.name,
+                                    kind: monaco.languages.CompletionItemKind.Field,
+                                    insertText: f.name,
+                                    detail: `${dotMatch[1]}.${f.name}: ${f.data_type}`,
+                                    range
+                                }))
+                            };
+                        }
+                        return {
+                            suggestions: getAllKnownTables().map((tName) => {
+                                const fields = getFieldsForTable(tName);
+                                const pkCol = fields.find((f) => f.is_primary_key)?.name || fields[0]?.name || "id";
+                                return {
+                                    label: `${tName}.${pkCol}`,
+                                    kind: monaco.languages.CompletionItemKind.Class,
+                                    insertText: `${tName}.${pkCol}`,
+                                    detail: `Foreign Key target table \`${tName}\``,
+                                    range
+                                };
+                            })
+                        };
+                    }
+                    if (sub === "onDelete") {
+                        return {
+                            suggestions: (dslSchema.enums?.onDeleteActions || []).map((a) => ({
+                                label: a.value,
+                                kind: monaco.languages.CompletionItemKind.EnumMember,
+                                insertText: a.value,
+                                detail: "ON DELETE action",
+                                documentation: a.description,
+                                range
+                            }))
+                        };
+                    }
+                    if (sub === "flowField") {
+                        return {
+                            suggestions: (dslSchema.enums?.aggregations || []).map((agg) => ({
+                                label: `${agg.value}(...)`,
+                                kind: monaco.languages.CompletionItemKind.Function,
+                                insertText: `${agg.value}(\${1:LedgerTable}.\${2:amount} where (\${3:parent_id} == this.id))`,
+                                insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
+                                detail: `FlowField ${agg.value} formula`,
+                                range
+                            }))
+                        };
+                    }
+                    const modItems = (dslSchema.fieldModifiers || []).map((m) => {
+                        let insert = m.name;
+                        if (m.name === "default") insert = "default(${1})";
+                        else if (m.name === "check") insert = "check(${1:value > 0})";
+                        else if (m.name === "relation") insert = "relation(${1:TargetTable}.${2:id})";
+                        else if (m.name === "onDelete") insert = "onDelete(${1|restrict,cascade,setNull,noAction|})";
+                        else if (m.name === "dataClassification") insert = "dataClassification(${1|CustomerContent,EUII,EUPI,OII,AccountData,SystemMetadata,ToBeClassified|})";
+                        else if (m.name === "flowField") insert = "flowField(${1|sum,count,average,min,max,lookup,exist|}(${2:Table}.${3:field} where (${4:parent_id} == this.id)))";
+                        else if (m.name === "caption" || m.name === "series" || m.name === "renamedFrom") insert = `${m.name}("\${1}")`;
+                        else if (m.name === "editable" || m.name === "visible") insert = `${m.name}(\${1|true,false|})`;
+                        else if (m.name === "formula" || m.name === "copyFrom") insert = `${m.name}(\${1})`;
+                        return {
+                            label: m.name,
+                            kind: monaco.languages.CompletionItemKind.Property,
+                            insertText: insert,
+                            insertTextRules: insert.includes("$") ? monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet : undefined,
+                            detail: `Field modifier (${m.valueType})`,
+                            documentation: m.description,
+                            range
+                        };
+                    });
+                    return { suggestions: modItems };
+                }
+
+                if (pk === "member_declaration") {
+                    const meta = getMetaObjectSchema(metaKind);
+                    const memberSuggestions = [];
+                    for (const p of meta?.properties || []) {
+                        if (scope.definedProps.has(p.name.toLowerCase())) continue;
+                        memberSuggestions.push({
+                            label: p.name,
+                            kind: monaco.languages.CompletionItemKind.Property,
+                            insertText: buildPropertyMemberSnippet(p, meta?.canonicalAssign || "="),
+                            insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
+                            sortText: `0_${p.name}`,
+                            detail: `Property: ${p.name} (${p.valueType})`,
+                            documentation: p.description,
+                            range
+                        });
+                    }
+                    if (metaKind === "interface") {
+                        memberSuggestions.push({
+                            label: "procedure (Interface Signature)",
+                            kind: monaco.languages.CompletionItemKind.Snippet,
+                            insertText: "procedure ${1:execute}(${2:param}: ${3:any}): ${4:void};",
+                            insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
+                            sortText: "1_procedure",
+                            detail: "Interface procedure contract",
+                            range
+                        });
+                        return { suggestions: memberSuggestions };
+                    }
+                    for (const trig of meta?.triggers || []) {
+                        if (trig.name === "validate") {
+                            memberSuggestions.push({
+                                label: "validate (Field Validation Trigger)",
+                                kind: monaco.languages.CompletionItemKind.Snippet,
+                                insertText: "validate ${1:field_name}(val) {\n    if (!val) {\n        error(\"${2:Field is required}\");\n    }\n}",
+                                insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
+                                sortText: "1_validate",
+                                detail: trig.signature,
+                                documentation: trig.description,
+                                range
+                            });
+                        } else {
+                            memberSuggestions.push({
+                                label: `${trig.name} (Trigger)`,
+                                kind: monaco.languages.CompletionItemKind.Event,
+                                insertText: `${trig.signature.replace(/\{\s*\.\.\.\s*\}/, "{\n    $0\n}")}`,
+                                insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
+                                sortText: `1_${trig.name}`,
+                                detail: trig.signature,
+                                documentation: trig.description,
+                                range
+                            });
+                        }
+                    }
+                    if (["codeunit", "tablelogic", "tablelogicextension"].includes(metaKind)) {
+                        memberSuggestions.push({
+                            label: "procedure (Method)",
+                            kind: monaco.languages.CompletionItemKind.Snippet,
+                            insertText: "procedure ${1:execute}(${2:rec}: ${3:any}): ${4:void} {\n    ${5}\n}",
+                            insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
+                            sortText: "1_procedure",
+                            detail: "Define a procedure",
+                            range
+                        });
+                        for (const dec of (dslSchema.decorators || []).filter((d) => !d.targets?.length || d.targets.includes(metaKind))) {
+                            memberSuggestions.push({
+                                label: dec.name,
+                                kind: monaco.languages.CompletionItemKind.Event,
+                                insertText: dec.snippet,
+                                insertTextRules: dec.snippet.includes("$") ? monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet : undefined,
+                                sortText: `2_${dec.name}`,
+                                detail: "BOS Decorator",
+                                documentation: dec.description,
+                                range
+                            });
+                        }
+                    }
+                    return { suggestions: memberSuggestions };
+                }
+
+                // `pk === "declarative_member"`
+                const curFrame = scope.blockStack[scope.blockStack.length - 1];
+                if (curFrame && ["link", "subPageLink", "runPageLink"].includes(curFrame.kind)) {
+                    return {
+                        suggestions: getFieldsForTable(activeTargetTable).map((f) => ({
+                            label: f.name,
+                            kind: monaco.languages.CompletionItemKind.Field,
+                            insertText: `${f.name} = rec.\${1:${f.name}};`,
+                            insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
+                            detail: `Bind field ${f.name} to parent rec`,
+                            range
+                        }))
+                    };
+                }
+                if (curFrame?.kind === "permissions") {
+                    return {
+                        suggestions: getAllKnownTables().map((tName) => ({
+                            label: tName,
+                            kind: monaco.languages.CompletionItemKind.Class,
+                            insertText: `${tName} = \${1|RIMD,R,RI,RIM,RM,RD|} {\n    $0\n}`,
+                            insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
+                            detail: `Grant table permissions for ${tName}`,
+                            range
+                        }))
+                    };
+                }
+
+                const suggestionsOut = [];
+                if (curFrame && ["variables", "vars", "parameters", "params"].includes(curFrame.kind)) {
+                    suggestionsOut.push({
+                        label: "variable / parameter (Typed Declaration)",
+                        kind: monaco.languages.CompletionItemKind.Snippet,
+                        insertText: "${1:varName}: ${2|String(50),Boolean,Integer,Decimal(18, 2),Date,UUID|};",
+                        insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
+                        sortText: "0_var",
+                        detail: "Declare typed variable or parameter",
+                        range
+                    });
+                }
+
+                const meta = getMetaObjectSchema(metaKind);
+                const container = scope.blockPath.length > 0 ? getBlockSchema(metaKind, scope.blockPath) : meta;
+
+                if (container) {
+                    const canonicalAssign = meta?.canonicalAssign || "=";
+                    for (const p of container.properties || []) {
+                        if (scope.definedProps.has(p.name.toLowerCase())) continue;
+                        suggestionsOut.push({
+                            label: p.name,
+                            kind: monaco.languages.CompletionItemKind.Property,
+                            insertText: buildPropertyMemberSnippet(p, canonicalAssign),
+                            insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
+                            sortText: `0_${p.name}`,
+                            detail: `Property: ${p.name} (${p.valueType})`,
+                            documentation: p.description,
+                            range
+                        });
+                    }
+
+                    const childList = scope.blockPath.length > 0
+                        ? (container.childBlocks || [])
+                        : (container.blocks || []).map((b) => b.kind);
+
+                    const inActionsPath = scope.blockPath.some((b) => ["actions", "commands", "requestpage", "views", "triggers", "variables"].includes(b.toLowerCase()));
+                    const shouldFilterPageControls = (metaKind === "page" || metaKind === "pageextension") && scope.blockPath.length > 0 && !inActionsPath;
+                    const allowedSet = shouldFilterPageControls ? new Set(getAllowedControlsForPageType(activePageType)) : null;
+                    const alwaysAllowedInBlock = new Set([
+                        "style", "responsive", "link", "subPageLink", "runPageLink",
+                        "addFirst", "addLast", "addBefore", "addAfter", "modify",
+                        "moveFirst", "moveLast", "moveBefore", "moveAfter", "replace", "hide", "wrap"
+                    ]);
+
+                    for (const childKind of childList) {
+                        if (allowedSet && !allowedSet.has(childKind) && !alwaysAllowedInBlock.has(childKind)) {
+                            continue;
+                        }
+                        const childSchema = getBlockSchema(metaKind, [...scope.blockPath, childKind]);
+                        const snippetText = (childSchema?.syntax && childSchema.syntax.trim())
+                            ? childSchema.syntax
+                            : `${childKind} {\n    $0\n}`;
+                        suggestionsOut.push({
+                            label: childKind,
+                            kind: monaco.languages.CompletionItemKind.Keyword,
+                            insertText: snippetText,
+                            insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
+                            sortText: `1_${childKind}`,
+                            detail: `Block / Section: ${childKind}`,
+                            documentation: childSchema?.description || `BOS \`${childKind}\` block.`,
+                            range
+                        });
+                    }
+
+                    for (const trig of container.triggers || []) {
+                        suggestionsOut.push({
+                            label: `${trig.name} (Trigger)`,
+                            kind: monaco.languages.CompletionItemKind.Event,
+                            insertText: trig.signature.replace(/\{\s*\.\.\.\s*\}/, "{\n    $0\n}"),
+                            insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
+                            sortText: `2_${trig.name}`,
+                            detail: trig.signature,
+                            documentation: trig.description,
+                            range
+                        });
+                    }
+                }
+
+                if ((metaKind === "table" || metaKind === "tableextension") && scope.blockPath.length === 0 || metaKind === "custommetadata") {
+                    suggestionsOut.push(
+                        {
+                            label: "field (Column Declaration)",
+                            kind: monaco.languages.CompletionItemKind.Snippet,
+                            insertText: "${1:field_name}: ${2|String(100),UUID,Integer,Decimal(18, 2),Boolean,Date,DateTime,Text,Enum(Status)|};",
+                            insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
+                            sortText: "1_col_decl",
+                            detail: "Declare a table column",
+                            range
+                        },
+                        {
+                            label: "flowField (Calculated Subquery Field)",
+                            kind: monaco.languages.CompletionItemKind.Snippet,
+                            insertText: "${1:total_balance}: Decimal(18, 2) flowField(${2|sum,count,average,min,max,lookup,exist|}(${3:LedgerEntry}.${4:amount} where (${5:parent_id} == this.id)));",
+                            insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
+                            sortText: "1_flowfield",
+                            detail: "Declare a FlowField column",
+                            range
+                        }
+                    );
+                }
+
+                if ((metaKind === "statemachine" || metaKind === "statemachineextension") && scope.blockPath.length === 0) {
+                    suggestionsOut.push({
+                        label: "initial state (Initial Workflow State)",
+                        kind: monaco.languages.CompletionItemKind.Snippet,
+                        insertText: "initial state ${1:Draft} {\n    allowModify = true;\n    allowDelete = true;\n}",
+                        insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
+                        sortText: "1_initial_state",
+                        detail: "Initial state declaration",
+                        range
+                    });
+                }
+
+                return { suggestions: suggestionsOut };
+            };
+
+            const allowProceduralHelpers = scope.isProcedural || scope.positionKind === "member_declaration";
+
+            // In declarative mode (`page`, `table`, `statemachine`, `report`, `query`, `navmenu`, `permissionset`, `view`, `enum`, `job`, `wasmplugin`, `custommetadata`, `header_clause`),
+            // route straight to the schema-driven declarative provider unless typing inside a procedural expression/dot access!
+            if (!scope.isProcedural && scope.positionKind !== "member_declaration" && scope.positionKind !== "top_level") {
+                const declResult = provideDeclarativeSuggestions();
+                if (declResult) return declResult;
+            }
+
             // Case A: Decorator completions after `@`
             if (/@[A-Za-z_]*$/.test(linePrefix)) {
                 const attrRange = {
                     ...range,
                     startColumn: Math.max(1, word.startColumn - 1)
                 };
-                return {
-                    suggestions: [
-                        {
-                            label: "@businessEvent",
-                            kind: monaco.languages.CompletionItemKind.Event,
-                            insertText: "@businessEvent",
-                            documentation: "Marks a Codeunit procedure as a public domain Business Event published to the transactional event outbox.",
-                            range: attrRange
-                        },
-                        {
-                            label: "@integrationEvent",
-                            kind: monaco.languages.CompletionItemKind.Event,
-                            insertText: "@integrationEvent(${1:false}, ${2:false})",
-                            insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
-                            documentation: "Marks a Codeunit procedure as an external Integration Event.",
-                            range: attrRange
-                        },
-                        {
-                            label: "@subscribeEvent",
-                            kind: monaco.languages.CompletionItemKind.Event,
-                            insertText: '@subscribeEvent(${1:SalesPost}, "${2:onAfterPost}")',
-                            insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
-                            documentation: "Subscribes a Codeunit procedure to an event emitted by another Codeunit or Table.",
-                            range: attrRange
-                        },
-                        {
-                            label: "@pushdown",
-                            kind: monaco.languages.CompletionItemKind.Keyword,
-                            insertText: "@pushdown",
-                            documentation: "BOS-AMDP: Compiles this procedure directly into an in-database PostgreSQL PL/pgSQL stored procedure for zero-network-hop execution.",
-                            range: attrRange
-                        },
-                        {
-                            label: "@transactional",
-                            kind: monaco.languages.CompletionItemKind.Keyword,
-                            insertText: "@transactional",
-                            documentation: "Enforces strict ACID savepoint wrapping around the procedure.",
-                            range: attrRange
-                        }
-                    ]
-                };
+                const decList = (dslSchema.decorators || []).map((d) => ({
+                    label: d.name,
+                    kind: monaco.languages.CompletionItemKind.Event,
+                    insertText: d.snippet || d.name,
+                    insertTextRules: (d.snippet || "").includes("$")
+                        ? monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet
+                        : undefined,
+                    documentation: d.description,
+                    range: attrRange
+                }));
+                return { suggestions: decList };
             }
 
             // Case B: Member completions after `ctx.<ns>.` or `ctx.`
-            const ctxSubMatch = linePrefix.match(/\bctx\.(db|ui|events|crypto|audit|dimension|workflow|security|http|wasm|sidecar)\.[A-Za-z_]*$/);
-            if (ctxSubMatch) {
+            const ctxSubMatch = linePrefix.match(
+                /\bctx\.(db|ui|events|crypto|audit|workflow|security|http|wasm|sidecar|lock|noseries|sequence|str|date|tax|email|rules|request|user)\.[A-Za-z_]*$/
+            );
+            if (ctxSubMatch && !scope.inString) {
                 const ns = ctxSubMatch[1];
-                const dynamicDbTables = Array.from(
-                    new Set([
-                        ...liveWorkspaceCatalog.tables.keys(),
-                        ...docCtx.symbols.filter((s) => s.kind === "table" && s.name).map((s) => s.name),
-                        ...(docCtx.targetTable ? [docCtx.targetTable] : [])
-                    ])
-                ).sort().map((tName) => ({
+                const dynamicDbTables = getAllKnownTables().map((tName) => ({
                     label: tName,
                     kind: monaco.languages.CompletionItemKind.Class,
                     insert: tName,
@@ -1806,12 +1819,16 @@ export function registerBosScriptLanguage(monaco) {
                         { label: "execute", insert: 'execute("${1:UPDATE table_name SET status = \\$1 WHERE id = \\$2}", [${2:val}, ${3:id}])', doc: "Execute parameterized DML statement." }
                     ],
                     ui: [
+                        { label: "notify", insert: 'notify("${1:Action completed}", "${2|success,info,warning,error|}")', doc: "Emit a client notification toast (`ctx.ui.notify(msg, severity)`)." },
                         { label: "toast", insert: 'toast("${1:Operation completed successfully}", "${2|info,success,warning,error|}")', doc: "Display a non-blocking toast notification in the UI." },
                         { label: "message", insert: 'message("${1:Notification message}", "${2|info,success,warning,error|}")', doc: "Emit a structured UI notification message." },
                         { label: "success", insert: 'success("${1:Completed successfully}", "${2:Success}")', doc: "Display a green success toast notification." },
                         { label: "warning", insert: 'warning("${1:Please review before proceeding}", "${2:Warning}")', doc: "Display an amber warning toast notification." },
                         { label: "error", insert: 'error("${1:Validation failed}", "${2:Error}")', doc: "Display a red error toast notification." },
                         { label: "info", insert: 'info("${1:Information message}", "${2:Info}")', doc: "Display a blue informational toast notification." },
+                        { label: "infield", insert: 'infield("${1:fieldName}", "${2:Validation error message}")', doc: "Highlight a specific input field with an error message." },
+                        { label: "banner", insert: 'banner("${1:System announcement}", "${2|info,warning,error|}")', doc: "Display a persistent top banner notification." },
+                        { label: "popup", insert: 'popup("${1:Important Notice}", "${2:Message details}", "${3|info,warning,error|}")', doc: "Display an interactive dialog popup." },
                         { label: "confirm", insert: 'confirm("${1:Are you sure you want to post this document?}")', doc: "Prompt the user with a confirmation dialog." },
                         { label: "openModal", insert: 'openModal("${1:CustomerCard}", { id: ${2:rec.id} })', doc: "Open a target Page in a modal dialog." },
                         { label: "navigate", insert: 'navigate("/pages/${1:SalesOrderList}")', doc: "Navigate the active client view." },
@@ -1822,18 +1839,28 @@ export function registerBosScriptLanguage(monaco) {
                         { label: "clearMessages", insert: "clearMessages()", doc: "Clear all queued UI messages and directives." }
                     ],
                     events: [
-                        { label: "publish", insert: 'publish("${1:SalesPost}", "${2:OnAfterPostOrder}", ${3:{ id: rec.id }})', doc: "Publish a domain event to registered subscribers and the transactional outbox." }
+                        { label: "publish", insert: 'publish("${1:SalesPost}", "${2:OnAfterPostOrder}", ${3:{ id: rec.id }})', doc: "Publish a domain event to registered subscribers and the transactional outbox." },
+                        { label: "emit", insert: 'emit("${1:SalesPost}", "${2:OnAfterPostOrder}", ${3:{ id: rec.id }})', doc: "Emit a domain event to subscribers." },
+                        { label: "enqueueOutbox", insert: 'enqueueOutbox("${1:AuthManager}", "${2:MfaOtpRequested}", ${3:{ username: rec.username }})', doc: "Enqueue a durable notification/event into the transactional outbox & dev mailbox." }
                     ],
                     crypto: [
-                        { label: "sha256", insert: 'sha256(${1:input})', doc: "Compute a hex-encoded SHA-256 digest." },
-                        { label: "randomBytes", insert: 'randomBytes(${1:16})', doc: "Generate cryptographically secure random bytes." }
+                        { label: "sha256", insert: "sha256(${1:input})", doc: "Compute a hex-encoded SHA-256 digest." },
+                        { label: "hmacSha256", insert: "hmacSha256(${1:key}, ${2:data})", doc: "Compute a hex-encoded HMAC-SHA256 signature." },
+                        { label: "uuidv7", insert: "uuidv7()", doc: "Generate a time-ordered UUIDv7 identifier." },
+                        { label: "randomUUID", insert: "randomUUID()", doc: "Generate a cryptographically secure UUID." },
+                        { label: "randomBytes", insert: "randomBytes(${1:16})", doc: "Generate cryptographically secure random bytes (`{ toHex() }`)." },
+                        { label: "passwordHash", insert: "passwordHash(${1:password})", doc: "Hash a password with Argon2id (m=19456, t=2, p=1)." },
+                        { label: "passwordVerify", insert: "passwordVerify(${1:password}, ${2:hash})", doc: "Verify a password against an Argon2id or legacy bcrypt hash." },
+                        { label: "passwordNeedsRehash", insert: "passwordNeedsRehash(${1:hash})", doc: "Return true when an older password hash should be transparently upgraded to Argon2id." },
+                        { label: "bcryptHash", insert: "bcryptHash(${1:password})", doc: "Hash a password with bcrypt." },
+                        { label: "bcryptVerify", insert: "bcryptVerify(${1:password}, ${2:hash})", doc: "Verify a password against a bcrypt hash." },
+                        { label: "argon2Hash", insert: "argon2Hash(${1:password})", doc: "Hash a password with Argon2id." },
+                        { label: "argon2Verify", insert: "argon2Verify(${1:password}, ${2:hash})", doc: "Verify a password against an Argon2id hash." },
+                        { label: "totpGenerateSecret", insert: "totpGenerateSecret()", doc: "Generate a Base32 TOTP 2FA secret." },
+                        { label: "totpVerify", insert: "totpVerify(${1:secret}, ${2:code})", doc: "Verify a 6-digit TOTP authenticator code." }
                     ],
                     audit: [
                         { label: "log", insert: 'log("${1:Audit trail message}")', doc: "Append an immutable entry to the system audit log." }
-                    ],
-                    dimension: [
-                        { label: "validateSet", insert: 'validateSet(${1:rec.dimension_set_id})', doc: "Validate dimension combinations and blocked rules." },
-                        { label: "getSetId", insert: 'getSetId({ "${1:DEPT}": "${2:SALES}" })', doc: "Resolve or create a deduplicated Dimension Set ID." }
                     ],
                     workflow: [
                         { label: "transition", insert: 'transition("${1:SalesHeader}", ${2:rec.id}, "${3:release}")', doc: "Execute a validated State Machine transition." },
@@ -1853,6 +1880,58 @@ export function registerBosScriptLanguage(monaco) {
                     ],
                     sidecar: [
                         { label: "call", insert: 'call("${1:ml-forecast}", "${2:/v1/predict}", ${3:{ item_no: rec.no }})', doc: "Call an external microservice sidecar over HTTP/IPC." }
+                    ],
+                    rules: [
+                        { label: "evaluate", insert: 'evaluate("${1:pricing_discount}", ${2:{ amount: rec.amount }})', doc: "Evaluate a compiled business rule table/decision matrix." }
+                    ],
+                    lock: [
+                        { label: "advisory", insert: 'advisory("${1:posting-lock-key}")', doc: "Acquire a transaction-scoped PostgreSQL advisory lock (`pg_advisory_xact_lock`)." }
+                    ],
+                    noseries: [
+                        { label: "next", insert: 'next("${1:SO}")', doc: "Allocate and return the next formatted number series code." },
+                        { label: "peek", insert: 'peek("${1:SO}")', doc: "Preview the next number series value without incrementing." }
+                    ],
+                    sequence: [
+                        { label: "next", insert: 'next("${1:entry_seq}")', doc: "Increment and return the next integer sequence number." }
+                    ],
+                    str: [
+                        { label: "pad", insert: 'pad(${1:val}, ${2:6}, "${3:0}", ${4:true})', doc: "Pad string to targetLength." },
+                        { label: "truncate", insert: 'truncate(${1:text}, ${2:80})', doc: "Truncate string to maxLength with ellipsis." },
+                        { label: "slugify", insert: 'slugify(${1:title})', doc: "Convert text to URL-safe lowercase slug." },
+                        { label: "titleCase", insert: 'titleCase(${1:text})', doc: "Convert string to Title Case." }
+                    ],
+                    date: [
+                        { label: "startOf", insert: 'startOf(${1:ctx.today()}, "${2|day,week,month,quarter,year|}")', doc: "Return start ISO date of the given period unit." },
+                        { label: "endOf", insert: 'endOf(${1:ctx.today()}, "${2|day,week,month,quarter,year|}")', doc: "Return end ISO date of the given period unit." },
+                        { label: "addDays", insert: 'addDays(${1:ctx.today()}, ${2:30})', doc: "Add signed days to an ISO date string or Date." },
+                        { label: "diffDays", insert: 'diffDays(${1:fromDate}, ${2:toDate})', doc: "Compute whole day difference between two dates." },
+                        { label: "businessDays", insert: 'businessDays(${1:fromDate}, ${2:toDate})', doc: "Count business weekdays between two dates." }
+                    ],
+                    tax: [
+                        { label: "gst", insert: 'gst(${1:amount}, ${2:18})', doc: "Compute Indian GST breakup (`taxableAmount`, `cgst`, `sgst`, `igst`, `totalTax`, `totalAmount`)." },
+                        { label: "tds", insert: 'tds(${1:amount}, ${2:10})', doc: "Compute TDS withholding breakup (`grossAmount`, `tdsAmount`, `netAmount`)." }
+                    ],
+                    email: [
+                        { label: "send", insert: 'send({ to: "${1:user@example.com}", subject: "${2:Subject}", body: "${3:Message}", scenario: "${4:Default}" })', doc: "Queue an outbound transactional email into EmailOutbox." },
+                        { label: "sendTemplate", insert: 'sendTemplate("${1:AUTH_PASSWORD_RESET}", { to: "${2:user@example.com}", variables: { ${3:fullName}: ${4:rec.fullName} } })', doc: "Render a named EmailTemplate and queue it into EmailOutbox." },
+                        { label: "validateAddress", insert: 'validateAddress(${1:email})', doc: "Validate an email address against RFC 5322 / CRLF injection rules." }
+                    ],
+                    request: [
+                        { label: "ipAddress", kind: monaco.languages.CompletionItemKind.Property, insert: "ipAddress", doc: "Server-verified client IP address from the active HTTP request." },
+                        { label: "clientIp", kind: monaco.languages.CompletionItemKind.Property, insert: "clientIp", doc: "Alias for `ctx.request.ipAddress`." },
+                        { label: "userAgent", kind: monaco.languages.CompletionItemKind.Property, insert: "userAgent", doc: "Normalized HTTP `User-Agent` header for the active request." },
+                        { label: "origin", kind: monaco.languages.CompletionItemKind.Property, insert: "origin", doc: "Validated HTTP `Origin` or host header." },
+                        { label: "requestId", kind: monaco.languages.CompletionItemKind.Property, insert: "requestId", doc: "Correlation `x-request-id` for the current execution." },
+                        { label: "securityProfile", kind: monaco.languages.CompletionItemKind.Property, insert: "securityProfile", doc: "Runtime security profile (`development` or `production`)." },
+                        { label: "trustedDeviceToken", kind: monaco.languages.CompletionItemKind.Property, insert: "trustedDeviceToken", doc: "Raw `bos_trusted_device` cookie token if present on request." }
+                    ],
+                    user: [
+                        { label: "id", kind: monaco.languages.CompletionItemKind.Property, insert: "id", doc: "Authenticated user UUID." },
+                        { label: "userId", kind: monaco.languages.CompletionItemKind.Property, insert: "userId", doc: "Authenticated user ID." },
+                        { label: "tenantId", kind: monaco.languages.CompletionItemKind.Property, insert: "tenantId", doc: "Active tenant UUID." },
+                        { label: "companyId", kind: monaco.languages.CompletionItemKind.Property, insert: "companyId", doc: "Active company UUID." },
+                        { label: "roles", kind: monaco.languages.CompletionItemKind.Property, insert: "roles", doc: "Assigned security role codes (`string[]`)." },
+                        { label: "workDate", kind: monaco.languages.CompletionItemKind.Property, insert: "workDate", doc: "Session work date (`YYYY-MM-DD`)." }
                     ]
                 };
 
@@ -1861,37 +1940,56 @@ export function registerBosScriptLanguage(monaco) {
                         label: m.label,
                         kind: m.kind || monaco.languages.CompletionItemKind.Method,
                         insertText: m.insert,
-                        insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
+                        insertTextRules: (m.insert || "").includes("$")
+                            ? monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet
+                            : undefined,
                         documentation: m.doc,
                         range
                     }))
                 };
             }
 
-            if (/\bctx\.[A-Za-z_]*$/.test(linePrefix)) {
+            if (/\bctx\.[A-Za-z_]*$/.test(linePrefix) && !scope.inString) {
                 const ctxProps = [
                     { label: "db", kind: monaco.languages.CompletionItemKind.Module, doc: "Database query & transactional record engine (`ctx.db.*`)." },
                     { label: "ui", kind: monaco.languages.CompletionItemKind.Module, doc: "Client UI interaction bridge (`ctx.ui.toast`, `success`, `warning`, `error`, `confirm`, `openModal`)." },
-                    { label: "events", kind: monaco.languages.CompletionItemKind.Module, doc: "Transactional domain event bus (`ctx.events.publish`)." },
-                    { label: "crypto", kind: monaco.languages.CompletionItemKind.Module, doc: "Cryptographic hashing & CSPRNG utilities (`ctx.crypto.sha256`, `randomBytes`)." },
+                    { label: "events", kind: monaco.languages.CompletionItemKind.Module, doc: "Transactional domain event bus (`ctx.events.publish`, `emit`)." },
+                    { label: "crypto", kind: monaco.languages.CompletionItemKind.Module, doc: "Cryptographic hashing, Argon2/Bcrypt, TOTP & CSPRNG utilities (`ctx.crypto.*`)." },
                     { label: "audit", kind: monaco.languages.CompletionItemKind.Module, doc: "System audit trail logging (`ctx.audit.log`)." },
-                    { label: "dimension", kind: monaco.languages.CompletionItemKind.Module, doc: "Financial dimension set resolver & validator (`ctx.dimension.*`)." },
-                    { label: "workflow", kind: monaco.languages.CompletionItemKind.Module, doc: "State machine workflow engine (`ctx.workflow.transition`)." },
+                    { label: "workflow", kind: monaco.languages.CompletionItemKind.Module, doc: "State machine workflow engine (`ctx.workflow.transition`, `canTransition`)." },
                     { label: "security", kind: monaco.languages.CompletionItemKind.Module, doc: "RBAC & permission verification (`ctx.security.*`)." },
-                    { label: "http", kind: monaco.languages.CompletionItemKind.Module, doc: "Sandboxed outbound HTTP client (`ctx.http.*`)." },
+                    { label: "lock", kind: monaco.languages.CompletionItemKind.Module, doc: "PostgreSQL advisory locking (`ctx.lock.advisory`)." },
+                    { label: "noseries", kind: monaco.languages.CompletionItemKind.Module, doc: "Document number series allocator (`ctx.noseries.next`, `peek`)." },
+                    { label: "sequence", kind: monaco.languages.CompletionItemKind.Module, doc: "Atomic named numeric sequence (`ctx.sequence.next`)." },
+                    { label: "str", kind: monaco.languages.CompletionItemKind.Module, doc: "String formatting utilities (`ctx.str.pad`, `truncate`, `slugify`, `titleCase`)." },
+                    { label: "date", kind: monaco.languages.CompletionItemKind.Module, doc: "Calendar & business-day helpers (`ctx.date.*`)." },
+                    { label: "tax", kind: monaco.languages.CompletionItemKind.Module, doc: "Tax computation helpers (`ctx.tax.gst`, `tds`)." },
+                    { label: "email", kind: monaco.languages.CompletionItemKind.Module, doc: "Transactional email sender (`ctx.email.send`)." },
+                    { label: "rules", kind: monaco.languages.CompletionItemKind.Module, doc: "Business rule evaluator (`ctx.rules.evaluate`)." },
+                    { label: "http", kind: monaco.languages.CompletionItemKind.Module, doc: "Sandboxed outbound HTTP client (`ctx.http.get`, `post`)." },
                     { label: "wasm", kind: monaco.languages.CompletionItemKind.Module, doc: "Wasmtime native WebAssembly execution bridge (`ctx.wasm.invoke`)." },
                     { label: "sidecar", kind: monaco.languages.CompletionItemKind.Module, doc: "External polyglot sidecar RPC bridge (`ctx.sidecar.call`)." },
+                    { label: "user", kind: monaco.languages.CompletionItemKind.Property, doc: "Authenticated user session descriptor (`id`, `roles`, `workDate`, ...)." },
+                    { label: "request", kind: monaco.languages.CompletionItemKind.Property, doc: "HTTP request metadata propagated by Rust kernel (`ipAddress`, `userAgent`, `origin`, `trustedDeviceToken`)." },
                     { label: "decimal", kind: monaco.languages.CompletionItemKind.Method, insert: 'decimal(${1:"0.00"})', doc: "Create an exact 128-bit fixed-point BosDecimal (`add`, `sub`, `mul`, `div`, `round`)." },
+                    { label: "call", kind: monaco.languages.CompletionItemKind.Method, insert: 'call("${1:SalesPost}", "${2:postOrder}", ${3:rec})', doc: "Invoke a procedure on another Codeunit." },
+                    { label: "notify", kind: monaco.languages.CompletionItemKind.Method, insert: 'notify("${1:Operation completed}", "${2|success,info,warning,error|}")', doc: "Shorthand for `ctx.ui.notify(...)`." },
                     { label: "toast", kind: monaco.languages.CompletionItemKind.Method, insert: 'toast("${1:Operation completed}", "${2|info,success,warning,error|}")', doc: "Shorthand for `ctx.ui.toast(...)`." },
                     { label: "message", kind: monaco.languages.CompletionItemKind.Method, insert: 'message("${1:Notification}", "${2|info,success,warning,error|}")', doc: "Shorthand for `ctx.ui.message(...)`." },
+                    { label: "assert", kind: monaco.languages.CompletionItemKind.Method, insert: 'assert(${1:condition}, "${2:Assertion failed}")', doc: "Assert condition or abort transaction with an error." },
+                    { label: "ok", kind: monaco.languages.CompletionItemKind.Method, insert: "ok(${1:value})", doc: "Construct a typed success Result object." },
+                    { label: "err", kind: monaco.languages.CompletionItemKind.Method, insert: 'err("${1:Error message}")', doc: "Construct a typed error Result object." },
                     { label: "tenantId", kind: monaco.languages.CompletionItemKind.Property, doc: "Active tenant UUID (`string`)." },
                     { label: "companyId", kind: monaco.languages.CompletionItemKind.Property, doc: "Active company UUID (`string`)." },
                     { label: "userId", kind: monaco.languages.CompletionItemKind.Property, doc: "Authenticated user UUID (`string`)." },
                     { label: "roles", kind: monaco.languages.CompletionItemKind.Property, doc: "Assigned security role codes (`string[]`)." },
-                    { label: "postLedger", kind: monaco.languages.CompletionItemKind.Method, insert: 'postLedger("${1:GeneralLedgerEntry}", ${2:entries})', doc: "Post balanced, immutable double-entry ledger lines." },
-                    { label: "call", kind: monaco.languages.CompletionItemKind.Method, insert: 'call("${1:SalesPost}", "${2:postOrder}", ${3:rec})', doc: "Invoke a method on another Codeunit." },
+                    { label: "isProduction", kind: monaco.languages.CompletionItemKind.Property, doc: "True when running in production environment (`boolean`)." },
+                    { label: "environment", kind: monaco.languages.CompletionItemKind.Property, doc: "Active runtime environment name (`string`)." },
                     { label: "log", kind: monaco.languages.CompletionItemKind.Method, insert: 'log("${1:info}", "${2:Message}")', doc: "Write structured diagnostic entry to the runtime log." },
-                    { label: "now", kind: monaco.languages.CompletionItemKind.Method, insert: "now()", doc: "Return current UTC ISO-8601 timestamp." }
+                    { label: "now", kind: monaco.languages.CompletionItemKind.Method, insert: "now()", doc: "Return current UTC ISO-8601 timestamp." },
+                    { label: "today", kind: monaco.languages.CompletionItemKind.Method, insert: "today()", doc: "Return the active work date in ISO format (`YYYY-MM-DD`)." },
+                    { label: "afterMinutes", kind: monaco.languages.CompletionItemKind.Method, insert: "afterMinutes(${1:15})", doc: "Return ISO timestamp after specified minutes." },
+                    { label: "afterDays", kind: monaco.languages.CompletionItemKind.Method, insert: "afterDays(${1:7})", doc: "Return ISO timestamp after specified days." }
                 ];
                 return {
                     suggestions: ctxProps.map((p) => ({
@@ -1905,17 +2003,17 @@ export function registerBosScriptLanguage(monaco) {
                 };
             }
 
-            // Case B2: String-literal & declarative field/table/state autocompletion inside method arguments or headers!
-            // 1. `rec.testField("|")`, `rec.calcFields("|")`, `rec.validate("|", ...)`, `ctx.ui.setFieldVisible("|")`, `ctx.ui.setFieldEditable("|")`
+            // Case B2: String-literal argument completions inside procedural code!
+            // 1. `rec.testField("|")`, `testNotEmpty("|")`, `testPositive("|")`, `testRange("|")`, `testEmail("|")`, `calcFields("|")`, `validate("|")`, `ctx.ui.setFieldVisible/setFieldEditable/infield("|")`
             const recStringArgMatch = linePrefix.match(
-                /\b(?:([A-Za-z_][A-Za-z0-9_]*)\.(testField|calcFields|validate)|ctx\.ui\.(setFieldVisible|setFieldEditable))\(\s*["']([A-Za-z0-9_]*)$/
+                /\b(?:([A-Za-z_][A-Za-z0-9_]*)\.(testField|testNotEmpty|testPositive|testRange|testEmail|calcFields|validate)|ctx\.ui\.(setFieldVisible|setFieldEditable|infield))\(\s*["']([A-Za-z0-9_]*)$/
             );
             if (recStringArgMatch) {
                 const [, receiverVar, recHelper, uiHelper] = recStringArgMatch;
-                let tblForHelper = docCtx.targetTable;
+                let tblForHelper = activeTargetTable;
                 if (receiverVar && !["rec", "xRec", "Rec", "this"].includes(receiverVar)) {
                     const inferred = docCtx.localVarTypes?.get(receiverVar);
-                    tblForHelper = inferred?.table || resolveKnownTableName(receiverVar, docCtx.symbols, docCtx.targetTable) || docCtx.targetTable;
+                    tblForHelper = inferred?.table || resolveKnownTableName(receiverVar, docCtx.symbols, activeTargetTable) || activeTargetTable;
                 }
                 const fields = getFieldsForTable(tblForHelper);
                 const sortedFields = recHelper === "calcFields"
@@ -1943,10 +2041,10 @@ export function registerBosScriptLanguage(monaco) {
             if (recSecondArgMatch && !/\.[A-Za-z_0-9]*$/.test(linePrefix)) {
                 const [, receiverVar, , fieldArg, typedVal] = recSecondArgMatch;
                 const alreadyQuoted = typedVal.startsWith('"') || typedVal.startsWith("'");
-                let tblForHelper = docCtx.targetTable;
+                let tblForHelper = activeTargetTable;
                 if (receiverVar && !["rec", "xRec", "Rec", "this"].includes(receiverVar)) {
                     const inferred = docCtx.localVarTypes?.get(receiverVar);
-                    tblForHelper = inferred?.table || resolveKnownTableName(receiverVar, docCtx.symbols, docCtx.targetTable) || docCtx.targetTable;
+                    tblForHelper = inferred?.table || resolveKnownTableName(receiverVar, docCtx.symbols, activeTargetTable) || activeTargetTable;
                 }
                 const fields = getFieldsForTable(tblForHelper);
                 const targetFieldObj = fields.find((f) => f.name.toLowerCase() === fieldArg.toLowerCase());
@@ -1957,13 +2055,15 @@ export function registerBosScriptLanguage(monaco) {
                         { label: "false", kind: monaco.languages.CompletionItemKind.Value, insertText: "false", detail: "Boolean false", range }
                     );
                 }
-                if (targetFieldObj && liveWorkspaceCatalog.enums.has(targetFieldObj.data_type)) {
-                    for (const ev of liveWorkspaceCatalog.enums.get(targetFieldObj.data_type).values || []) {
+                const enumLookupKey = targetFieldObj?.enum_name || targetFieldObj?.data_type?.match(/^Enum\(([^)]+)\)/i)?.[1] || targetFieldObj?.data_type;
+                const enumEntry = lookupCatalogEntry(liveWorkspaceCatalog.enums, enumLookupKey);
+                if (enumEntry) {
+                    for (const ev of enumEntry.values || []) {
                         valSuggestions.push({
                             label: alreadyQuoted ? ev : `"${ev}"`,
                             kind: monaco.languages.CompletionItemKind.EnumMember,
                             insertText: alreadyQuoted ? ev : `"${ev}"`,
-                            detail: `${targetFieldObj.data_type}.${ev}`,
+                            detail: `${enumEntry.name}.${ev}`,
                             range
                         });
                     }
@@ -1982,15 +2082,98 @@ export function registerBosScriptLanguage(monaco) {
                 }
             }
 
-            // 3. `ctx.db.getModel("|")`, `ctx.workflow.transition("|")`, `ctx.workflow.canTransition("|")`, `ctx.security.checkPermission("|")`
-            if (/\bctx\.(?:db\.getModel|workflow\.(?:transition|canTransition)|security\.checkPermission)\(\s*["'][A-Za-z0-9_]*$/.test(linePrefix)) {
-                const tableNames = new Set([
-                    ...liveWorkspaceCatalog.tables.keys(),
-                    ...docCtx.symbols.filter((s) => s.kind === "table" && s.name).map((s) => s.name),
-                    ...(docCtx.targetTable ? [docCtx.targetTable] : [])
-                ]);
+            // 3. `ctx.call("|", "|")` -> arg 1: Codeunits, arg 2: public procedures on Codeunit!
+            const ctxCallArg1Match = linePrefix.match(/\bctx\.call\(\s*["'][A-Za-z0-9_]*$/);
+            if (ctxCallArg1Match) {
                 return {
-                    suggestions: Array.from(tableNames).sort().map((tName) => ({
+                    suggestions: collectCatalogNames(liveWorkspaceCatalog.codeunits, "codeunit").map((cuName) => ({
+                        label: cuName,
+                        kind: monaco.languages.CompletionItemKind.Class,
+                        insertText: cuName,
+                        detail: `BOS Codeunit \`${cuName}\``,
+                        range
+                    }))
+                };
+            }
+            const ctxCallArg2Match = linePrefix.match(/\bctx\.call\(\s*["']([A-Za-z_][A-Za-z0-9_]*)["']\s*,\s*["'][A-Za-z0-9_]*$/);
+            if (ctxCallArg2Match) {
+                const cuName = ctxCallArg2Match[1];
+                const cu = lookupCatalogEntry(liveWorkspaceCatalog.codeunits, cuName);
+                const docCu = docCtx.objects?.find((o) => o.kind === "codeunit" && o.name.toLowerCase() === cuName.toLowerCase());
+                const methods = cu?.methods?.length ? cu.methods : (docCu?.localMethods || []);
+                return {
+                    suggestions: methods.map((m) => ({
+                        label: m.name,
+                        kind: monaco.languages.CompletionItemKind.Method,
+                        insertText: m.name,
+                        detail: `${cuName}.${m.name}(${m.params || ""}): ${m.return_type || m.returnType || "any"}`,
+                        range
+                    }))
+                };
+            }
+
+            // 4. `ctx.ui.openModal("|")` -> active Catalog Pages
+            if (/\bctx\.ui\.openModal\(\s*["'][A-Za-z0-9_]*$/.test(linePrefix)) {
+                return {
+                    suggestions: collectCatalogNames(liveWorkspaceCatalog.pages, "page").map((pgName) => {
+                        const pg = lookupCatalogEntry(liveWorkspaceCatalog.pages, pgName);
+                        return {
+                            label: pgName,
+                            kind: monaco.languages.CompletionItemKind.Reference,
+                            insertText: pgName,
+                            detail: pg?.page_type ? `Page (${pg.page_type})` : "BOS Page",
+                            range
+                        };
+                    })
+                };
+            }
+
+            // 5. `ctx.security.checkPermission("Table", "|")` -> permission actions
+            if (/\bctx\.security\.checkPermission\(\s*["'][^"']+["']\s*,\s*["'][A-Za-z_]*$/.test(linePrefix)) {
+                return {
+                    suggestions: ["read", "insert", "modify", "delete", "execute"].map((perm) => ({
+                        label: perm,
+                        kind: monaco.languages.CompletionItemKind.EnumMember,
+                        insertText: perm,
+                        detail: "BOS RBAC permission action",
+                        range
+                    }))
+                };
+            }
+
+            // 6. `ctx.workflow.transition("Table", id, "|")` -> transition names
+            const wfTransMatch = linePrefix.match(/\bctx\.workflow\.(?:transition|canTransition)\(\s*["']([A-Za-z_][A-Za-z0-9_]*)["']\s*,[^,]+,\s*["'][A-Za-z0-9_]*$/);
+            if (wfTransMatch) {
+                const tblName = wfTransMatch[1];
+                const smList = Array.from(liveWorkspaceCatalog.statemachines.values()).filter(
+                    (sm) => !sm.target_table || sm.target_table.toLowerCase() === tblName.toLowerCase()
+                );
+                const transNames = new Set();
+                for (const sm of smList) {
+                    for (const t of sm.transitions || []) transNames.add(t.name || t);
+                }
+                for (const sym of docCtx.symbols) {
+                    if (sym.kind === "statemachine") {
+                        for (const ch of sym.children || []) {
+                            if (ch.kind === "transition" && ch.name) transNames.add(ch.name.split(/\s+/)[0]);
+                        }
+                    }
+                }
+                return {
+                    suggestions: Array.from(transNames).sort().map((tr) => ({
+                        label: tr,
+                        kind: monaco.languages.CompletionItemKind.Event,
+                        insertText: tr,
+                        detail: `StateMachine transition on \`${tblName}\``,
+                        range
+                    }))
+                };
+            }
+
+            // 7. `ctx.db.getModel("|")`, `ctx.workflow.transition("|")`, `ctx.workflow.canTransition("|")`, `ctx.security.checkPermission("|")`
+            if (/\bctx\.(?:db\.getModel|workflow\.(?:transition|canTransition)|security\.checkPermission)\(\s*["'][A-Za-z0-9_]*$/.test(linePrefix)) {
+                return {
+                    suggestions: getAllKnownTables().map((tName) => ({
                         label: tName,
                         kind: monaco.languages.CompletionItemKind.Class,
                         insertText: tName,
@@ -2000,96 +2183,29 @@ export function registerBosScriptLanguage(monaco) {
                 };
             }
 
-            // 4. Declarative `validate <field>(val)` inside `tablelogic` or `table`
-            if (/^\s*validate\s+[A-Za-z0-9_]*$/.test(linePrefix) && docCtx.targetTable) {
-                const fields = getFieldsForTable(docCtx.targetTable);
-                if (fields.length > 0) {
+            // Case C: `models.<Table>.<method>` or `ctx.db.<Table>.<method>` or `models.<Table>`
+            if (!scope.inString) {
+                const modelsMethodMatch = linePrefix.match(/\b(?:models|ctx\.db)\.([A-Za-z_][A-Za-z0-9_]*)\.[A-Za-z_]*$/);
+                if (modelsMethodMatch) {
+                    const tblName = modelsMethodMatch[1];
                     return {
-                        suggestions: fields.map((f) => ({
-                            label: f.name,
-                            kind: monaco.languages.CompletionItemKind.Field,
-                            insertText: `${f.name}(val) {\n    \${1}\n}`,
-                            insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
-                            detail: `validate ${docCtx.targetTable}.${f.name} (${f.data_type})`,
-                            documentation: `Validate incoming changes to \`${docCtx.targetTable}.${f.name}\`.`,
+                        suggestions: getRepoMethodSuggestions(tblName, range)
+                    };
+                }
+
+                if (/\bmodels\.[A-Za-z_]*$/.test(linePrefix)) {
+                    const tableNames = new Set(getAllKnownTables());
+                    return {
+                        suggestions: Array.from(tableNames).sort().map((tName) => ({
+                            label: tName,
+                            kind: monaco.languages.CompletionItemKind.Class,
+                            insertText: tName,
+                            detail: `TableModel<${tName}Record>`,
+                            documentation: `Strongly-typed data repository for active database table \`${tName}\`.`,
                             range
                         }))
                     };
                 }
-            }
-
-            // 5. Declarative `field(|)` inside `page` / `pageextension`, `column(|)` inside `query` / `report`, and `primaryKey(|)` / `key(idx, |)` inside `table`
-            const declFieldCallMatch = linePrefix.match(/^\s*(field|column|primaryKey|key)\s*\(([^)]*)$/);
-            if (declFieldCallMatch && docCtx.targetTable) {
-                const [, kw, insideParens] = declFieldCallMatch;
-                const commaCount = (insideParens.match(/,/g) || []).length;
-                // For `key(idx_name, col1)`, first param is index name, subsequent params are columns
-                if (kw !== "key" || commaCount >= 1) {
-                    const fields = getFieldsForTable(docCtx.targetTable);
-                    if (fields.length > 0) {
-                        return {
-                            suggestions: fields.map((f) => {
-                                const prettyCaption = f.name
-                                    .replace(/_/g, " ")
-                                    .replace(/\b\w/g, (c) => c.toUpperCase());
-                                return {
-                                    label: f.name,
-                                    kind: monaco.languages.CompletionItemKind.Field,
-                                    insertText: kw === "field" && !linePrefix.includes(")")
-                                        ? `${f.name}) { caption: "\${1:${prettyCaption}}"; }`
-                                        : f.name,
-                                    insertTextRules: kw === "field" ? monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet : undefined,
-                                    detail: `${docCtx.targetTable}.${f.name}: ${f.data_type}`,
-                                    range
-                                };
-                            })
-                        };
-                    }
-                }
-            }
-
-            // 6. `statemachine` transition `from |` and `to |` -> suggest declared workflow states
-            if (/^\s*transition\s+[A-Za-z_][A-Za-z0-9_]*\s+(?:from|from\s+[A-Za-z_][A-Za-z0-9_]*\s+to)\s+[A-Za-z0-9_]*$/.test(linePrefix) && docCtx.localStates.length > 0) {
-                return {
-                    suggestions: docCtx.localStates.map((st) => ({
-                        label: st,
-                        kind: monaco.languages.CompletionItemKind.EnumMember,
-                        insertText: st,
-                        detail: "Workflow State",
-                        range
-                    }))
-                };
-            }
-
-            // Case C: `models.<Table>.<method>` or `ctx.db.<Table>.<method>` or `models.<Table>`
-            const modelsMethodMatch = linePrefix.match(/\b(?:models|ctx\.db)\.([A-Za-z_][A-Za-z0-9_]*)\.[A-Za-z_]*$/);
-            if (modelsMethodMatch) {
-                const tblName = modelsMethodMatch[1];
-                return {
-                    suggestions: getRepoMethodSuggestions(tblName, range)
-                };
-            }
-
-            if (/\bmodels\.[A-Za-z_]*$/.test(linePrefix)) {
-                const tableNames = new Set([
-                    ...liveWorkspaceCatalog.tables.keys()
-                ]);
-                for (const sym of docCtx.symbols) {
-                    if (sym.kind === "table" && sym.name) {
-                        tableNames.add(sym.name);
-                    }
-                }
-                if (docCtx.targetTable) tableNames.add(docCtx.targetTable);
-                return {
-                    suggestions: Array.from(tableNames).sort().map((tName) => ({
-                        label: tName,
-                        kind: monaco.languages.CompletionItemKind.Class,
-                        insertText: tName,
-                        detail: `TableModel<${tName}Record>`,
-                        documentation: `Strongly-typed data repository for active database table \`${tName}\`.`,
-                        range
-                    }))
-                };
             }
 
             // Case C2: Brace-, bracket-, and property-key-aware completions inside ANY TableModel / ctx.db call!
@@ -2466,14 +2582,18 @@ export function registerBosScriptLanguage(monaco) {
                 }
             }
 
+            if (scope.inString) {
+                return { suggestions: [] };
+            }
+
             // Case D0: Direct Chained Field Access (`rec.<field>.`, `<recordVar>.<field>.`) AND Multi-step Method/Property Chaining (`rec.content.trim().`, `text.split(",").`, `amt.add(10).`, `rec.calcFields("...").`)
             const chainedMethodDotMatch = linePrefix.match(/\.([A-Za-z_][A-Za-z0-9_]*)\s*\([^()]*\)\.[A-Za-z_]*$/);
             if (chainedMethodDotMatch) {
                 const lastMethod = chainedMethodDotMatch[1];
-                if (["calcFields", "validate"].includes(lastMethod)) {
-                    return { suggestions: getRecordMemberSuggestions(docCtx.targetTable, range) };
+                if (["calcFields", "validate", "transferFields", "setFlowFilter", "resetFlowFilters", "orError"].includes(lastMethod)) {
+                    return { suggestions: getRecordMemberSuggestions(activeTargetTable, range) };
                 }
-                if (["add", "sub", "mul", "div", "round", "abs", "neg", "decimal"].includes(lastMethod)) {
+                if (["add", "sub", "mul", "div", "round", "abs", "neg", "pct", "clamp", "min", "max", "decimal"].includes(lastMethod)) {
                     return { suggestions: getPrimitiveMemberSuggestions("decimal", range) };
                 }
                 if (["split"].includes(lastMethod)) {
@@ -2489,7 +2609,7 @@ export function registerBosScriptLanguage(monaco) {
                 ) {
                     return { suggestions: getPrimitiveMemberSuggestions("string", range) };
                 }
-                if (["indexOf", "lastIndexOf", "toNumber", "count"].includes(lastMethod)) {
+                if (["indexOf", "lastIndexOf", "toNumber", "count", "cmp", "valueOf"].includes(lastMethod)) {
                     return { suggestions: getPrimitiveMemberSuggestions("number", range) };
                 }
             }
@@ -2503,12 +2623,12 @@ export function registerBosScriptLanguage(monaco) {
                 if (!["ctx", "models"].includes(baseVar)) {
                     let baseTable = null;
                     if (["rec", "xRec", "Rec", "this"].includes(baseVar)) {
-                        baseTable = docCtx.targetTable;
+                        baseTable = activeTargetTable;
                     } else if (docCtx.localVarTypes?.get(baseVar)?.kind === "record") {
                         baseTable = docCtx.localVarTypes.get(baseVar).table;
                     }
                     if (baseTable) {
-                        const fieldPrim = resolveTableFieldPrimitiveKind(baseTable, propName, docCtx.localFields, docCtx.targetTable) || "string";
+                        const fieldPrim = resolveTableFieldPrimitiveKind(baseTable, propName, docCtx.localFields, activeTargetTable) || "string";
                         return {
                             suggestions: getPrimitiveMemberSuggestions(fieldPrim, range)
                         };
@@ -2519,16 +2639,16 @@ export function registerBosScriptLanguage(monaco) {
             // Case D: `rec.`, `xRec.`, `Rec.`, `this.` -> active table fields & record helpers
             if (/\b(?:rec|xRec|Rec|this)\.[A-Za-z_]*$/.test(linePrefix)) {
                 return {
-                    suggestions: getRecordMemberSuggestions(docCtx.targetTable, range)
+                    suggestions: getRecordMemberSuggestions(activeTargetTable, range)
                 };
             }
 
-            // Case E: `<EntityOrVar>.<member>` (Enum members, Table repository/fields, or inferred local variable properties!)
+            // Case E: `<EntityOrVar>.<member>` (Enum members, Codeunit/Interface methods, Table repository/fields, or inferred local variable properties!)
             const entityDotMatch = linePrefix.match(/\b([A-Za-z_][A-Za-z0-9_]*)\.[A-Za-z_]*$/);
             if (entityDotMatch) {
                 const entityName = entityDotMatch[1];
 
-                // 0. Standard JavaScript built-in globals (`Math.`, `JSON.`, `Object.`, `Array.`, `String.`, `Number.`, `Date.`, `console.`)
+                // 0. Standard JavaScript built-in globals (`Math.`, `JSON.`, `Object.`)
                 if (entityName === "Math") {
                     return {
                         suggestions: ["abs", "ceil", "floor", "round", "max", "min", "pow", "sqrt", "trunc", "random"].map((fn) => ({
@@ -2563,16 +2683,52 @@ export function registerBosScriptLanguage(monaco) {
                 }
 
                 // 1. Enum members
-                if (liveWorkspaceCatalog.enums.has(entityName)) {
-                    const enumObj = liveWorkspaceCatalog.enums.get(entityName);
+                const enumEntry = lookupCatalogEntry(liveWorkspaceCatalog.enums, entityName);
+                if (enumEntry) {
                     return {
-                        suggestions: (enumObj.values || []).map((v) => ({
+                        suggestions: (enumEntry.values || []).map((v) => ({
                             label: v,
                             kind: monaco.languages.CompletionItemKind.EnumMember,
                             insertText: v,
-                            detail: `${entityName}.${v}`,
+                            detail: `${enumEntry.name}.${v}`,
                             range
                         }))
+                    };
+                }
+
+                // 1b. Codeunit procedures (live catalog or same-buffer codeunit)
+                const cuEntry = lookupCatalogEntry(liveWorkspaceCatalog.codeunits, entityName);
+                const docCu = docCtx.objects?.find((o) => o.kind === "codeunit" && o.name.toLowerCase() === entityName.toLowerCase());
+                const cuMethods = cuEntry?.methods?.length ? cuEntry.methods : (docCu?.localMethods || []);
+                if (cuEntry || docCu) {
+                    return {
+                        suggestions: cuMethods.map((m) => ({
+                            label: m.name,
+                            kind: monaco.languages.CompletionItemKind.Method,
+                            insertText: `${m.name}(\${1})`,
+                            insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
+                            detail: `${entityName}.${m.name}(${m.params || ""}): ${m.return_type || m.returnType || "any"}`,
+                            documentation: `Procedure on Codeunit \`${entityName}\``,
+                            range
+                        }))
+                    };
+                }
+
+                // 1c. Interface method contracts
+                const ifaceEntry = lookupCatalogEntry(liveWorkspaceCatalog.interfaces, entityName);
+                if (ifaceEntry) {
+                    return {
+                        suggestions: (ifaceEntry.methods || []).map((m) => {
+                            const mName = typeof m === "string" ? m : m.name;
+                            return {
+                                label: mName,
+                                kind: monaco.languages.CompletionItemKind.Method,
+                                insertText: `${mName}(\${1})`,
+                                insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
+                                detail: `${entityName}.${mName}(...)`,
+                                range
+                            };
+                        })
                     };
                 }
 
@@ -2604,19 +2760,19 @@ export function registerBosScriptLanguage(monaco) {
                 }
 
                 // 3. Direct Table name (or case-insensitive variable matching a table name like `note.` for `Note`)
-                const matchedTable = resolveKnownTableName(entityName, docCtx.symbols, docCtx.targetTable);
+                const matchedTable = resolveKnownTableName(entityName, docCtx.symbols, activeTargetTable);
                 if (matchedTable) {
-                    const isInsideDeclarative = docCtx.currentMetaObject && ["statemachine", "table", "tableextension", "page", "query", "report"].includes(docCtx.currentMetaObject.kind);
-                    const fieldItems = getFieldsForTable(matchedTable).map((f) => ({
-                        label: f.name,
-                        kind: monaco.languages.CompletionItemKind.Field,
-                        insertText: f.name,
-                        detail: `${matchedTable}.${f.name}: ${f.data_type}${f.is_primary_key ? " (PK)" : ""}${f.is_flow_field ? " (FlowField)" : ""}`,
-                        documentation: `Field \`${f.name}\` (${f.data_type}) on table \`${matchedTable}\`.`,
-                        range
-                    }));
-                    if (isInsideDeclarative && fieldItems.length > 0) {
-                        return { suggestions: fieldItems };
+                    if (!scope.isProcedural) {
+                        return {
+                            suggestions: getFieldsForTable(matchedTable).map((f) => ({
+                                label: f.name,
+                                kind: monaco.languages.CompletionItemKind.Field,
+                                insertText: f.name,
+                                detail: `${matchedTable}.${f.name}: ${f.data_type}${f.is_primary_key ? " (PK)" : ""}${f.is_flow_field ? " (FlowField)" : ""}`,
+                                documentation: `Field \`${f.name}\` (${f.data_type}) on table \`${matchedTable}\`.`,
+                                range
+                            }))
+                        };
                     }
                     // Inside procedural code (`tablelogic`, `codeunit`), provide BOTH the table's fields/helpers AND its `TableModel` methods!
                     return {
@@ -2628,7 +2784,6 @@ export function registerBosScriptLanguage(monaco) {
                 }
 
                 // 4. Fallback for unknown local variables (e.g. untyped `text.`):
-                // Suggest standard String/Object primitive methods rather than polluting with `Note` TableModel methods!
                 return {
                     suggestions: getPrimitiveMemberSuggestions("string", range)
                 };
@@ -2959,69 +3114,54 @@ export function registerBosScriptLanguage(monaco) {
                 return { suggestions: tsTypes };
             }
 
-            // Case F2: Declarative Table Column Type annotations after `:` (e.g., `customer_status: ` inside `table` / `tableextension`)
-            if (/^\s*[A-Za-z_][A-Za-z0-9_]*\s*:\s*[A-Za-z_]*$/.test(linePrefix) && !/^\s*(tableType|pageType|sourceTable|usageCategory|applicationArea|extensible|dataPerCompany)\s*:/.test(linePrefix)) {
-                const typeSuggestions = [
-                    { label: "UUID notNull", insert: "UUID notNull;", detail: "Primary / Foreign Key UUID" },
-                    { label: "String(100)", insert: "String(${1:100});", detail: "Bounded VARCHAR(n)" },
-                    { label: "Text", insert: "Text;", detail: "Unbounded TEXT" },
-                    { label: "Decimal(18, 2)", insert: "Decimal(${1:18}, ${2:2}) default(${3:0.00});", detail: "Fixed-point Currency / Quantity" },
-                    { label: "Integer", insert: "Integer default(${1:0});", detail: "32-bit Integer" },
-                    { label: "BigInteger", insert: "BigInteger;", detail: "64-bit Integer" },
-                    { label: "Boolean", insert: "Boolean default(${1:false});", detail: "Boolean flag" },
-                    { label: "Date", insert: "Date;", detail: "Calendar Date" },
-                    { label: "DateTime", insert: "DateTime;", detail: "UTC Timestamp" },
-                    { label: "Json", insert: "Json;", detail: "Indexed JSONB payload" }
-                ].map((t) => ({
-                    label: t.label,
-                    kind: monaco.languages.CompletionItemKind.TypeParameter,
-                    insertText: t.insert,
-                    insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
-                    detail: t.detail,
-                    range
-                }));
+            // If inside `codeunit`, `tablelogic`, `tablelogicextension`, or `interface` member level (depth 1)
+            if (scope.positionKind === "member_declaration") {
+                const memberResult = provideDeclarativeSuggestions();
+                return memberResult || { suggestions: [] };
+            }
 
-                for (const [enumName, enumDef] of liveWorkspaceCatalog.enums.entries()) {
-                    typeSuggestions.push({
-                        label: enumName,
-                        kind: monaco.languages.CompletionItemKind.Enum,
-                        insertText: `${enumName};`,
-                        detail: `Enum (${(enumDef.values || []).join(" | ")})`,
+            // If inside any procedural body (`procedure`, `onInsert`, `onModify`, `validate`, `onAction`, `onOpenPage`, `guard`, `onTransition`, etc.),
+            // suggest globals (`vm.rs`), local variables, TypeScript constructs, and active Tables — NEVER top-level Meta-Object templates!
+            if (scope.positionKind === "procedural") {
+                const procSuggestions = [
+                    { label: "rec", kind: monaco.languages.CompletionItemKind.Variable, insertText: "rec", sortText: "0_01", detail: `${activeTargetTable || "Current"}Record (active row)`, documentation: "Current record being inserted, modified, or validated.", range },
+                    { label: "xRec", kind: monaco.languages.CompletionItemKind.Variable, insertText: "xRec", sortText: "0_02", detail: `${activeTargetTable || "Current"}Record (prior snapshot)`, documentation: "Original database snapshot of the record before modification.", range },
+                    { label: "ctx", kind: monaco.languages.CompletionItemKind.Module, insertText: "ctx", sortText: "0_03", detail: "BosSessionContext", documentation: "BOS execution context (`ctx.db`, `ctx.ui`, `ctx.decimal`, `ctx.events`, `ctx.crypto`, `ctx.workflow`, `ctx.security`, `ctx.tax`).", range },
+                    { label: "models", kind: monaco.languages.CompletionItemKind.Module, insertText: "models", sortText: "0_04", detail: "BosModelsRegistry", documentation: "Strongly-typed repository registry for all database tables (`models.Customer.findMany(...)`).", range },
+                    { label: "ui", kind: monaco.languages.CompletionItemKind.Module, insertText: "ui", sortText: "0_05", detail: "BosUiContext", documentation: "Global alias for `ctx.ui`.", range },
+                    { label: "Decimal", kind: monaco.languages.CompletionItemKind.Function, insertText: 'Decimal(${1:"0.00"})', insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet, sortText: "0_06", detail: "(val) => BosDecimal", documentation: "Construct an exact 128-bit fixed-point BosDecimal.", range },
+                    { label: "error", kind: monaco.languages.CompletionItemKind.Function, insertText: 'error("${1:Validation failed}")', insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet, sortText: "0_07", detail: "(message: string) => never", documentation: "Abort the current transaction and display a validation error.", range },
+                    { label: "require", kind: monaco.languages.CompletionItemKind.Function, insertText: 'require(${1:condition}, "${2:Requirement failed}")', insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet, sortText: "0_08", detail: "(cond, message?) => asserts cond", documentation: "Assert condition or abort transaction with an error.", range },
+                    { label: "assert", kind: monaco.languages.CompletionItemKind.Function, insertText: 'assert(${1:condition}, "${2:Assertion failed}")', insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet, sortText: "0_09", detail: "(cond, message?, code?) => asserts cond", documentation: "Assert condition or throw a structured runtime error.", range },
+                    { label: "toast", kind: monaco.languages.CompletionItemKind.Function, insertText: 'toast("${1:Completed}", "${2|info,success,warning,error|}")', insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet, sortText: "0_10", detail: "(message, type?) => BosUiMessage", documentation: "Global shorthand for `ctx.ui.toast(...)`.", range },
+                    { label: "message", kind: monaco.languages.CompletionItemKind.Function, insertText: 'message("${1:Notification}", "${2|info,success,warning,error|}")', insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet, sortText: "0_11", detail: "(message, type?) => BosUiMessage", documentation: "Global shorthand for `ctx.ui.message(...)`.", range },
+                    { label: "notify", kind: monaco.languages.CompletionItemKind.Function, insertText: 'notify("${1:Completed}", "${2|success,info,warning,error|}")', insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet, sortText: "0_12", detail: "(message, severity?) => BosUiMessage", documentation: "Global shorthand for `ctx.ui.notify(...)`.", range },
+                    { label: "today", kind: monaco.languages.CompletionItemKind.Function, insertText: "today()", sortText: "0_13", detail: "() => string", documentation: "Active work date (`YYYY-MM-DD`).", range },
+                    { label: "now", kind: monaco.languages.CompletionItemKind.Function, insertText: "now()", sortText: "0_14", detail: "() => string", documentation: "Current UTC ISO-8601 timestamp.", range },
+                    { label: "afterMinutes", kind: monaco.languages.CompletionItemKind.Function, insertText: "afterMinutes(${1:15})", insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet, sortText: "0_15", detail: "(mins: number) => string", documentation: "Return ISO timestamp offset by minutes.", range },
+                    { label: "afterDays", kind: monaco.languages.CompletionItemKind.Function, insertText: "afterDays(${1:7})", insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet, sortText: "0_16", detail: "(days: number) => string", documentation: "Return ISO timestamp offset by days.", range }
+                ];
+
+                for (const pv of docCtx.pageVariables || []) {
+                    procSuggestions.push({
+                        label: pv.name,
+                        kind: monaco.languages.CompletionItemKind.Variable,
+                        insertText: pv.name,
+                        sortText: `0_20_${pv.name}`,
+                        detail: `Page variable: ${pv.data_type}`,
+                        documentation: `Declared in \`variables { ... }\` on this page.`,
                         range
                     });
                 }
 
-                return { suggestions: typeSuggestions };
-            }
-
-            // Determine whether the cursor is inside a procedural body (`tablelogic`, `codeunit`, or inside a trigger/procedure block)
-            const isInsideProceduralBlock = (() => {
-                if (docCtx.currentMetaObject && ["tablelogic", "tablelogicextension", "codeunit"].includes(docCtx.currentMetaObject.kind)) {
-                    // Check if cursor is after the opening `{` of the meta-object
-                    return position.lineNumber > docCtx.currentMetaObject.line;
-                }
-                return false;
-            })();
-
-            // If inside a procedural body (`onInsert`, `onModify`, `validate`, `procedure`), suggest TypeScript keywords, local variables, parameters, `ctx`, `models`, `rec`, and active Tables — NEVER top-level `codeunit` / `pageextension` Meta-Object templates!
-            if (isInsideProceduralBlock) {
-                const procSuggestions = [
-                    { label: "rec", kind: monaco.languages.CompletionItemKind.Variable, insertText: "rec", sortText: "0_01", detail: `${docCtx.targetTable || "Current"}Record (active row)`, documentation: "Current record being inserted, modified, or validated.", range },
-                    { label: "xRec", kind: monaco.languages.CompletionItemKind.Variable, insertText: "xRec", sortText: "0_02", detail: `${docCtx.targetTable || "Current"}Record (prior snapshot)`, documentation: "Original database snapshot of the record before modification.", range },
-                    { label: "ctx", kind: monaco.languages.CompletionItemKind.Module, insertText: "ctx", sortText: "0_03", detail: "BosExecutionContext", documentation: "BOS execution context (`ctx.db`, `ctx.ui`, `ctx.decimal`, `ctx.events`, `ctx.security`).", range },
-                    { label: "models", kind: monaco.languages.CompletionItemKind.Module, insertText: "models", sortText: "0_04", detail: " BosModelsRegistry", documentation: "Strongly-typed repository registry for all database tables (`models.Note.findMany(...)`).", range },
-                    { label: "error", kind: monaco.languages.CompletionItemKind.Function, insertText: 'error("${1:Validation failed}")', insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet, sortText: "0_05", detail: "(message: string) => never", documentation: "Abort the current transaction and display a validation error.", range }
-                ];
-
-                // Add declared local variables & parameters from current buffer so user can autocomplete their own variables!
                 if (docCtx.localVarTypes) {
                     for (const [varName, varMeta] of docCtx.localVarTypes.entries()) {
-                        if (["rec", "xRec", "Rec", "ctx", "models"].includes(varName)) continue;
+                        if (["rec", "xRec", "Rec", "ctx", "models", "ui"].includes(varName)) continue;
                         procSuggestions.push({
                             label: varName,
                             kind: monaco.languages.CompletionItemKind.Variable,
                             insertText: varName,
-                            sortText: `0_10_${varName}`,
+                            sortText: `0_25_${varName}`,
                             detail: varMeta.table ? `${varMeta.kind} (${varMeta.table})` : `${varMeta.dataType || varMeta.kind}`,
                             documentation: `Local variable \`${varName}\`.`,
                             range
@@ -3029,16 +3169,15 @@ export function registerBosScriptLanguage(monaco) {
                     }
                 }
 
-                // Add TypeScript statement & primitive type completions
                 const tsConstructs = [
                     { label: "const", kind: monaco.languages.CompletionItemKind.Keyword, insert: "const ${1:name}: ${2:string} = ${3:\"\"};", detail: "Declare typed constant" },
                     { label: "let", kind: monaco.languages.CompletionItemKind.Keyword, insert: "let ${1:name}: ${2:string} = ${3:\"\"};", detail: "Declare typed mutable variable" },
                     { label: "if", kind: monaco.languages.CompletionItemKind.Snippet, insert: "if (${1:condition}) {\n    ${2}\n}", detail: "if statement" },
                     { label: "for...of", kind: monaco.languages.CompletionItemKind.Snippet, insert: "for (const ${1:item} of ${2:items}) {\n    ${3}\n}", detail: "Iterate over array/records" },
+                    { label: "try...catch", kind: monaco.languages.CompletionItemKind.Snippet, insert: "try {\n    ${1}\n} catch (err) {\n    ${2}\n}", detail: "Exception handling block" },
                     { label: "string", kind: monaco.languages.CompletionItemKind.TypeParameter, insert: "string", detail: "TypeScript string type" },
                     { label: "number", kind: monaco.languages.CompletionItemKind.TypeParameter, insert: "number", detail: "TypeScript number type" },
-                    { label: "boolean", kind: monaco.languages.CompletionItemKind.TypeParameter, insert: "boolean", detail: "TypeScript boolean type" },
-                    { label: "Decimal", kind: monaco.languages.CompletionItemKind.TypeParameter, insert: "Decimal", detail: "BOS Exact Fixed-Point Decimal" }
+                    { label: "boolean", kind: monaco.languages.CompletionItemKind.TypeParameter, insert: "boolean", detail: "TypeScript boolean type" }
                 ];
                 for (const item of tsConstructs) {
                     procSuggestions.push({
@@ -3052,13 +3191,7 @@ export function registerBosScriptLanguage(monaco) {
                     });
                 }
 
-                // Add active Catalog + Local Tables (`Note`, etc.)
-                const allTableNames = new Set([
-                    ...liveWorkspaceCatalog.tables.keys(),
-                    ...docCtx.symbols.filter((s) => s.kind === "table" && s.name).map((s) => s.name),
-                    ...(docCtx.targetTable ? [docCtx.targetTable] : [])
-                ]);
-                for (const tblName of allTableNames) {
+                for (const tblName of getAllKnownTables()) {
                     procSuggestions.push({
                         label: tblName,
                         kind: monaco.languages.CompletionItemKind.Class,
@@ -3070,70 +3203,23 @@ export function registerBosScriptLanguage(monaco) {
                     });
                 }
 
-                // Add `validate` and `procedure` member snippets if at member level of `tablelogic` / `codeunit`
-                if (/^\s*[A-Za-z_]*$/.test(linePrefix)) {
-                    procSuggestions.push(
-                        {
-                            label: "validate (Field Validation Trigger)",
-                            kind: monaco.languages.CompletionItemKind.Snippet,
-                            insertText: "validate ${1:field_name}(val) {\n    if (!val) {\n        error(\"${2:Field is required}\");\n    }\n}",
-                            insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
-                            sortText: "3_validate",
-                            detail: "tablelogic field validator",
-                            range
-                        },
-                        {
-                            label: "onInsert (Lifecycle Trigger)",
-                            kind: monaco.languages.CompletionItemKind.Snippet,
-                            insertText: "onInsert(rec, ctx) {\n    ${1}\n}",
-                            insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
-                            sortText: "3_onInsert",
-                            detail: "Before-insert row trigger",
-                            range
-                        },
-                        {
-                            label: "onModify (Lifecycle Trigger)",
-                            kind: monaco.languages.CompletionItemKind.Snippet,
-                            insertText: "onModify(rec, xRec, ctx) {\n    ${1}\n}",
-                            insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
-                            sortText: "3_onModify",
-                            detail: "Before-modify row trigger",
-                            range
-                        },
-                        {
-                            label: "onDelete (Lifecycle Trigger)",
-                            kind: monaco.languages.CompletionItemKind.Snippet,
-                            insertText: "onDelete(rec, ctx) {\n    ${1}\n}",
-                            insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
-                            sortText: "3_onDelete",
-                            detail: "Before-delete row trigger",
-                            range
-                        },
-                        {
-                            label: "procedure (Method)",
-                            kind: monaco.languages.CompletionItemKind.Snippet,
-                            insertText: "procedure ${1:execute}(${2:rec}: ${3:any}): ${4:void} {\n    ${5}\n}",
-                            insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
-                            sortText: "3_procedure",
-                            detail: "Define a procedure",
-                            range
-                        }
-                    );
-                }
-
                 return { suggestions: procSuggestions };
             }
 
-            // Case G: Top-Level General Meta-Object Templates (`table`, `codeunit`, `page`, etc.)
+            // Never leak top-level Meta-Object snippets inside any open `{ ... }` block
+            if (scope.braceDepth > 0 || scope.positionKind !== "top_level") {
+                return { suggestions: [] };
+            }
+
+            // Case G: Top-Level General Meta-Object Templates (`table`, `codeunit`, `page`, etc.) — top-level depth 0 ONLY
             const suggestions = [
-                // All 14 Meta-Object Snippets
                 {
                     label: "table (Meta-Object Snippet)",
                     kind: monaco.languages.CompletionItemKind.Snippet,
                     insertText: [
                         "table ${1:EntityName} {",
-                        "    tableType: ${2|Master,Document,Ledger,Setup,Supplemental|};",
-                        "    extensible: true;",
+                        "    tableType = ${2|Normal,Document,Ledger,Temporal,Temporary,Virtual,Setup|};",
+                        "    extensible = true;",
                         "",
                         "    id: UUID notNull;",
                         "    code: String(30) notNull;",
@@ -3165,16 +3251,30 @@ export function registerBosScriptLanguage(monaco) {
                     kind: monaco.languages.CompletionItemKind.Snippet,
                     insertText: [
                         "tablelogic ${1:CustomerLogic} for ${2:Customer} {",
-                        "    onInsert(rec) {",
+                        "    onInsert(rec, ctx) {",
                         "        ${3:// Validation before insert}",
                         "    }",
-                        "    onModify(rec, xRec) {",
+                        "    onModify(rec, xRec, ctx) {",
                         "        ${4:// Compare rec vs xRec}",
                         "    }",
                         "}"
                     ].join("\n"),
                     insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
-                    documentation: "Define row-level triggers (`onInsert`, `onModify`, `onDelete`) for a Table.",
+                    documentation: "Define field validations and row-level triggers (`onInsert`, `onModify`, `onDelete`) for a Table.",
+                    range
+                },
+                {
+                    label: "tablelogicextension (Meta-Object Snippet)",
+                    kind: monaco.languages.CompletionItemKind.Snippet,
+                    insertText: [
+                        "tablelogicextension ${1:CustomerLogicExt} for ${2:Customer} {",
+                        "    onModify(rec, xRec, ctx) {",
+                        "        ${3:// Extension hook}",
+                        "    }",
+                        "}"
+                    ].join("\n"),
+                    insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
+                    documentation: "Extend lifecycle triggers and field validations on an existing Table.",
                     range
                 },
                 {
@@ -3199,12 +3299,12 @@ export function registerBosScriptLanguage(monaco) {
                     insertText: [
                         "statemachine ${1:OrderWorkflow} for ${2:SalesHeader}.status {",
                         "    initial state Draft {",
-                        "        allowModify: true;",
-                        "        allowDelete: true;",
+                        "        allowModify = true;",
+                        "        allowDelete = true;",
                         "    }",
                         "    state Released {",
-                        "        allowModify: false;",
-                        "        allowDelete: false;",
+                        "        allowModify = false;",
+                        "        allowDelete = false;",
                         "    }",
                         "    transition release from Draft to Released {",
                         "        guard(rec) {",
@@ -3218,23 +3318,44 @@ export function registerBosScriptLanguage(monaco) {
                     range
                 },
                 {
+                    label: "statemachineextension (Meta-Object Snippet)",
+                    kind: monaco.languages.CompletionItemKind.Snippet,
+                    insertText: [
+                        "statemachineextension ${1:OrderWorkflowExt} extends ${2:OrderWorkflow} {",
+                        "    state ${3:Archived} {",
+                        "        allowModify = false;",
+                        "    }",
+                        "    transition archive from Released to Archived {}",
+                        "}"
+                    ].join("\n"),
+                    insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
+                    documentation: "Extend an existing State Machine with additional states and transitions.",
+                    range
+                },
+                {
                     label: "page (Meta-Object Snippet)",
                     kind: monaco.languages.CompletionItemKind.Snippet,
                     insertText: [
-                        "page ${1:CustomerCard} {",
-                        "    pageType: ${2|Card,List,Document,RoleCenter,Worksheet|};",
-                        "    sourceTable: ${3:Customer};",
-                        "    caption: \"${4:Customer Card}\";",
+                        "page ${1:CustomerCard} for ${2:Customer} {",
+                        "    pageType = ${3|Card,List,Document,ListPart,CardPart,Worksheet,StandardDialog,ConfirmationDialog,NavigatePage,RoleCenter,Api,Board,Timeline,Custom|};",
+                        "    caption = \"${4:Customer Card}\";",
                         "",
                         "    layout {",
-                        "        group(General) {",
-                        "            field(name) { caption: \"Name\"; }",
-                        "            field(email) { caption: \"Email\"; }",
+                        "        area(Content) {",
+                        "            group(General) {",
+                        "                field(name) { caption = \"Name\"; }",
+                        "                field(email) { caption = \"Email\"; }",
+                        "            }",
                         "        }",
                         "    }",
                         "    actions {",
-                        "        action(Approve) {",
-                        "            caption: \"Approve\";",
+                        "        area(Processing) {",
+                        "            action(Approve) {",
+                        "                caption = \"Approve\";",
+                        "                onAction(rec, ctx) {",
+                        "                    ctx.ui.toast(\"Approved\", \"success\");",
+                        "                }",
+                        "            }",
                         "        }",
                         "    }",
                         "}"
@@ -3249,12 +3370,14 @@ export function registerBosScriptLanguage(monaco) {
                     insertText: [
                         "pageextension ${1:CustomerCardExt} extends ${2:CustomerCard} {",
                         "    layout {",
-                        "        field(${3:loyalty_tier}) { caption: \"${4:Loyalty Tier}\"; }",
+                        "        addLast(General) {",
+                        "            field(${3:loyalty_tier}) { caption = \"${4:Loyalty Tier}\"; }",
+                        "        }",
                         "    }",
                         "}"
                     ].join("\n"),
                     insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
-                    documentation: "Extend an existing Page with additional fields or actions.",
+                    documentation: "Extend an existing Page with additional fields, groups, or actions.",
                     range
                 },
                 {
@@ -3262,15 +3385,17 @@ export function registerBosScriptLanguage(monaco) {
                     kind: monaco.languages.CompletionItemKind.Snippet,
                     insertText: [
                         "query ${1:TopCustomersQuery} {",
-                        "    sourceTable: ${2:Customer};",
-                        "    columns {",
-                        "        column(id, id);",
-                        "        column(name, name);",
+                        "    sourceTable = ${2:Customer};",
+                        "    elements {",
+                        "        dataitem(${3:Cust}; ${2:Customer}) {",
+                        "            column(id; id) {}",
+                        "            column(name; name) {}",
+                        "        }",
                         "    }",
                         "}"
                     ].join("\n"),
                     insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
-                    documentation: "Declare a high-speed analytical Query meta-object.",
+                    documentation: "Declare a multi-table analytical Query meta-object.",
                     range
                 },
                 {
@@ -3278,11 +3403,13 @@ export function registerBosScriptLanguage(monaco) {
                     kind: monaco.languages.CompletionItemKind.Snippet,
                     insertText: [
                         "view ${1:ActiveCustomersView} {",
-                        "    SELECT id, name, email FROM customer WHERE is_blocked = false",
+                        "    from = ${2:Customer};",
+                        "    select = [id, name, email];",
+                        "    where = is_blocked == false;",
                         "}"
                     ].join("\n"),
                     insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
-                    documentation: "Declare a SQL View meta-object.",
+                    documentation: "Declare a PostgreSQL SQL View meta-object.",
                     range
                 },
                 {
@@ -3290,7 +3417,7 @@ export function registerBosScriptLanguage(monaco) {
                     kind: monaco.languages.CompletionItemKind.Snippet,
                     insertText: [
                         "enum ${1:OrderStatus} {",
-                        "    extensible: true;",
+                        "    extensible = true;",
                         "    value(0, Draft);",
                         "    value(1, Released);",
                         "    value(2, Posted);",
@@ -3298,6 +3425,18 @@ export function registerBosScriptLanguage(monaco) {
                     ].join("\n"),
                     insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
                     documentation: "Declare an extensible Enum meta-object.",
+                    range
+                },
+                {
+                    label: "enumextension (Meta-Object Snippet)",
+                    kind: monaco.languages.CompletionItemKind.Snippet,
+                    insertText: [
+                        "enumextension ${1:OrderStatusExt} extends ${2:OrderStatus} {",
+                        "    value(${3:10}, ${4:Archived});",
+                        "}"
+                    ].join("\n"),
+                    insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
+                    documentation: "Append custom member values to an extensible Enum.",
                     range
                 },
                 {
@@ -3317,7 +3456,7 @@ export function registerBosScriptLanguage(monaco) {
                     kind: monaco.languages.CompletionItemKind.Snippet,
                     insertText: [
                         "permissionset ${1:SalesManagerRole} {",
-                        "    caption: \"${2:Sales Manager}\";",
+                        "    caption = \"${2:Sales Manager}\";",
                         "    tabledata ${3:Customer} = RIMD;",
                         "}"
                     ].join("\n"),
@@ -3329,13 +3468,33 @@ export function registerBosScriptLanguage(monaco) {
                     label: "report (Meta-Object Snippet)",
                     kind: monaco.languages.CompletionItemKind.Snippet,
                     insertText: [
-                        "report ${1:CustomerBalanceReport} {",
-                        "    caption: \"${2:Customer Balance Trial Balance}\";",
-                        "    dataset: ${3:Customer};",
+                        "report ${1:CustomerBalanceReport} for ${2:Customer} {",
+                        "    caption = \"${3:Customer Balance Report}\";",
+                        "    dataset {",
+                        "        dataitem(${4:Cust}; ${2:Customer}) {",
+                        "            column(name; name);",
+                        "        }",
+                        "    }",
                         "}"
                     ].join("\n"),
                     insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
                     documentation: "Declare an enterprise analytical/document Report meta-object.",
+                    range
+                },
+                {
+                    label: "reportextension (Meta-Object Snippet)",
+                    kind: monaco.languages.CompletionItemKind.Snippet,
+                    insertText: [
+                        "reportextension ${1:CustomerReportExt} extends ${2:CustomerBalanceReport} {",
+                        "    dataset {",
+                        "        dataitem(${3:Extra}; ${4:LedgerEntry}) {",
+                        "            column(amount; amount);",
+                        "        }",
+                        "    }",
+                        "}"
+                    ].join("\n"),
+                    insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
+                    documentation: "Extend an existing Report with additional parameters, dataset columns, or layouts.",
                     range
                 },
                 {
@@ -3351,86 +3510,70 @@ export function registerBosScriptLanguage(monaco) {
                     documentation: "Declare a deployable Custom Metadata configuration type.",
                     range
                 },
-                // Member / Construct Snippets
                 {
-                    label: "flowField (Calculated Subquery Field)",
-                    kind: monaco.languages.CompletionItemKind.Snippet,
-                    insertText: "${1:total_balance}: Decimal(18, 2) flowField(${2|sum,count,average,min,max,lookup|}(${3:LedgerEntry}.${4:amount} where (${5:parent_id} == this.id)));",
-                    insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
-                    documentation: "Add a declarative FlowField evaluated via zero-N+1 SQL subquery.",
-                    range
-                },
-                {
-                    label: "validate (Field Validation Trigger)",
+                    label: "navmenu (Meta-Object Snippet)",
                     kind: monaco.languages.CompletionItemKind.Snippet,
                     insertText: [
-                        "validate ${1:amount}(val) {",
-                        "    if (${2:val < 0}) {",
-                        "        error(\"${3:Value cannot be negative}\");",
+                        "navmenu ${1:AppNavigation} {",
+                        "    caption = \"${2:Main Workspace}\";",
+                        "    role = \"${3:SUPER}\";",
+                        "",
+                        "    group(${4:PlatformOperations}) {",
+                        "        caption = \"${5:Platform}\";",
+                        "",
+                        "        item(${6:UsersItem}) {",
+                        "            caption = \"${7:Users}\";",
+                        "            page = \"${8:UserList}\";",
+                        "            icon = \"${9:Users}\";",
+                        "        }",
                         "    }",
                         "}"
                     ].join("\n"),
                     insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
-                    documentation: "Field validation inside a tablelogic companion: validate field(val) { }.",
+                    documentation: "Declare a role-tailored navigation menu tree (NavMenu).",
                     range
                 },
                 {
-                    label: "procedure (Codeunit Method)",
+                    label: "job (Meta-Object Snippet)",
                     kind: monaco.languages.CompletionItemKind.Snippet,
                     insertText: [
-                        "procedure ${1:execute}(${2:rec}: ${3:any}): ${4:void} {",
-                        "    ${5}",
+                        "job ${1:DailyReconcileJob} {",
+                        "    description = \"${2:Nightly ledger reconciliation}\";",
+                        "    cron = \"${3:0 2 * * *}\";",
+                        "    codeunit = ${4:LedgerReconcile};",
+                        "    procedure = ${5:run};",
+                        "    enabled = true;",
                         "}"
                     ].join("\n"),
                     insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
-                    documentation: "Define a procedure inside a Codeunit.",
+                    documentation: "Declare a scheduled background cron Job invoking a Codeunit procedure.",
+                    range
+                },
+                {
+                    label: "wasmplugin (Meta-Object Snippet)",
+                    kind: monaco.languages.CompletionItemKind.Snippet,
+                    insertText: [
+                        "wasmplugin ${1:PricingKernel} {",
+                        "    description = \"${2:Native pricing WASM plugin}\";",
+                        "    path = \"${3:wasm/pricing.wasm}\";",
+                        "    memoryLimitMb = ${4:16};",
+                        "}"
+                    ].join("\n"),
+                    insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
+                    documentation: "Declare a sandboxed WebAssembly compute plugin loaded by Wasmtime.",
                     range
                 }
             ];
-
-            // Add live Catalog Tables to general completions
-            for (const [tblName, tblObj] of liveWorkspaceCatalog.tables.entries()) {
-                suggestions.push({
-                    label: tblName,
-                    kind: monaco.languages.CompletionItemKind.Class,
-                    insertText: tblName,
-                    detail: `Table (${(tblObj.fields || []).length} fields)`,
-                    documentation: `Catalog Table \`${tblName}\``,
-                    range
-                });
-            }
-
-            // Add live Catalog Enums
-            for (const [enumName, enumObj] of liveWorkspaceCatalog.enums.entries()) {
-                suggestions.push({
-                    label: enumName,
-                    kind: monaco.languages.CompletionItemKind.Enum,
-                    insertText: enumName,
-                    detail: `Enum [${(enumObj.values || []).join(", ")}]`,
-                    range
-                });
-            }
-
-            // Add local States if inside a StateMachine
-            for (const st of docCtx.localStates) {
-                suggestions.push({
-                    label: st,
-                    kind: monaco.languages.CompletionItemKind.EnumMember,
-                    insertText: st,
-                    detail: "Workflow State",
-                    range
-                });
-            }
 
             return { suggestions };
     };
 
     track(monaco.languages.registerCompletionItemProvider("bos-script", {
-        triggerCharacters: [".", "@", ":", "(", "{", ",", " "],
+        triggerCharacters: [".", "@", ":", "=", "(", "{", ",", ";", " ", '"', "'"],
         provideCompletionItems: (model, position) => dedupeCompletionResult(rawProvideCompletionItems(model, position))
     }));
 
-    // 4. Hover Provider (Rich Markdown Documentation for Keywords, Types, & Live Catalog)
+    // 4. Hover Provider (Rich Markdown Documentation for Schema, Keywords, Types, & Live Catalog)
     track(monaco.languages.registerHoverProvider("bos-script", {
         provideHover: (model, position) => {
             const wordInfo = model.getWordAtPosition(position);
@@ -3443,7 +3586,9 @@ export function registerBosScriptLanguage(monaco) {
                 endColumn: wordInfo.endColumn
             };
 
-            const docCtx = parseDocumentSymbolsAndContext(model.getValue());
+            const docCtx = parseDocumentSymbolsAndContext(model.getValue(), position.lineNumber);
+            const scope = analyzeCursorScope(model, position, docCtx);
+            const activeTable = scope.metaObject?.targetTable || docCtx.targetTable;
             const lineContent = model.getLineContent(position.lineNumber);
             const prefixBeforeWord = lineContent.slice(0, wordInfo.startColumn - 1);
 
@@ -3454,18 +3599,18 @@ export function registerBosScriptLanguage(monaco) {
                 let hoveredTable = explicitModelTbl || null;
                 if (!hoveredTable && singleReceiver) {
                     if (["rec", "xRec", "Rec", "this"].includes(singleReceiver)) {
-                        hoveredTable = docCtx.targetTable;
+                        hoveredTable = activeTable;
                     } else if (docCtx.localVarTypes?.has(singleReceiver)) {
                         hoveredTable = docCtx.localVarTypes.get(singleReceiver).table;
                     } else {
-                        hoveredTable = resolveKnownTableName(singleReceiver, docCtx.symbols, docCtx.targetTable);
+                        hoveredTable = resolveKnownTableName(singleReceiver, docCtx.symbols, activeTable);
                     }
                 }
                 if (hoveredTable) {
                     const catTbl = liveWorkspaceCatalog.tables.get(hoveredTable);
                     const allFields = [
                         ...((catTbl && Array.isArray(catTbl.fields)) ? catTbl.fields : []),
-                        ...(hoveredTable === docCtx.targetTable ? docCtx.localFields : [])
+                        ...(hoveredTable === activeTable ? docCtx.localFields : [])
                     ];
                     const matchedField = allFields.find((f) => (f.name || f.column_name) === word);
                     if (matchedField) {
@@ -3497,8 +3642,8 @@ export function registerBosScriptLanguage(monaco) {
             }
 
             // 2. Check if hovering over an inferred local variable (`note`, `notes`, `rec`, `xRec`)
-            if (["rec", "xRec", "Rec"].includes(word) && docCtx.targetTable) {
-                const catTbl = liveWorkspaceCatalog.tables.get(docCtx.targetTable);
+            if (["rec", "xRec", "Rec"].includes(word) && activeTable) {
+                const catTbl = liveWorkspaceCatalog.tables.get(activeTable);
                 const fields = [
                     ...((catTbl && Array.isArray(catTbl.fields)) ? catTbl.fields : []),
                     ...docCtx.localFields
@@ -3507,8 +3652,8 @@ export function registerBosScriptLanguage(monaco) {
                 return {
                     range,
                     contents: [
-                        { value: `### Record \`${word}: ${docCtx.targetTable}Record\`` },
-                        { value: fieldPreview || `Current record instance of \`${docCtx.targetTable}\`.` }
+                        { value: `### Record \`${word}: ${activeTable}Record\`` },
+                        { value: fieldPreview || `Current record instance of \`${activeTable}\`.` }
                     ]
                 };
             }
@@ -3518,12 +3663,24 @@ export function registerBosScriptLanguage(monaco) {
                     ? `TableModel<${info.table}Record>`
                     : info.kind === "record_array"
                         ? `${info.table}Record[]`
-                        : `${info.table}Record`;
+                        : info.table ? `${info.table}Record` : (info.dataType || info.kind);
                 return {
                     range,
                     contents: [
                         { value: `### Variable \`${word}: ${typeLabel}\`` },
-                        { value: `Bound to active database table \`${info.table}\`.` }
+                        { value: info.table ? `Bound to active database table \`${info.table}\`.` : `Local variable (\`${typeLabel}\`).` }
+                    ]
+                };
+            }
+
+            // 3. Schema-driven contextual Hover docs (properties, blocks, meta-objects, fieldTypes, options)
+            const schemaDoc = getSchemaHoverDoc(word, { metaKind: scope.metaObject?.kind, blockPath: scope.blockPath });
+            if (schemaDoc) {
+                return {
+                    range,
+                    contents: [
+                        { value: `### ${schemaDoc.title}` },
+                        { value: schemaDoc.body }
                     ]
                 };
             }
@@ -3569,6 +3726,29 @@ export function registerBosScriptLanguage(monaco) {
                 };
             }
 
+            if (liveWorkspaceCatalog.pages.has(word)) {
+                const pg = liveWorkspaceCatalog.pages.get(word);
+                return {
+                    range,
+                    contents: [
+                        { value: `### Page \`${word}\`` },
+                        { value: `Type: \`${pg.page_type || "Card"}\` · Source Table: \`${pg.source_table || "unbound"}\`` }
+                    ]
+                };
+            }
+
+            if (liveWorkspaceCatalog.codeunits.has(word)) {
+                const cu = liveWorkspaceCatalog.codeunits.get(word);
+                const methodList = (cu.methods || []).slice(0, 10).map((m) => `- \`${m.name}(${m.params || ""})\``).join("\n");
+                return {
+                    range,
+                    contents: [
+                        { value: `### Codeunit \`${word}\`` },
+                        { value: methodList || "Registered BOS Codeunit." }
+                    ]
+                };
+            }
+
             // Check if hovering over a field of the current document's table
             const localField = docCtx.localFields.find((f) => f.name === word);
             if (localField) {
@@ -3576,7 +3756,7 @@ export function registerBosScriptLanguage(monaco) {
                     range,
                     contents: [
                         { value: `### Field \`${localField.name}: ${localField.data_type}\`` },
-                        { value: `Defined on \`${docCtx.targetTable || "current object"}\` (line ${localField.line}).` }
+                        { value: `Defined on \`${activeTable || "current object"}\` (line ${localField.line}).` }
                     ]
                 };
             }
@@ -3628,6 +3808,24 @@ export function registerBosScriptLanguage(monaco) {
                         { label: "indexName: Ident", documentation: "Name of the secondary index (e.g., idx_customer_email)." },
                         { label: "column1: Field", documentation: "First indexed column." },
                         { label: "...columns: Field[]", documentation: "Additional indexed columns." }
+                    ]
+                },
+                "ctx.ui.notify": {
+                    label: "ctx.ui.notify(message: string, severity?: 'info' | 'success' | 'warning' | 'error', title?: string)",
+                    doc: "Displays a notification toast in the active user session.",
+                    params: [
+                        { label: "message: string", documentation: "Notification message text." },
+                        { label: "severity?: string", documentation: "Visual style: 'success', 'info', 'warning', or 'error'." },
+                        { label: "title?: string", documentation: "Optional notification title." }
+                    ]
+                },
+                "ctx.notify": {
+                    label: "ctx.notify(message: string, severity?: 'info' | 'success' | 'warning' | 'error', title?: string)",
+                    doc: "Displays a notification toast in the active user session.",
+                    params: [
+                        { label: "message: string", documentation: "Notification message text." },
+                        { label: "severity?: string", documentation: "Visual style: 'success', 'info', 'warning', or 'error'." },
+                        { label: "title?: string", documentation: "Optional notification title." }
                     ]
                 },
                 "ctx.ui.toast": {
@@ -4191,57 +4389,83 @@ export function registerBosScriptLanguage(monaco) {
                     }
                 }
 
-                // 2. Check active database catalog objects (Table, Enum, Codeunit, Interface)
-                if (liveWorkspaceCatalog.tables.has(token)) {
-                    if (openObjectCallback) openObjectCallback(token, "code", "table");
-                    return {
-                        uri: model.uri,
-                        range: {
-                            startLineNumber: position.lineNumber,
-                            startColumn: word.startColumn,
-                            endLineNumber: position.lineNumber,
-                            endColumn: word.endColumn
-                        }
-                    };
-                }
-                if (liveWorkspaceCatalog.enums.has(token)) {
-                    if (openObjectCallback) openObjectCallback(token, "code", "enum");
-                    return {
-                        uri: model.uri,
-                        range: {
-                            startLineNumber: position.lineNumber,
-                            startColumn: word.startColumn,
-                            endLineNumber: position.lineNumber,
-                            endColumn: word.endColumn
-                        }
-                    };
-                }
-                if (liveWorkspaceCatalog.codeunits.has(token)) {
-                    if (openObjectCallback) openObjectCallback(token, "code", "codeunit");
-                    return {
-                        uri: model.uri,
-                        range: {
-                            startLineNumber: position.lineNumber,
-                            startColumn: word.startColumn,
-                            endLineNumber: position.lineNumber,
-                            endColumn: word.endColumn
-                        }
-                    };
-                }
-                if (liveWorkspaceCatalog.interfaces.has(token)) {
-                    if (openObjectCallback) openObjectCallback(token, "code", "interface");
-                    return {
-                        uri: model.uri,
-                        range: {
-                            startLineNumber: position.lineNumber,
-                            startColumn: word.startColumn,
-                            endLineNumber: position.lineNumber,
-                            endColumn: word.endColumn
-                        }
-                    };
+                // 2. Check active database catalog objects across all 11 collections
+                const catalogTargets = [
+                    ["table", liveWorkspaceCatalog.tables],
+                    ["enum", liveWorkspaceCatalog.enums],
+                    ["codeunit", liveWorkspaceCatalog.codeunits],
+                    ["interface", liveWorkspaceCatalog.interfaces],
+                    ["page", liveWorkspaceCatalog.pages],
+                    ["view", liveWorkspaceCatalog.views],
+                    ["query", liveWorkspaceCatalog.queries],
+                    ["report", liveWorkspaceCatalog.reports],
+                    ["statemachine", liveWorkspaceCatalog.statemachines],
+                    ["permissionset", liveWorkspaceCatalog.permissionsets],
+                    ["navmenu", liveWorkspaceCatalog.navmenus]
+                ];
+                for (const [objType, collectionMap] of catalogTargets) {
+                    if (collectionMap instanceof Map && collectionMap.has(token)) {
+                        if (openObjectCallback) openObjectCallback(token, "code", objType);
+                        return {
+                            uri: model.uri,
+                            range: {
+                                startLineNumber: position.lineNumber,
+                                startColumn: word.startColumn,
+                                endLineNumber: position.lineNumber,
+                                endColumn: word.endColumn
+                            }
+                        };
+                    }
                 }
 
                 return null;
+            }
+        }));
+    }
+
+    if (typeof monaco.languages.registerReferenceProvider === "function") {
+        track(monaco.languages.registerReferenceProvider("bos-script", {
+            provideReferences: async (model, position) => {
+                const word = model.getWordAtPosition(position);
+                if (!word?.word) return [];
+                const res = await fetch("/api/v1/objects/lsp", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ source: model.getValue(), action: "references", line: position.lineNumber, column: position.column })
+                });
+                const data = await res.json().catch(() => ({}));
+                return (data.locations || []).map((loc) => ({
+                    uri: model.uri,
+                    range: {
+                        startLineNumber: loc.line,
+                        startColumn: loc.column,
+                        endLineNumber: loc.line,
+                        endColumn: loc.column + word.word.length
+                    }
+                }));
+            }
+        }));
+    }
+
+    if (typeof monaco.languages.registerRenameProvider === "function") {
+        track(monaco.languages.registerRenameProvider("bos-script", {
+            provideRenameEdits: async (model, position, newName) => {
+                const res = await fetch("/api/v1/objects/lsp", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ source: model.getValue(), action: "rename", line: position.lineNumber, column: position.column, new_name: newName })
+                });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok || !data.source) {
+                    return { edits: [], rejectReason: data.message || "Rename failed" };
+                }
+                return {
+                    edits: [{
+                        resource: model.uri,
+                        text: data.source,
+                        range: model.getFullModelRange()
+                    }]
+                };
             }
         }));
     }

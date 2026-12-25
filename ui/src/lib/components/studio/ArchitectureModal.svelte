@@ -26,6 +26,7 @@
   } from "lucide-svelte";
   import { Dialog, Button, Input, Banner } from "$lib/bos-ui/index.js";
   import { studioStore } from "./stores/studioStore.svelte.js";
+  import { StudioApi } from "./stores/studioApi.js";
 
   // Active creation tab: "module" | "feature" | "object"
   let activeTab = $derived(studioStore.architectureModalTab);
@@ -58,6 +59,11 @@
   let objSubType = $state("Normal");
   let objDescription = $state("");
   let objError = $state("");
+  let objTarget = $state("");
+  let kinds = $state([]);
+  let tableTypes = $state([]);
+  let pageTypes = $state([]);
+  let kindsError = $state("");
 
   // Synchronize target module when modal opens
   $effect(() => {
@@ -66,6 +72,19 @@
       if (!featModuleId) featModuleId = defaultMod;
       if (!objModuleId) objModuleId = defaultMod;
       if (studioStore.targetFeatureId) objFeatureId = studioStore.targetFeatureId;
+      kindsError = "";
+      StudioApi.listKinds()
+        .then((catalog) => {
+          kinds = catalog.kinds || [];
+          tableTypes = catalog.table_types || [];
+          pageTypes = catalog.page_types || [];
+        })
+        .catch((err) => {
+          kinds = [];
+          tableTypes = [];
+          pageTypes = [];
+          kindsError = err.message || "Could not load object kinds";
+        });
     }
   });
 
@@ -182,16 +201,33 @@
     },
   ];
 
-  let isObjExtension = $derived(
-    objType === "pageextension" ||
-    objType === "tableextension" ||
-    objType === "enumextension"
+  const FALLBACK_STYLE = {
+    icon: Layers,
+    color: "text-slate-600 dark:text-slate-300",
+    bg: "bg-slate-50 dark:bg-slate-900",
+    border: "border-slate-200 dark:border-slate-700",
+    badge: "border-slate-200 text-slate-700 bg-slate-50",
+  };
+
+  let renderedTypes = $derived(
+    kinds.map((kind) => {
+      const style = OBJECT_TYPES.find((t) => t.id === kind.id) || FALLBACK_STYLE;
+      return { ...style, id: kind.id, name: kind.name, desc: kind.description, extension: kind.extension, target_kind: kind.target_kind };
+    })
   );
 
-  let objTargetType = $derived(
-    objType === "pageextension" ? "page" :
-    objType === "tableextension" ? "table" :
-    objType === "enumextension" ? "enum" : null
+  let selectedKind = $derived(kinds.find((k) => k.id === objType) || null);
+
+  let isObjExtension = $derived(Boolean(selectedKind?.target_kind));
+
+  let objTargetType = $derived(selectedKind?.target_kind || null);
+
+  let subtypeChoices = $derived(
+    objType === "table" || objType === "tableextension"
+      ? tableTypes
+      : objType === "page" || objType === "pageextension"
+        ? pageTypes
+        : []
   );
 
   let availableObjTargets = $derived(
@@ -206,7 +242,7 @@
     }
   });
 
-  let selectedTypeObj = $derived(OBJECT_TYPES.find((t) => t.id === objType) || OBJECT_TYPES[0]);
+  let selectedTypeObj = $derived(renderedTypes.find((t) => t.id === objType) || renderedTypes[0] || { ...FALLBACK_STYLE, id: "table", name: "Table", desc: "" });
   let PreviewIcon = $derived(selectedTypeObj.icon);
 
   // List of features available for the currently selected module in Tab 3
@@ -343,6 +379,7 @@
         caption: objCaption.trim() || objName.trim(),
         subType: objSubType,
         description: objDescription.trim(),
+        target: objTarget,
       });
 
       studioStore.closeArchitectureModal();
@@ -759,7 +796,7 @@
               Select Meta-Object Type
             </label>
             <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
-              {#each OBJECT_TYPES as type}
+              {#each renderedTypes as type}
                 {@const Icon = type.icon}
                 {@const isSelected = objType === type.id}
                 <button
@@ -804,26 +841,16 @@
               <label class="text-xs font-semibold text-slate-700 dark:text-slate-300">
                 Subtype / Archetype
               </label>
-              {#if objType === "page" || objType === "pageextension"}
+              {#if kindsError}
+                <p class="text-[11px] text-rose-600">{kindsError}</p>
+              {:else if subtypeChoices.length}
                 <select
                   bind:value={objSubType}
                   class="w-full text-xs px-2.5 py-2 rounded-md border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-blue-500"
                 >
-                  <option value="Card">Card (Single Record Form)</option>
-                  <option value="List">List (Data Table Grid)</option>
-                  <option value="Document">Document (Header + Lines)</option>
-                  <option value="StandardDialog">StandardDialog (Modal / Prompt)</option>
-                  <option value="Workspace">Workspace (Hub / Dashboard)</option>
-                </select>
-              {:else if objType === "table" || objType === "tableextension"}
-                <select
-                  bind:value={objSubType}
-                  class="w-full text-xs px-2.5 py-2 rounded-md border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-blue-500"
-                >
-                  <option value="Normal">Master / Standard Table</option>
-                  <option value="Document">Document Header / Lines</option>
-                  <option value="Ledger">Immutable Ledger Entry</option>
-                  <option value="Setup">Setup / Single-Record Configuration</option>
+                  {#each subtypeChoices as sub}
+                    <option value={sub.id}>{sub.label}</option>
+                  {/each}
                 </select>
               {:else}
                 <input

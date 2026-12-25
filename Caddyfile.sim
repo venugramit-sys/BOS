@@ -1,0 +1,29 @@
+# Caddyfile for Local Single-VM BOS Simulation (HTTP on :80 -> localhost:8080)
+:80 {
+    encode gzip zstd
+
+    # Security headers
+    header {
+        X-Content-Type-Options "nosniff"
+        X-Frame-Options "DENY"
+        Referrer-Policy "strict-origin-when-cross-origin"
+        Content-Security-Policy "default-src 'self' 'unsafe-inline' data: blob:;"
+        -Server
+    }
+
+    # Reverse proxy to BOS All-In-One Node
+    reverse_proxy bos-app:3000 {
+        header_up Host {host}
+        header_up X-Real-IP {remote_host}
+        header_up X-Forwarded-For {remote_host}
+        header_up X-Forwarded-Proto {scheme}
+
+        health_uri /api/health
+        health_interval 2s
+        health_timeout 3s
+    }
+
+    log {
+        output stdout
+    }
+}

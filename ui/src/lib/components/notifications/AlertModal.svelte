@@ -1,6 +1,7 @@
 <script>
   import { notificationStore } from "$lib/services/notificationStore.svelte.js";
   import { CheckCircle2, AlertTriangle, AlertCircle, Info, X, Copy, Check, ChevronDown, ChevronUp } from "lucide-svelte";
+  import { Dialog, Button } from "$lib/bos-ui/index.js";
   import { cn } from "$lib/utils.js";
 
   let isDetailsExpanded = $state(false);
@@ -66,41 +67,21 @@
 {#if alert}
   {@const conf = getSeverityConfig(alert.severity)}
   {@const Icon = conf.icon}
-  <div
-    role="presentation"
-    class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/50 backdrop-blur-xs animate-in fade-in duration-150"
-    onclick={() => notificationStore.closePopup()}
+  <Dialog
+    open={Boolean(alert)}
+    size="sm"
+    title={alert.title || (alert.severity === "error" ? "System Error" : "Notification")}
+    onClose={() => notificationStore.closePopup()}
   >
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="alert-modal-title"
-      tabindex="-1"
-      class="relative w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl p-6 overflow-hidden animate-in zoom-in-95 duration-150"
-      onclick={(e) => e.stopPropagation()}
-      onkeydown={(e) => e.stopPropagation()}
-    >
-      <!-- Close icon button -->
-      <button
-        type="button"
-        onclick={() => notificationStore.closePopup()}
-        class="absolute top-4 right-4 p-1.5 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
-        aria-label="Close alert"
-      >
-        <X class="size-4" />
-      </button>
-
-      <div class="flex items-start gap-4">
+    <div class="p-5 space-y-4">
+      <div class="flex items-start gap-3">
         <!-- Severity Icon Badge -->
-        <div class={cn("p-3 rounded-xl shrink-0 border", conf.bgColor, conf.border)}>
-          <Icon class={cn("size-6", conf.color)} />
+        <div class={cn("p-2.5 rounded-xl shrink-0 border", conf.bgColor, conf.border)}>
+          <Icon class={cn("size-5", conf.color)} />
         </div>
 
-        <div class="flex-1 min-w-0 pr-6">
-          <h3 id="alert-modal-title" class="text-base font-bold text-slate-900 dark:text-slate-100 leading-tight">
-            {alert.title || (alert.severity === "error" ? "System Error" : "Notification")}
-          </h3>
-          <p class="mt-2 text-sm text-slate-600 dark:text-slate-400 leading-relaxed break-words">
+        <div class="flex-1 min-w-0">
+          <p class="text-xs text-slate-600 dark:text-slate-400 leading-relaxed break-words">
             {alert.message}
           </p>
         </div>
@@ -108,7 +89,7 @@
 
       <!-- Expandable Technical Details -->
       {#if alert.details || alert.code}
-        <div class="mt-4 pt-4 border-t border-slate-100 dark:border-slate-800">
+        <div class="pt-3 border-t border-slate-100 dark:border-slate-800">
           <button
             type="button"
             onclick={() => (isDetailsExpanded = !isDetailsExpanded)}
@@ -150,17 +131,18 @@
           {/if}
         </div>
       {/if}
+    </div>
 
-      <!-- Modal Footer / Actions -->
-      <div class="mt-6 flex justify-end gap-2.5">
-        <button
-          type="button"
+    {#snippet footer()}
+      <div class="flex justify-end w-full">
+        <Button
+          variant="primary"
+          size="sm"
           onclick={() => notificationStore.closePopup()}
-          class={cn("px-4 py-2 rounded-xl text-xs font-semibold transition-colors cursor-pointer shadow-sm", conf.btnColor)}
         >
           Acknowledge
-        </button>
+        </Button>
       </div>
-    </div>
-  </div>
+    {/snippet}
+  </Dialog>
 {/if}

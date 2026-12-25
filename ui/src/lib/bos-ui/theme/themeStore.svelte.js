@@ -14,6 +14,8 @@ class ThemeStore {
   theme = $state("system"); // 'light' | 'dark' | 'system'
   workDate = $state(new Date().toISOString().split("T")[0]); // Simulated posting date
   dateFormat = $state("YYYY-MM-DD");
+  primaryColor = $state("#4f46e5");
+  customTokens = $state({});
 
   constructor() {
     if (typeof window !== "undefined") {
@@ -27,9 +29,25 @@ class ThemeStore {
           if (parsed.theme) this.theme = parsed.theme;
           if (parsed.workDate) this.workDate = parsed.workDate;
           if (parsed.dateFormat) this.dateFormat = parsed.dateFormat;
+          if (parsed.primaryColor) this.primaryColor = parsed.primaryColor;
+          if (parsed.customTokens) this.customTokens = parsed.customTokens;
         }
       } catch {
         // Safe fallback
+      }
+      this.applyCssVariables();
+    }
+  }
+
+  applyCssVariables() {
+    if (typeof document === "undefined") return;
+    const root = document.documentElement;
+    if (this.primaryColor) {
+      root.style.setProperty("--bos-color-primary", this.primaryColor);
+    }
+    if (this.customTokens && typeof this.customTokens === "object") {
+      for (const [k, v] of Object.entries(this.customTokens)) {
+        if (v) root.style.setProperty(`--bos-color-${k}`, v);
       }
     }
   }
@@ -45,13 +63,26 @@ class ThemeStore {
             rounded: this.rounded,
             theme: this.theme,
             workDate: this.workDate,
-            dateFormat: this.dateFormat
+            dateFormat: this.dateFormat,
+            primaryColor: this.primaryColor,
+            customTokens: this.customTokens
           })
         );
       } catch {
         // Safe fallback
       }
+      this.applyCssVariables();
     }
+  }
+
+  setPrimaryColor(hex) {
+    this.primaryColor = hex;
+    this.save();
+  }
+
+  setCustomToken(name, value) {
+    this.customTokens = { ...this.customTokens, [name]: value };
+    this.save();
   }
 
   setDensity(d) {

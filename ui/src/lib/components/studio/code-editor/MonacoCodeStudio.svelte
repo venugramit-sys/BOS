@@ -5,11 +5,12 @@
    * Features:
    * - Context-aware IntelliSense (all 14 Meta-Objects, live Catalog Tables/Fields/Enums, ctx, models, Rec/xRec)
    * - Real-time Grammar, Semantic & Embedded TypeScript checking (Rust `bosc` + Monaco TypeScript Shadow Worker)
-   * - Interactive Problems & Diagnostics Panel with click-to-jump and Quick Fixes (Ctrl+.)
+   * - Editor markers for compile diagnostics. Problems lives on the studio command bar.
    * - Live Symbol Outline Navigation, Code Formatting (Shift+Alt+F), and Snippet Insertion
    * - Side-by-side PostgreSQL 18.4 DDL, Intermediate Representation (IR), and Live Ambient .d.ts inspection
    */
-  import { onMount, onDestroy } from "svelte";
+  import { onDestroy, onMount } from "svelte";
+  import { scaffoldBos } from "../scaffoldBos.js";
   import * as monaco from "monaco-editor";
   import editorWorker from "monaco-editor/editor/editor.worker.js?worker";
   import tsWorker from "monaco-editor/language/typescript/ts.worker.js?worker";
@@ -17,28 +18,23 @@
   import {
     Play,
     Terminal,
-    Sparkles,
-    AlertTriangle,
-    AlertCircle,
-    CheckCircle2,
     Code2,
     Search,
     Wand2,
     ListTree,
-    ChevronDown,
-    ChevronUp,
     RefreshCw,
     WrapText,
     Map as MapIcon,
-    Lightbulb,
   } from "lucide-svelte";
-  import { Button, Tabs, Toolbar, Banner } from "$lib/bos-ui/index.js";
+  import { Button, Tabs, Toolbar, Banner, StatusBar } from "$lib/bos-ui/index.js";
   import {
     setupMonacoEnvironment,
     setupLiveDiagnosticMarkers,
     syncAmbientDts,
     getLastAmbientDts,
   } from "./monacoLspProvider.js";
+  import { ICON_NAMES } from "$lib/bos-ui/page-kit/icons.js";
+  import { liveWorkspaceCatalog } from "./bosScriptContext.js";
   import {
     updateBosScriptCatalogContext,
     registerTableSchemaForIntelliSense,
@@ -46,6 +42,7 @@
     formatBosScriptSource,
     formatTypeScriptSource,
     setBosScriptOpenObjectHandler,
+    setAvailableIconsForIntelliSense,
   } from "./monacoBosScript.js";
   import { studioStore } from "../stores/studioStore.svelte.js";
   import { StudioApi } from "../stores/studioApi.js";
@@ -58,6 +55,7 @@
     packageName = "bos.app",
     theme = "dark",
     focusLine = 0,
+    detailsLoaded = true,
     onApplySuccess = null,
     onDesign = null,
     onChange = null,
@@ -71,7 +69,6 @@
 
   let activeTab = $state("source"); // 'source' | 'ddl' | 'ir' | 'dts'
   let isRunnerOpen = $state(false);
-  let isProblemsOpen = $state(false);
   let selectedLanguage = $state("bos-script"); // 'bos-script' | 'typescript'
   let wordWrapEnabled = $state(false);
   let minimapEnabled = $state(true);
@@ -86,11 +83,12 @@
 
   // Compilation & Diagnostics state
   let isCompiling = $state(false);
-  let isApplying = $state(false);
   let actionNotice = $state(null);
   let compileStatus = $state("idle"); // 'idle' | 'compiling' | 'success' | 'error'
   let compileMessage = $state("");
   let compiledDdl = $state("");
+  let schemaSteps = $state([]);
+  let blockedSteps = $state([]);
   let compiledIr = $state(null);
   let diagnostics = $state([]);
   let ambientDtsText = $state("");
@@ -99,7 +97,57 @@
   let errorCount = $derived(diagnostics.filter((d) => d.severity === "error").length);
   let warningCount = $derived(diagnostics.filter((d) => d.severity === "warning").length);
 
+  const statusLeading = $derived([
+    {
+      id: "problems",
+      label: `${errorCount} Errors, ${warningCount} Warnings`,
+      tone: errorCount > 0 ? "danger" : warningCount > 0 ? "warning" : "success",
+    },
+    {
+      id: "package",
+      label: `pkg: ${packageName}`,
+      tone: "neutral"
+    },
+    {
+      id: "intellisense",
+      label: `IntelliSense: ${ambientTableCount > 0 ? `${ambientTableCount} Models` : "Active"}`,
+      tone: "info",
+      onClick: handleRefreshAmbientDts
+    }
+  ]);
+
+  const statusTrailing = $derived([
+    {
+      id: "cursor",
+      label: `Ln ${cursorLine}, Col ${cursorColumn}${selectionLength > 0 ? ` (${selectionLength} selected)` : ""}`,
+      tone: "neutral"
+    },
+    {
+      id: "wrap",
+      label: wordWrapEnabled ? "Wrap: On" : "Wrap: Off",
+      tone: wordWrapEnabled ? "info" : "neutral",
+      onClick: toggleWordWrap
+    },
+    {
+      id: "minimap",
+      label: minimapEnabled ? "Minimap: On" : "Minimap: Off",
+      tone: minimapEnabled ? "info" : "neutral",
+      onClick: toggleMinimap
+    },
+    {
+      id: "lang",
+      label: selectedLanguage === "bos-script" ? "BOS-Script (+TS)" : "TypeScript",
+      tone: "info",
+      onClick: () => handleLanguageSwitch(selectedLanguage === "bos-script" ? "typescript" : "bos-script")
+    }
+  ]);
+
   const QUICK_SNIPPETS = [
+    {
+      id: "kind-scaffold",
+      label: "Scaffold for this object kind",
+      code: "",
+    },
     {
       id: "page-group",
       label: "Page Group (Card Section)",
@@ -118,12 +166,12 @@
     {
       id: "page-part",
       label: "Page Part / Factbox",
-      code: '        part(FactBox, CustomerFactbox) {\n            caption = "Customer Details";\n            subFormLink = [customer_id == this.id];\n        }\n',
+      code: '        part(FactBox, CustomerFactbox) {\n            caption = "Customer Details";\n            subPageLink {\n                customer_id = rec.id;\n            }\n        }\n',
     },
     {
       id: "page-action",
       label: "Page Action",
-      code: '        action(Post) {\n            caption = "Post Document";\n            trigger onAction() {\n                ctx.ui.toast("Posted", "success");\n            }\n        }\n',
+      code: '        action(Post) {\n            caption = "Post Document";\n            onAction(rec, ctx) {\n                ctx.ui.toast("Posted", "success");\n            }\n        }\n',
     },
     {
       id: "ext-addlast",
@@ -180,6 +228,11 @@
       label: "State Machine Transition",
       code: "    transition release from Draft to Released {\n        guard(rec) {\n            return true;\n        }\n    }\n",
     },
+    {
+      id: "navmenu",
+      label: "NavMenu (Navigation Menu)",
+      code: 'navmenu AppNavigation {\n    caption = "Main Workspace";\n    role = "SUPER";\n\n    group(GeneralOperations) {\n        caption = "Operations";\n        item(OverviewItem) {\n            caption = "Overview";\n            page = "UserList";\n            icon = "Layout";\n        }\n    }\n}\n',
+    },
   ];
 
   function configureWorkerEnvironment() {
@@ -198,29 +251,158 @@
     }
   }
 
+  function collectNestedNames(nodes, out) {
+    if (!Array.isArray(nodes)) return;
+    for (const node of nodes) {
+      if (!node) continue;
+      if (typeof node === "string") {
+        out.push(node);
+        continue;
+      }
+      if (node.name) out.push(node.name);
+      if (Array.isArray(node.children)) collectNestedNames(node.children, out);
+      if (Array.isArray(node.controls)) collectNestedNames(node.controls, out);
+      if (Array.isArray(node.items)) collectNestedNames(node.items, out);
+      if (Array.isArray(node.actions)) collectNestedNames(node.actions, out);
+    }
+  }
+
   async function hydrateCatalogIntelliSense() {
     try {
       const cat = studioStore.catalog || [];
-      const tables = cat
-        .filter((o) => o.object_type === "table")
-        .map((o) => ({ name: o.name || o.object_name, fields: o.fields || [] }));
-      const enums = cat
-        .filter((o) => o.object_type === "enum")
-        .map((o) => ({ name: o.name || o.object_name, values: o.values || [] }));
-      const codeunits = cat
-        .filter((o) => o.object_type === "codeunit")
-        .map((o) => ({ name: o.name || o.object_name, methods: o.methods || [] }));
-      const interfaces = cat
-        .filter((o) => o.object_type === "interface")
-        .map((o) => ({ name: o.name || o.object_name, methods: o.methods || [] }));
+      const tables = [];
+      const enums = [];
+      const codeunits = [];
+      const interfaces = [];
+      const pages = [];
+      const views = [];
+      const queries = [];
+      const reports = [];
+      const statemachines = [];
+      const permissionsets = [];
+      const navmenus = [];
 
-      updateBosScriptCatalogContext({ tables, enums, codeunits, interfaces, replace: true });
+      for (const o of cat) {
+        if (!o) continue;
+        const name = o.name || o.object_name;
+        const type = (o.object_type || "").toLowerCase();
+        const def = o.definition && typeof o.definition === "object" ? o.definition : {};
+        if (!name) continue;
 
-      // Proactively fetch schema columns for all active catalog tables + target table for instant field & filter IntelliSense
+        if (type === "table") {
+          const pkSet = new Set((def.primary_key || []).map((k) => String(k).toLowerCase()));
+          const colFields = Array.isArray(def.columns)
+            ? def.columns.map((c) => ({
+                name: c.name || c.column_name,
+                data_type: c.data_type || c.sql_type || c.type || "any",
+                is_primary_key: Boolean(c.is_primary_key || pkSet.has(String(c.name || c.column_name || "").toLowerCase())),
+                is_flow_field: false,
+              }))
+            : [];
+          const flowFields = Array.isArray(def.flow_fields)
+            ? def.flow_fields.map((ff) => ({
+                name: ff.name,
+                data_type: ff.data_type || "Decimal",
+                is_primary_key: false,
+                is_flow_field: true,
+              }))
+            : [];
+          const fields = Array.isArray(o.fields) && o.fields.length > 0 ? o.fields : [...colFields, ...flowFields];
+          tables.push({ name, fields });
+        } else if (type === "enum") {
+          const vals = Array.isArray(o.values) && o.values.length > 0
+            ? o.values
+            : (Array.isArray(def.members) ? def.members.map((m) => (typeof m === "string" ? m : m?.name)).filter(Boolean) : []);
+          enums.push({ name, values: vals });
+        } else if (type === "codeunit") {
+          const rawMethods = Array.isArray(o.methods) && o.methods.length > 0 ? o.methods : (def.methods || []);
+          const methods = rawMethods
+            .filter((m) => m && m.name && m.is_public !== false)
+            .map((m) => ({
+              name: m.name,
+              params: Array.isArray(m.params)
+                ? m.params.map((p) => (Array.isArray(p) ? `${p[0]}: ${p[1] || "any"}` : `${p.name || p}: ${p.type || p.sql_type || "any"}`)).join(", ")
+                : (m.params || ""),
+              return_type: m.return_type || "any",
+            }));
+          codeunits.push({ name, methods });
+        } else if (type === "interface") {
+          interfaces.push({ name, methods: o.methods || def.methods || [] });
+        } else if (type === "page") {
+          const controls = [];
+          const actions = [];
+          collectNestedNames(def.layout || def.areas || def.controls || [], controls);
+          collectNestedNames(def.actions || [], actions);
+          pages.push({
+            name,
+            source_table: o.source_table || def.source_table || def.sourceTable || null,
+            page_type: o.page_type || def.page_type || def.pageType || "Card",
+            controls: Array.from(new Set(controls)),
+            actions: Array.from(new Set(actions)),
+          });
+        } else if (type === "view") {
+          views.push({
+            name,
+            source_table: def.from || def.source_table || null,
+            fields: def.select || o.fields || [],
+          });
+        } else if (type === "query") {
+          queries.push({
+            name,
+            source_table: def.source_table || def.sourceTable || null,
+            columns: def.columns || [],
+          });
+        } else if (type === "report") {
+          reports.push({
+            name,
+            source_table: def.source_table || def.dataset || def.sourceTable || null,
+            dataitems: def.dataitems || def.data_items || [],
+            parameters: def.parameters || [],
+          });
+        } else if (type === "statemachine") {
+          const states = Array.isArray(def.states)
+            ? def.states.map((s) => (typeof s === "string" ? s : s?.name)).filter(Boolean)
+            : [];
+          const transitions = Array.isArray(def.transitions)
+            ? def.transitions.map((t) => (typeof t === "string" ? t : t?.name)).filter(Boolean)
+            : [];
+          statemachines.push({
+            name,
+            target_table: def.table || def.target_table || null,
+            field_name: def.field || def.field_name || null,
+            states,
+            transitions,
+          });
+        } else if (type === "permissionset") {
+          permissionsets.push({ name, permissions: def.permissions || [] });
+        } else if (type === "navmenu" || type === "menu") {
+          navmenus.push({ name, role: def.role || null, items: def.items || def.groups || [] });
+        }
+      }
+
+      updateBosScriptCatalogContext({
+        tables,
+        enums,
+        codeunits,
+        interfaces,
+        pages,
+        views,
+        queries,
+        reports,
+        statemachines,
+        permissionsets,
+        navmenus,
+        replace: true,
+      });
+
+      // Ensure ambient.d.ts is hydrated first, then fetch schema only for targetTable or tables missing fields
+      await syncAmbientDts(monaco);
       const docCtx = parseDocumentSymbolsAndContext(content || "");
       const targetTbl = docCtx.targetTable || (objectType === "table" ? objectName : null);
       const tableNamesToHydrate = new Set([
-        ...tables.map((t) => t.name).filter(Boolean),
+        ...tables
+          .map((t) => t.name)
+          .filter((n) => n && !(liveWorkspaceCatalog.tables.get(n)?.fields?.length > 0)),
         ...(targetTbl ? [targetTbl] : []),
       ]);
 
@@ -273,14 +455,22 @@
   onMount(() => {
     configureWorkerEnvironment();
     setupMonacoEnvironment(monaco);
+    setAvailableIconsForIntelliSense(ICON_NAMES);
     setBosScriptOpenObjectHandler((name, mode, type) => {
       studioStore.openObject(name, mode, type);
     });
 
     const selectedTheme = theme === "dark" ? "bos-dark" : "bos-light";
-    const initialValue = content || getBoilerplate(objectType, objectName);
-    if (!content) {
+    // Never invent a wrong-target stub while meta details are still loading.
+    // Boilerplate is only for brand-new drafts after detailsLoaded confirms no saved source.
+    let initialValue = content || "";
+    if (!initialValue.trim() && detailsLoaded) {
+      initialValue = getBoilerplate(objectType, objectName);
       content = initialValue;
+    }
+
+    if (!editorContainer || !editorContainer.isConnected) {
+      return;
     }
 
     editorInstance = monaco.editor.create(editorContainer, {
@@ -332,7 +522,7 @@
 
     // Sync ambient .d.ts and record table count
     syncAmbientDts(monaco).then(() => {
-      ambientDtsText = getLastAmbientDts();
+      ambientDtsText = getLastAmbientDts() || "";
       const matches = ambientDtsText.match(/declare interface \w+Record/g);
       ambientTableCount = matches ? matches.length : 0;
     });
@@ -352,6 +542,10 @@
         diagnostics = Array.isArray(stateUpdate.diagnostics) ? stateUpdate.diagnostics : [];
         compiledDdl = stateUpdate.ddl ?? compiledDdl;
         compiledIr = stateUpdate.ir ?? compiledIr;
+        if (stateUpdate.schemaSync) {
+          schemaSteps = stateUpdate.schemaSync.steps || [];
+          blockedSteps = stateUpdate.schemaSync.blocked || [];
+        }
 
         if (stateUpdate.isValid) {
           compileStatus = "success";
@@ -362,7 +556,6 @@
         } else {
           compileStatus = "error";
           compileMessage = stateUpdate.error || "Compilation failed with syntax or semantic errors.";
-          isProblemsOpen = true;
         }
       }
     );
@@ -393,14 +586,7 @@
       }
     });
 
-    // Keyboard shortcuts: F5 and Ctrl+S save. Compile only checks.
-    editorInstance.addCommand(monaco.KeyCode.F5, () => {
-      handleApplyToDatabase();
-    });
-
-    editorInstance.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => {
-      handleApplyToDatabase();
-    });
+    // Apply stays on the studio command bar. Format remains a code-studio action.
 
     editorInstance.addCommand(
       monaco.KeyMod.Shift | monaco.KeyMod.Alt | monaco.KeyCode.KeyF,
@@ -436,7 +622,9 @@
   // Sync external `content` updates (e.g. when async `loadObjectDetails` finishes or TableDesigner updates sourceCode)
   $effect(() => {
     const incoming = content;
-    if (editorInstance && !isInternalEdit && typeof incoming === "string" && incoming.trim().length > 0) {
+    const loaded = detailsLoaded;
+    if (!editorInstance || isInternalEdit) return;
+    if (typeof incoming === "string" && incoming.trim().length > 0) {
       const currentVal = editorInstance.getValue();
       if (incoming !== currentVal) {
         const pos = editorInstance.getPosition();
@@ -450,6 +638,16 @@
           validatorController.triggerValidation();
         }
       }
+      return;
+    }
+    // Details finished loading with empty source: only then seed boilerplate for new drafts.
+    if (loaded && !String(incoming || "").trim() && !String(editorInstance.getValue() || "").trim()) {
+      const stub = getBoilerplate(objectType, objectName);
+      isFormattingSilent = true;
+      editorInstance.setValue(stub);
+      isFormattingSilent = false;
+      content = stub;
+      refreshOutline(stub);
     }
   });
 
@@ -458,6 +656,17 @@
     if (editorInstance) {
       monaco.editor.setTheme(theme === "dark" ? "bos-dark" : "bos-light");
     }
+  });
+
+  // Refresh ambient tab when opened so it never sticks on "Loading..."
+  $effect(() => {
+    if (activeTab !== "dts") return;
+    void (async () => {
+      await syncAmbientDts(monaco, !ambientDtsText);
+      ambientDtsText = getLastAmbientDts() || ambientDtsText || "// Ambient declarations unavailable.";
+      const matches = ambientDtsText.match(/declare interface \w+Record/g);
+      ambientTableCount = matches ? matches.length : 0;
+    })();
   });
 
   // Focus line reactive effect
@@ -493,44 +702,11 @@
 
   function getBoilerplate(type, name) {
     const safeName = (name || "NewObject").replace(/[^A-Za-z0-9_]/g, "");
-    const activeTbl = getDefaultCatalogTable(safeName);
-    const activeTableSql = activeTbl.toLowerCase();
-    switch (type) {
-      case "codeunit":
-        return `codeunit ${safeName} {\n    @businessEvent\n    procedure execute(rec: any): boolean {\n        // Transactional business logic running inside QuickJS / PL/pgSQL\n        ctx.ui.toast("Executed ${safeName}", "info");\n        return true;\n    }\n}\n`;
-      case "statemachine":
-      case "statemachineextension":
-        return `statemachine ${safeName} for ${activeTbl}.status {\n    initial state Draft {\n        allowModify: true;\n        allowDelete: true;\n    }\n    state PendingApproval {\n        allowModify: false;\n        allowDelete: false;\n    }\n    state Released {\n        allowModify: false;\n        allowDelete: false;\n    }\n\n    transition submit from Draft to PendingApproval {}\n    transition approve from PendingApproval to Released {}\n}\n`;
-      case "page":
-        return `page ${safeName} for ${activeTbl} {\n    pageType = Card;\n    caption = "${safeName}";\n\n    layout {\n        area(Content) {\n            group(General) {\n                caption = "General";\n                field(code) { caption = "Code"; }\n                field(name) { caption = "Name"; }\n            }\n        }\n    }\n    actions {\n        area(Processing) {\n            action(Approve) {\n                caption = "Approve";\n            }\n        }\n    }\n}\n`;
-      case "pageextension":
-        const targetPage = getDefaultCatalogPage("VendorCard");
-        return `pageextension ${safeName} extends ${targetPage} {\n    layout {\n        addLast(Content) {\n            group(Audit) {\n                caption = "Audit and Compliance";\n                field(audit_status) { caption = "Audit Status"; }\n            }\n        }\n    }\n    actions {\n        addLast(Processing) {\n            action(AuditCheck) {\n                caption = "Run Audit Check";\n            }\n        }\n    }\n}\n`;
-      case "query":
-        return `query ${safeName} {\n    sourceTable: ${activeTbl};\n    columns {\n        column(id, id);\n        column(name, name);\n    }\n}\n`;
-      case "view":
-        return `view ${safeName} {\n    SELECT id FROM ${activeTableSql}\n}\n`;
-      case "enum":
-        return `enum ${safeName} {\n    extensible: true;\n    value(0, Draft);\n    value(1, Active);\n    value(2, Archived);\n}\n`;
-      case "enumextension":
-        const targetEnum = getDefaultCatalogEnum("OrderStatus");
-        return `enumextension ${safeName} extends ${targetEnum} {\n    value(10, CustomPending);\n    value(11, CustomVerified);\n}\n`;
-      case "interface":
-        return `interface ${safeName} {\n    procedure calculate(amount: Decimal): Decimal;\n}\n`;
-      case "permissionset":
-        return `permissionset ${safeName} {\n    caption: "${safeName}";\n    tabledata ${activeTbl} = RIMD;\n}\n`;
-      case "report":
-        return `report ${safeName} {\n    caption: "${safeName}";\n    dataset: ${activeTbl};\n}\n`;
-      case "custommetadata":
-        return `custommetadata ${safeName} {\n    setting_key: String(50) notNull;\n    setting_value: String(250);\n}\n`;
-      case "tableextension":
-        return `tableextension ${safeName} extends ${activeTbl} {\n    custom_tier: String(30) default("Standard");\n}\n`;
-      case "tablelogic":
-      case "tablelogicextension":
-        return `tablelogic ${safeName} for ${activeTbl} {\n    onInsert(rec) {\n        ctx.ui.toast("${activeTbl} created", "info");\n    }\n}\n`;
-      default:
-        return `table ${safeName} {\n    tableType: Master;\n    extensible: true;\n\n    id: UUID notNull;\n    code: String(30) notNull;\n    name: String(100) notNull;\n    status: String(20) default("Active");\n\n    primaryKey(id);\n    key(idx_code, code);\n}\n`;
-    }
+    return scaffoldBos(type, safeName, {
+      table: getDefaultCatalogTable(safeName),
+      page: getDefaultCatalogPage("CustomerCard"),
+      enumName: getDefaultCatalogEnum("OrderStatus"),
+    });
   }
 
   async function triggerCompileImmediately() {
@@ -612,6 +788,9 @@
   function handleInsertSnippet(snippetId) {
     if (!snippetId || !editorInstance) return;
     const snip = QUICK_SNIPPETS.find((s) => s.id === snippetId);
+    if (snip?.id === "kind-scaffold") {
+      snip.code = scaffoldBos(objectType, objectName || "NewObject");
+    }
     selectedSnippetId = "";
     if (!snip) return;
 
@@ -634,67 +813,6 @@
     if (validatorController) validatorController.triggerValidation();
   }
 
-  async function handleApplyToDatabase() {
-    if (!editorInstance) return;
-    await handleFormatDocument();
-    const script = editorInstance.getValue();
-    if (!script.trim()) return;
-
-    isApplying = true;
-    try {
-      const res = await fetch("/api/script/apply", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          script,
-          package_name: packageName,
-          apply: true,
-        }),
-      });
-
-      const data = await res.json();
-      const message = serverMessage(data, "Apply did not save this script.");
-      const savedAnyway = message.startsWith("The script was saved");
-      if ((res.ok && (data.status === "success" || data.success)) || savedAnyway) {
-        compileStatus = savedAnyway ? "error" : "success";
-        compileMessage = message;
-        compiledDdl = data.compiled_ddl || compiledDdl;
-        compiledIr = data.ir || data.compiled_ir || compiledIr;
-        diagnostics = Array.isArray(data.diagnostics) ? data.diagnostics : [];
-        actionNotice = {
-          tone: savedAnyway ? "warning" : "success",
-          title: savedAnyway ? "Saved, with a database warning" : "Saved",
-          message: savedAnyway
-            ? message
-            : "This script is stored. Close the object and open it again, and the same event logic is still there.",
-        };
-        // Refresh ambient .d.ts and catalog so newly created tables/enums/codeunits appear in IntelliSense immediately
-        await studioStore.loadCatalog();
-        await handleRefreshAmbientDts();
-        if (onApplySuccess) onApplySuccess(data);
-      } else {
-        compileStatus = "error";
-        compileMessage = message;
-        actionNotice = { tone: "danger", title: "Not saved", message };
-        if (Array.isArray(data.diagnostics) && data.diagnostics.length > 0) {
-          diagnostics = data.diagnostics;
-        }
-        isProblemsOpen = true;
-      }
-    } catch (err) {
-      compileStatus = "error";
-      compileMessage = err.message || "Network error applying migration";
-      actionNotice = {
-        tone: "danger",
-        title: "Not saved",
-        message: compileMessage,
-      };
-      isProblemsOpen = true;
-    } finally {
-      isApplying = false;
-    }
-  }
-
   export function jumpToLine(lineNumber, column = 1) {
     if (!editorInstance || !lineNumber) return;
     activeTab = "source";
@@ -710,12 +828,9 @@
   }
 </script>
 
-<div class="h-full flex flex-col bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+<div class="h-full w-full flex-1 min-w-0 flex flex-col bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
   <!-- Primary IDE Toolbar -->
-  <Toolbar label="Code studio">
-    {#if onDesign}
-      <Button size="xs" variant="secondary" onclick={onDesign}>Design</Button>
-    {/if}
+  <Toolbar label="Code studio" class="flex-wrap gap-y-1.5 h-auto min-h-10 py-1.5">
     <Tabs
       bind:value={activeTab}
       variant="segmented"
@@ -739,7 +854,7 @@
             selectedOutlineLine = "";
             if (!isNaN(ln)) jumpToLine(ln, 1);
           }}
-          class="h-7 pl-7 pr-6 text-xs rounded-md bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-1 focus:ring-sky-500"
+          class="h-7 pl-7 pr-6 max-w-[9.5rem] truncate text-xs rounded-md bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-1 focus:ring-sky-500"
         >
           <option value="">Outline ({documentSymbols.length})</option>
           {#each documentSymbols as sym}
@@ -755,7 +870,7 @@
         aria-label="Insert BOS Snippet"
         bind:value={selectedSnippetId}
         onchange={(e) => handleInsertSnippet(e.currentTarget.value)}
-        class="h-7 px-2 text-xs rounded-md bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-1 focus:ring-sky-500"
+        class="h-7 px-2 max-w-[8.5rem] truncate text-xs rounded-md bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-1 focus:ring-sky-500"
       >
         <option value="">+ Snippet</option>
         {#each QUICK_SNIPPETS as snip}
@@ -773,61 +888,6 @@
 
     <span class="flex-1"></span>
 
-    <!-- Live Diagnostics Status Badge -->
-    <button
-      type="button"
-      onclick={() => (isProblemsOpen = !isProblemsOpen)}
-      class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium border transition-colors {errorCount > 0
-        ? 'bg-rose-500/10 border-rose-500/30 text-rose-600 dark:text-rose-400'
-        : warningCount > 0
-          ? 'bg-amber-500/10 border-amber-500/30 text-amber-600 dark:text-amber-400'
-          : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-600 dark:text-emerald-400'}"
-      title="Toggle Problems & Diagnostics Panel"
-    >
-      {#if isCompiling}
-        <RefreshCw class="w-3.5 h-3.5 animate-spin text-sky-400" />
-        <span>Checking...</span>
-      {:else if errorCount > 0}
-        <AlertCircle class="w-3.5 h-3.5" />
-        <span>{errorCount} {errorCount === 1 ? "Error" : "Errors"}</span>
-        {#if warningCount > 0}
-          <span class="opacity-75">· {warningCount} Warn</span>
-        {/if}
-      {:else if warningCount > 0}
-        <AlertTriangle class="w-3.5 h-3.5" />
-        <span>{warningCount} {warningCount === 1 ? "Warning" : "Warnings"}</span>
-      {:else}
-        <CheckCircle2 class="w-3.5 h-3.5" />
-        <span>0 Problems</span>
-      {/if}
-    </button>
-
-    {#if objectType === "codeunit"}
-      <Button size="xs" variant="secondary" icon={Terminal} onclick={() => (isRunnerOpen = !isRunnerOpen)}>
-        {isRunnerOpen ? "Hide console" : "Run console"}
-      </Button>
-    {/if}
-    <Button
-      size="xs"
-      variant="secondary"
-      icon={Sparkles}
-      loading={isCompiling}
-      tooltip="Checks the script. Does not save it."
-      onclick={triggerCompileImmediately}
-    >
-      Compile
-    </Button>
-    <Button
-      size="xs"
-      icon={Play}
-      loading={isApplying}
-      shortcut="F5"
-      showShortcut
-      tooltip="Saves the script and updates the database. Ctrl+S does the same."
-      onclick={handleApplyToDatabase}
-    >
-      {isApplying ? "Saving..." : "Apply"}
-    </Button>
   </Toolbar>
 
   {#if actionNotice}
@@ -862,7 +922,17 @@
           {#if compiledDdl}
             <pre class="whitespace-pre-wrap text-emerald-400 leading-relaxed">{compiledDdl}</pre>
           {:else}
-            <p class="text-slate-500 italic">No SQL DDL emitted for this object or waiting for valid compilation.</p>
+            <p class="text-slate-500 italic">Compile the script to generate DDL.</p>
+          {/if}
+          {#if schemaSteps.length || blockedSteps.length}
+            <div class="mt-4 space-y-2">
+              {#each schemaSteps as step}
+                <p class="text-[11px]"><span class="text-emerald-300">{step.risk}</span> {step.action}: {step.description}</p>
+              {/each}
+              {#each blockedSteps as step}
+                <p class="text-[11px] text-rose-300">blocked {step.action}: {step.description}</p>
+              {/each}
+            </div>
           {/if}
         </div>
       {/if}
@@ -900,67 +970,6 @@
       {/if}
     </div>
 
-    <!-- Interactive Problems & Diagnostics Panel -->
-    {#if isProblemsOpen}
-      <div class="h-44 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/95 flex flex-col">
-        <div class="flex items-center justify-between px-3 py-1.5 border-b border-slate-200 dark:border-slate-800 text-xs font-medium text-slate-600 dark:text-slate-300">
-          <div class="flex items-center gap-3">
-            <span>Problems & Grammar Diagnostics ({diagnostics.length})</span>
-            <span class="text-[11px] text-slate-400">{compileMessage}</span>
-          </div>
-          <button
-            type="button"
-            onclick={() => (isProblemsOpen = false)}
-            class="p-0.5 rounded hover:bg-slate-200 dark:hover:bg-slate-800 text-slate-400"
-            title="Close Problems Panel"
-          >
-            <ChevronDown class="w-4 h-4" />
-          </button>
-        </div>
-
-        <div class="flex-1 overflow-y-auto divide-y divide-slate-200/60 dark:divide-slate-800/60 text-xs">
-          {#if diagnostics.length === 0}
-            <div class="p-4 flex items-center gap-2 text-emerald-600 dark:text-emerald-400">
-              <CheckCircle2 class="w-4 h-4 shrink-0" />
-              <span>No syntax, grammar, or semantic problems detected in `{objectName || "document"}`.</span>
-            </div>
-          {:else}
-            {#each diagnostics as diag}
-              <button
-                type="button"
-                onclick={() => jumpToLine(diag.line || 1, diag.column || 1)}
-                class="w-full text-left px-3 py-2 hover:bg-slate-200/60 dark:hover:bg-slate-800/60 flex items-start gap-2.5 transition-colors"
-              >
-                {#if diag.severity === "error"}
-                  <AlertCircle class="w-4 h-4 text-rose-500 shrink-0 mt-0.5" />
-                {:else}
-                  <AlertTriangle class="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
-                {/if}
-                <div class="flex-1 min-w-0">
-                  <div class="flex items-center gap-2">
-                    <span class="font-mono text-[10px] px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
-                      {diag.code || "BOS"}
-                    </span>
-                    <span class="text-slate-800 dark:text-slate-100 font-medium break-words">
-                      {diag.message}
-                    </span>
-                  </div>
-                  {#if diag.hint}
-                    <div class="mt-1 flex items-center gap-1 text-[11px] text-sky-600 dark:text-sky-400">
-                      <Lightbulb class="w-3 h-3 shrink-0" />
-                      <span>{diag.hint}</span>
-                    </div>
-                  {/if}
-                </div>
-                <span class="font-mono text-[11px] text-slate-400 shrink-0">
-                  Ln {diag.line || 1}, Col {diag.column || 1}
-                </span>
-              </button>
-            {/each}
-          {/if}
-        </div>
-      </div>
-    {/if}
   </div>
 
   <!-- Embedded QuickJS Live Runner -->
@@ -972,69 +981,5 @@
   />
 
   <!-- IDE Status Footer Bar -->
-  <div class="h-6 px-3 border-t border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-900 flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400 select-none">
-    <div class="flex items-center gap-3">
-      <button
-        type="button"
-        onclick={() => (isProblemsOpen = !isProblemsOpen)}
-        class="flex items-center gap-1 hover:text-slate-800 dark:hover:text-slate-200"
-      >
-        {#if isProblemsOpen}
-          <ChevronDown class="w-3 h-3" />
-        {:else}
-          <ChevronUp class="w-3 h-3" />
-        {/if}
-        <span>{errorCount} Errors, {warningCount} Warnings</span>
-      </button>
-      <span>·</span>
-      <span>pkg: <strong class="text-slate-700 dark:text-slate-300">{packageName}</strong></span>
-      <span>·</span>
-      <button
-        type="button"
-        onclick={handleRefreshAmbientDts}
-        class="hover:text-sky-500 transition-colors"
-        title="Click to reload live Ambient .d.ts from database catalog"
-      >
-        IntelliSense: {ambientTableCount > 0 ? `${ambientTableCount} Catalog Models` : "Active"}
-      </button>
-    </div>
-
-    <div class="flex items-center gap-3">
-      <span class="font-mono">
-        Ln {cursorLine}, Col {cursorColumn}{selectionLength > 0 ? ` (${selectionLength} selected)` : ""}
-      </span>
-      <span>·</span>
-      <button
-        type="button"
-        onclick={toggleWordWrap}
-        class="flex items-center gap-1 hover:text-slate-800 dark:hover:text-slate-200 {wordWrapEnabled ? 'text-sky-500 font-medium' : ''}"
-        title="Toggle Word Wrap"
-      >
-        <WrapText class="w-3 h-3" />
-        <span>Wrap</span>
-      </button>
-      <button
-        type="button"
-        onclick={toggleMinimap}
-        class="flex items-center gap-1 hover:text-slate-800 dark:hover:text-slate-200 {minimapEnabled ? 'text-sky-500 font-medium' : ''}"
-        title="Toggle Minimap"
-      >
-        <MapIcon class="w-3 h-3" />
-        <span>Minimap</span>
-      </button>
-      <span>·</span>
-      <div class="flex items-center gap-1">
-        <Code2 class="w-3 h-3 text-sky-500" />
-        <select
-          aria-label="Language Mode"
-          value={selectedLanguage}
-          onchange={(e) => handleLanguageSwitch(e.currentTarget.value)}
-          class="bg-transparent text-[11px] font-medium text-slate-700 dark:text-slate-200 focus:outline-none cursor-pointer"
-        >
-          <option value="bos-script">BOS-Script (+TS Shadow)</option>
-          <option value="typescript">TypeScript</option>
-        </select>
-      </div>
-    </div>
-  </div>
+  <StatusBar leading={statusLeading} trailing={statusTrailing} />
 </div>

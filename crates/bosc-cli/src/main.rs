@@ -1,9 +1,10 @@
-use anyhow::Result;
+use anyhow::{Context, Result};
+use package_cmd::check_package_with_deps;
 use bosc_analyzer::SemanticAnalyzer;
 use bosc_codegen_db::PostgresGenerator;
 use bosc_runtime::{
-    create_node_router, BosEngine, NasWorkerDaemon, NodeConfig, SchemaSyncOptions,
-    SchemaSyncReport, SchemaSyncRequest, SessionContext,
+    BosEngine, FirstRunProvisionRequest, QuickJsEngine, SchemaSyncOptions, SchemaSyncRequest,
+    SessionContext,
 };
 use bosc_syntax::{Lexer, Parser};
 use clap::{Parser as ClapParser, Subcommand};
@@ -12,6 +13,18 @@ use std::path::PathBuf;
 use uuid::Uuid;
 
 mod lsp;
+mod redact;
+mod script_tools;
+mod doctor;
+mod node_cmd;
+mod package_cmd;
+mod package_scaffold;
+mod packcop;
+mod watch_cmd;
+mod audit_cmd;
+mod events_cmd;
+mod restore_cmd;
+mod test_live;
 
 #[derive(ClapParser)]
 #[command(name = "bosc")]
@@ -83,11 +96,11 @@ enum Commands {
         cluster_url: String,
         #[arg(short, long, default_value = "shared_rls")]
         strategy: String,
-        #[arg(long, default_value = "DEFAULT_TENANT")]
+        #[arg(long, default_value = "DEFAULT")]
         tenant: String,
-        #[arg(long, default_value = "MAIN_COMPANY")]
+        #[arg(long, default_value = "MAIN")]
         company: String,
-        /// Do not automatically import base packages (e.g. bos.security)
+        /// Skip automatic bos.core import (not recommended — Day-0 admin setup needs identity tables)
         #[arg(long)]
         no_base_packages: bool,
         /// Additional package IDs to import at creation (comma-separated or multiple)
@@ -104,8 +117,167 @@ enum Commands {
         #[command(subcommand)]
         action: NodeCommands,
     },
+    /// Auth emergency / recovery helpers
+    Auth {
+        #[command(subcommand)]
+        action: AuthCommands,
+    },
     /// Run the Language Server Protocol (LSP) daemon for IDE integration
     Lsp,
+    /// Export TypeScript ambient declarations (.d.ts) for the QuickJS `ctx` surface
+    Dts {
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+    },
+    /// Format `.bos` sources (`--check` for CI)
+    Fmt {
+        #[arg(value_name = "FILES", required = true)]
+        files: Vec<PathBuf>,
+        #[arg(long)]
+        check: bool,
+    },
+    /// First-run workspace provisioning (DB → tenant → company → superadmin)
+    Setup {
+        #[arg(short, long, default_value = "bos-node.toml")]
+        config: PathBuf,
+        #[arg(long)]
+        db: Option<String>,
+        #[arg(long, default_value = "DEFAULT")]
+        tenant: String,
+        #[arg(long, default_value = "Default Organization")]
+        tenant_name: String,
+        #[arg(long, default_value = "MAIN")]
+        company: String,
+        #[arg(long, default_value = "Main Company")]
+        company_name: String,
+        #[arg(long, default_value = "admin")]
+        admin_username: String,
+        #[arg(long)]
+        admin_password: Option<String>,
+        #[arg(long, default_value = "admin@bos.local")]
+        admin_email: String,
+    },
+    /// Re-issue / print the one-time Day-0 setup token (refuses after workspace is claimed)
+    SetupToken {
+        #[arg(short, long, default_value = "bos-node.toml")]
+        config: PathBuf,
+        #[arg(long)]
+        db: Option<String>,
+    },
+    /// Reset a local user's password (Day-0 repair when setup password did not stick)
+    ResetAdminPassword {
+        #[arg(short, long, default_value = "bos-node.toml")]
+        config: PathBuf,
+        #[arg(long)]
+        db: Option<String>,
+        #[arg(long, default_value = "admin")]
+        username: String,
+        /// Prefer `BOS_ADMIN_PASSWORD` env instead of passing on the command line
+        #[arg(long)]
+        password: Option<String>,
+    },
+    /// Node/environment health report
+    Doctor {
+        #[arg(short, long, default_value = "bos-node.toml")]
+        config: PathBuf,
+        #[arg(long)]
+        offline: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Disaster-recovery restore drill (scratch DB validate; DBI-08)
+    RestoreDrill {
+        #[arg(short, long, default_value = "bos-node.toml")]
+        config: PathBuf,
+        #[arg(long)]
+        backup_file: Option<PathBuf>,
+        #[arg(long)]
+        scratch_db: Option<String>,
+        #[arg(long)]
+        cluster_url: Option<String>,
+        #[arg(long)]
+        keep_scratch_db: bool,
+    },
+    /// Cryptographic audit-trail verification (ADR-0007)
+    Audit {
+        #[command(subcommand)]
+        action: AuditCommands,
+    },
+    /// Discover `@businessEvent` publishers (Milestone 7b event catalog)
+    Events {
+        #[command(subcommand)]
+        action: EventsCommands,
+    },
+    /// Fast offline lex/parse/semantic check on a BOS package directory or .bos file (includes PackCop lite)
+    Check {
+        #[arg(value_name = "PATH", default_value = ".")]
+        path: PathBuf,
+        #[arg(long)]
+        deny_warnings: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Lint BOS script files for N+1 and quality heuristics
+    Lint {
+        #[arg(value_name = "FILES", required = true)]
+        files: Vec<PathBuf>,
+        #[arg(long)]
+        deny_warnings: bool,
+    },
+    /// Watch a package directory: on change → check → non-destructive install
+    Watch {
+        #[arg(value_name = "PATH", default_value = ".")]
+        path: PathBuf,
+        #[arg(short, long, visible_alias = "database-url", env = "DATABASE_URL", hide_env_values = true)]
+        db: String,
+        #[arg(long, default_value_t = 1000)]
+        interval_ms: u64,
+        #[arg(long)]
+        once: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum AuditCommands {
+    /// Verify the SHA-256 hash chain
+    Verify {
+        #[arg(short, long, visible_alias = "database-url", env = "DATABASE_URL", hide_env_values = true)]
+        db: String,
+        #[arg(short, long)]
+        tenant: Option<Uuid>,
+        #[arg(long)]
+        all_tenants: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum EventsCommands {
+    /// List `@businessEvent` methods under a package directory or workspace
+    List {
+        /// Package directory, `packages/`, or repo root
+        #[arg(value_name = "PATH", default_value = ".")]
+        path: PathBuf,
+        /// Filter by package_id
+        #[arg(long = "package")]
+        package: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum AuthCommands {
+    /// Enable or disable emergency maintenance login (stamp + BOS_EMERGENCY_PASSWORD)
+    BreakGlass {
+        #[arg(short, long, default_value = "bos-node.toml")]
+        config: PathBuf,
+        /// Create `.bos-break-glass` next to the node config (node restart required)
+        #[arg(long, conflicts_with = "disable")]
+        enable: bool,
+        /// Remove the break-glass stamp
+        #[arg(long)]
+        disable: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -123,15 +295,65 @@ enum NodeCommands {
         #[arg(short, long, default_value = "bos-node.toml")]
         config: PathBuf,
     },
-    /// Start the configurable BOS Server Node (serving UI, API, and NAS worker)
+    /// Start the configurable BOS Server Node (serving UI, API, and BNW worker)
     Run {
         #[arg(short, long, default_value = "bos-node.toml")]
         config: PathBuf,
+    },
+    /// Restore a backup onto a new database (optional promote)
+    Restore {
+        #[arg(short, long, default_value = "bos-node.toml")]
+        config: PathBuf,
+        /// Backup artifact path, or `pgbackrest`
+        #[arg(long)]
+        from: String,
+        /// New database name (must differ from live)
+        #[arg(long)]
+        target_db: String,
+        /// Owner-role cluster URL (overrides config)
+        #[arg(long)]
+        cluster_url: Option<String>,
+        /// After validate, rename target into live (keeps old live for rollback)
+        #[arg(long)]
+        promote: bool,
+        /// Required with --promote
+        #[arg(long)]
+        confirm: bool,
+        #[arg(long, default_value = "BOS_BACKUP_ENCRYPTION_KEY")]
+        key_env: String,
+        #[arg(long, default_value_t = 4)]
+        jobs: u32,
+        #[arg(long)]
+        stanza: Option<String>,
+        #[arg(long)]
+        pg_data: Option<PathBuf>,
+        #[arg(long)]
+        target_time: Option<String>,
+        #[arg(long, default_value_t = 5433)]
+        scratch_port: u16,
     },
 }
 
 #[derive(Subcommand)]
 enum PackageCommands {
+    /// Scaffold a new package directory (bos.json + starter .bos)
+    New {
+        /// Package id (e.g. demo.foo)
+        #[arg(value_name = "PACKAGE_ID")]
+        package_id: String,
+        /// Template: empty | vertical | extension
+        #[arg(long, default_value = "vertical")]
+        template: String,
+        /// Output directory (default: packages/<package_id>)
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+        /// Overwrite scaffold files if the directory already exists
+        #[arg(long)]
+        force: bool,
+        /// For `--template extension`: host `Table` or `Table,Page` (default HelloItem,HelloItemCard)
+        #[arg(long = "extends", value_name = "TABLE[,PAGE]")]
+        extends: Option<String>,
+    },
     /// Compile a BOS package directory or script into a verified .bospkg package bundle
     Build {
         /// Package directory (containing bos.json) or path to .bos script
@@ -149,6 +371,38 @@ enum PackageCommands {
         version: Option<String>,
         #[arg(long)]
         publisher: Option<String>,
+    },
+    /// Package-level PackCop / marketplace metadata checklist (not a store)
+    Check {
+        /// Package directory or .bospkg
+        #[arg(value_name = "PATH")]
+        path: PathBuf,
+        /// Require marketplace metadata fields (deps, publisher, version, signature slot)
+        #[arg(long)]
+        marketplace: bool,
+        /// Prior .bospkg baseline — fail if tables were dropped (upgrade PackCop)
+        #[arg(long)]
+        baseline: Option<PathBuf>,
+        /// Allow intentional table drops vs baseline (repeatable)
+        #[arg(long = "allow-drop", value_name = "TABLE")]
+        allow_drop: Vec<String>,
+        #[arg(long)]
+        deny_warnings: bool,
+    },
+    /// Sign a .bospkg with an ed25519 private key (hex or 32-byte file)
+    Sign {
+        /// Path to .bospkg
+        #[arg(value_name = "BOSPKG")]
+        path: PathBuf,
+        /// Hex-encoded 32-byte ed25519 seed/private key
+        #[arg(long)]
+        key_hex: Option<String>,
+        /// Path to 32-byte raw or hex key file (or env BOS_PACKAGE_SIGNING_KEY)
+        #[arg(long)]
+        key_file: Option<PathBuf>,
+        /// Write signed bundle here (default: overwrite input)
+        #[arg(short, long)]
+        output: Option<PathBuf>,
     },
     /// Install a .bospkg package bundle, package directory, or BOS script into PostgreSQL database
     Install {
@@ -170,6 +424,64 @@ enum PackageCommands {
         /// Permit schema changes that delete or truncate data
         #[arg(long)]
         allow_destructive: bool,
+        /// Preview SchemaSync + onUpgrade without mutating catalog/vault
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// One-shot ship: check → (optional baseline) → build → sign → preview → install → verify
+    Release {
+        /// Package directory containing bos.json
+        #[arg(value_name = "PATH")]
+        path: PathBuf,
+        #[arg(short, long, default_value = "postgres://postgres:postgres@localhost:5432/bos_dev")]
+        db: String,
+        /// Prior .bospkg for PackCop baseline
+        #[arg(long)]
+        baseline: Option<PathBuf>,
+        #[arg(long = "allow-drop", value_name = "TABLE")]
+        allow_drop: Vec<String>,
+        /// Hex ed25519 key (or env BOS_PACKAGE_SIGNING_KEY / --key-file)
+        #[arg(long)]
+        key_hex: Option<String>,
+        #[arg(long)]
+        key_file: Option<PathBuf>,
+        /// Skip signing (dev only; staging gates should sign)
+        #[arg(long)]
+        skip_sign: bool,
+        /// Preview only (stop after install --dry-run)
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long)]
+        allow_destructive: bool,
+        #[arg(long)]
+        marketplace: bool,
+        #[arg(long)]
+        deny_warnings: bool,
+    },
+    /// Uninstall a package from the catalog (wraps engine uninstall; prefer forward-fix for upgrades)
+    Uninstall {
+        #[arg(value_name = "PACKAGE_ID")]
+        package_id: String,
+        #[arg(short, long, default_value = "postgres://postgres:postgres@localhost:5432/bos_dev")]
+        db: String,
+        #[arg(long)]
+        allow_destructive: bool,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Reinstall a prior vault version (schema expand is NOT auto-undone; forward-fix preferred)
+    Rollback {
+        #[arg(value_name = "PACKAGE_ID")]
+        package_id: String,
+        /// Target version previously stored in the package vault
+        #[arg(long = "to", value_name = "VERSION")]
+        to_version: String,
+        #[arg(short, long, default_value = "postgres://postgres:postgres@localhost:5432/bos_dev")]
+        db: String,
+        #[arg(long)]
+        allow_destructive: bool,
+        #[arg(long)]
+        dry_run: bool,
     },
     /// List installed packages from catalog
     List {
@@ -178,91 +490,32 @@ enum PackageCommands {
     },
 }
 
-/// Svelte compiler for `package build`: `$BOS_UI_RUNTIME/svelte-compiler.js`, the built UI runtime, or
-/// the compiler of the UI's installed dependencies.
-fn locate_svelte_compiler() -> Option<PathBuf> {
-    let mut candidates = Vec::new();
-    if let Ok(dir) = std::env::var("BOS_UI_RUNTIME") {
-        candidates.push(PathBuf::from(dir).join(bosc_runtime::page_compiler::COMPILER_FILE));
-    }
-    for base in [".", "..", "../.."] {
-        candidates.push(PathBuf::from(base).join("ui/dist/bos-runtime").join(bosc_runtime::page_compiler::COMPILER_FILE));
-        candidates.push(PathBuf::from(base).join("ui/node_modules/svelte/compiler/index.js"));
-    }
-    candidates.into_iter().find(|p| p.is_file())
-}
-
-/// Starts the compiled page service; a failure is reported but does not stop the API server.
-async fn start_pages(engine: &BosEngine, config: &NodeConfig) {
-    let cfg = bosc_runtime::PageServiceConfig::from_node_config(config);
-    println!("Resolving pages (artifacts: {}, compiler: {})...", cfg.artifact_root.display(), cfg.runtime_dir.display());
-    match engine.start_page_service(cfg).await {
-        Ok(service) => match service.compiler_error() {
-            None => println!("✓ Page service ready ({} compiler workers).", service.config().workers),
-            Some(e) => println!("⚠ Pages are listed but cannot be compiled: {e}"),
-        },
-        Err(e) => println!("⚠ Page service failed to start: {e}"),
-    }
-}
-
-/// Binds a TCP listener to the given address. If the port is already occupied by a stale
-/// process (common during rapid dev restarts or Ctrl+C residue), automatically terminates
-/// the stale process, waits for socket release, and cleanly binds.
-async fn bind_listener_with_port_recovery(addr: &str, port: u16) -> Result<tokio::net::TcpListener> {
-    match tokio::net::TcpListener::bind(addr).await {
-        Ok(l) => Ok(l),
-        Err(e)
-            if e.kind() == std::io::ErrorKind::AddrInUse
-                || e.raw_os_error() == Some(10048)
-                || e.raw_os_error() == Some(98) =>
-        {
-            println!("⚠️  PORT CONFLICT: Port {} is currently occupied.", port);
-            println!("🔄 Reclaiming port {} by terminating stale instance...", port);
-
-            #[cfg(target_os = "windows")]
-            {
-                let cmd = format!(
-                    "Get-NetTCPConnection -LocalPort {port} -ErrorAction SilentlyContinue | ForEach-Object {{ Stop-Process -Id $_.OwningProcess -Force -ErrorAction SilentlyContinue }}"
-                );
-                let _ = std::process::Command::new("powershell")
-                    .args(["-NoProfile", "-Command", &cmd])
-                    .status();
-                tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
-            }
-
-            #[cfg(not(target_os = "windows"))]
-            {
-                let cmd = format!("lsof -ti :{port} | xargs kill -9 2>/dev/null || true");
-                let _ = std::process::Command::new("sh")
-                    .args(["-c", &cmd])
-                    .status();
-                tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
-            }
-
-            match tokio::net::TcpListener::bind(addr).await {
-                Ok(l) => {
-                    println!("✓ Successfully reclaimed port {} and initialized listener.", port);
-                    Ok(l)
-                }
-                Err(retry_err) => {
-                    anyhow::bail!(
-                        "Port {port} is occupied by another process and could not be reclaimed: {retry_err}.\n\
-                        Remediation:\n  \
-                        - Check active processes with: netstat -ano | findstr :{port}\n  \
-                        - Run 'npm run node:kill' to force-stop all stale node processes.\n  \
-                        - Or change the port in 'bos-node.toml'."
-                    );
-                }
-            }
+fn parse_cli() -> Cli {
+    // Windows default stack (~1 MiB) is too small for clap derive on the full Commands tree.
+    let handle = match std::thread::Builder::new()
+        .name("bosc-cli-parse".into())
+        .stack_size(16 * 1024 * 1024)
+        .spawn(Cli::parse)
+    {
+        Ok(h) => h,
+        Err(e) => {
+            eprintln!("fatal: failed to spawn CLI parse thread: {e}");
+            std::process::exit(1);
         }
-        Err(e) => Err(anyhow::anyhow!("Failed to bind to {addr}: {e}")),
+    };
+    match handle.join() {
+        Ok(cli) => cli,
+        Err(_) => {
+            eprintln!("fatal: CLI parse thread panicked (likely stack overflow)");
+            std::process::exit(1);
+        }
     }
 }
 
 #[tokio::main]
 async fn main() -> Result<()> {
     tracing_subscriber::fmt::init();
-    let cli = Cli::parse();
+    let cli = parse_cli();
 
     match cli.command {
         Commands::Build { input, output, emit_ir } => {
@@ -301,7 +554,7 @@ async fn main() -> Result<()> {
             }
         }
         Commands::Run { codeunit, method, params, file, db } => {
-            println!("Connecting to PostgreSQL database at {}...", db);
+            println!("Connecting to PostgreSQL database at {}...", crate::redact::mask_db_url(&db));
             let engine = BosEngine::connect(&db).await?;
 
             if let Some(file_path) = file {
@@ -352,17 +605,13 @@ async fn main() -> Result<()> {
             println!("Connecting to PostgreSQL database...");
             let engine = BosEngine::connect(&db).await?;
 
-            let source = fs::read_to_string(&input)?;
-            let mut lexer = Lexer::new(&source);
-            let tokens = lexer.tokenize()?;
-            let mut parser = Parser::with_source(tokens, source.clone());
-            let program = parser.parse_program()?;
-
-            let analyzer = SemanticAnalyzer::new(&package);
-            let model_ir = analyzer.analyze_and_lower(&program)?;
-
-            let codegen = PostgresGenerator::new();
-            let ddl = codegen.generate_ddl(&model_ir);
+            let (bundle, ddl, model_ir) = package_cmd::compile_package_from_path(
+                &input,
+                Some(package.clone()),
+                None,
+                None,
+                None,
+            )?;
 
             println!("Synchronizing schema{}...", if dry_run { " (dry run)" } else { "" });
             let report = engine
@@ -378,7 +627,7 @@ async fn main() -> Result<()> {
                     &SchemaSyncOptions { allow_destructive, dry_run },
                 )
                 .await?;
-            print_schema_report(&report);
+            script_tools::print_schema_report(&report);
             if dry_run {
                 if !report.blocked.is_empty() {
                     println!("Re-run with --allow-destructive to apply the blocked changes.");
@@ -387,259 +636,14 @@ async fn main() -> Result<()> {
                 return Ok(());
             }
 
-            let (resolved_id, resolved_name, resolved_ver, resolved_pub) =
-                resolve_package_metadata(&input, Some(package.clone()), None, None, None);
-            let (bundle, _ddl, _model) = compile_package_bundle(&source, &resolved_id, &resolved_name, &resolved_ver, &resolved_pub, &input.display().to_string())?;
             let res = engine.install_package(bundle, allow_destructive).await?;
-
             println!(
                 "Deployment successful! {} meta-objects from package '{}' provisioned and activated.",
                 res.objects_installed, res.package_id
             );
         }
         Commands::TestLive { db } => {
-            println!("Starting Live End-to-End Verification on PostgreSQL...");
-            let engine = BosEngine::connect(&db).await?;
-
-            // 1. Compile test BOS script containing Table, Immutable Ledger, and StateMachine
-            let bos_script = r#"
-                table Customer {
-                    caption = "Customer Master";
-                    tableType = Normal;
-                    dataPerCompany = true;
-
-                    code: String(20) {
-                        notNull = true;
-                        unique = true;
-                    };
-                    name: String(100);
-                    creditLimit: Decimal(18, 2);
-                    balance: Decimal(18, 2) {
-                        computed = sum(CustomerLedgerEntry.amount where { customerCode == code });
-                    };
-
-                    primaryKey(code);
-                }
-
-                table CustomerLedgerEntry {
-                    caption = "Customer Ledger Entry";
-                    tableType = Ledger;
-                    dataPerCompany = true;
-
-                    entryNo: Integer {
-                        notNull = true;
-                    };
-                    customerCode: String(20) {
-                        notNull = true;
-                    };
-                    amount: Decimal(18, 2) {
-                        notNull = true;
-                    };
-                    open: Boolean {
-                        default = true;
-                    };
-
-                    primaryKey(entryNo);
-                }
-
-                table PurchaseOrder {
-                    caption = "Purchase Order";
-                    tableType = Document;
-                    dataPerCompany = true;
-
-                    orderNo: String(30) {
-                        notNull = true;
-                        unique = true;
-                    };
-                    status: Enum("PurchaseOrderStatus") {
-                        default = "Draft";
-                    };
-                    totalAmount: Decimal(18, 2);
-
-                    primaryKey(orderNo);
-                }
-
-                statemachine PurchaseOrderWorkflow for PurchaseOrder.status {
-                    initial = "Draft";
-
-                    states {
-                        state "Draft" { caption = "Draft"; badge = "neutral"; }
-                        state "PendingApproval" { caption = "Pending Approval"; badge = "warning"; }
-                        state "Approved" { caption = "Approved"; badge = "success"; }
-                    }
-
-                    transition Submit {
-                        from = "Draft";
-                        to = "PendingApproval";
-                    }
-
-                    transition Approve {
-                        from = "PendingApproval";
-                        to = "Approved";
-                    }
-                }
-            "#;
-
-            let mut lexer = Lexer::new(bos_script);
-            let tokens = lexer.tokenize()?;
-            let mut parser = Parser::with_source(tokens, bos_script.to_string());
-            let program = parser.parse_program()?;
-
-            let analyzer = SemanticAnalyzer::new("live-test-package");
-            let model_ir = analyzer.analyze_and_lower(&program)?;
-            let codegen = PostgresGenerator::new();
-            let ddl = codegen.generate_ddl(&model_ir);
-
-            println!("Deploying live test schema...");
-            let report = engine
-                .sync_schema(
-                    &SchemaSyncRequest {
-                        package_name: "live-test-package".to_string(),
-                        source: "cli".to_string(),
-                        tables: model_ir.tables.clone(),
-                        extensions: model_ir.table_extensions.clone(),
-                        ddl,
-                        applied_by: None,
-                    },
-                    &SchemaSyncOptions::default(),
-                )
-                .await?;
-            print_schema_report(&report);
-
-            for table in &model_ir.tables {
-                let req = bosc_runtime::RegisterMetaObjectRequest {
-                    object_type: "table".to_string(),
-                    name: table.name.clone(),
-                    package_name: Some("live-test-package".to_string()),
-                    version: Some("1.0.0".to_string()),
-                    caption: Some(table.caption.clone()),
-                    sub_type: Some(format!("{:?}", table.table_type)),
-                    data_per_company: Some(table.data_per_company),
-                    columns: None,
-                    primary_key: Some(table.primary_key.clone()),
-                    check_constraints: None,
-                    state_machine: None,
-                    definition: Some(serde_json::to_value(table)?),
-                    allow_destructive: false,
-                };
-                let _ = engine.register_meta_object(req).await;
-            }
-
-            println!("  [OK] DDL deployed successfully.");
-
-            let tenant_a = Uuid::new_v4();
-            let company_a = Uuid::new_v4();
-            let ctx_a = SessionContext {
-                tenant_id: tenant_a,
-                company_id: company_a,
-                user_id: Uuid::new_v4(),
-                roles: vec!["Admin".to_string()],
-            };
-
-            let test_suffix = &Uuid::new_v4().to_string()[..8];
-            let cust_code = format!("CUST-{}", test_suffix);
-            let entry_no = (std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_err(|e| anyhow::anyhow!("System time clock error: {}", e))?
-                .as_millis() % 1_000_000_000) as i32;
-            let po_no = format!("PO-{}", test_suffix);
-
-            // Test 1: Insert Normal Customer
-            println!("Test 1: Inserting record into 'customer' table...");
-            let cust_id = engine.insert_record("customer", serde_json::json!({
-                "code": cust_code,
-                "name": "Global Tech Corp",
-                "credit_limit": 50000.00
-            }), &ctx_a).await?;
-            println!("  [OK] Customer created with _id: {}", cust_id);
-
-            // Test 2: Insert Immutable Ledger Entry
-            println!("Test 2: Inserting write-once entry into 'customer_ledger_entry'...");
-            let ledger_id = engine.insert_record("customer_ledger_entry", serde_json::json!({
-                "entry_no": entry_no,
-                "customer_code": cust_code,
-                "amount": 12500.00,
-                "open": true
-            }), &ctx_a).await?;
-            println!("  [OK] Ledger entry created with _id: {}", ledger_id);
-
-            // Test 3: Verify Immutable Ledger blocks raw update
-            println!("Test 3: Verifying PostgreSQL trigger blocks direct UPDATE on immutable ledger...");
-            let pool = engine.pool().await;
-            let raw_update_res = sqlx::raw_sql(&format!(
-                "UPDATE customer_ledger_entry SET amount = 99999 WHERE _id = '{}';",
-                ledger_id
-            )).execute(&pool).await;
-
-            match raw_update_res {
-                Err(err) => {
-                    println!("  [OK] Direct update successfully blocked by Postgres trigger: {}", err);
-                }
-                Ok(_) => {
-                    anyhow::bail!("CRITICAL FAILURE: Immutable ledger allowed direct update without privileged override!");
-                }
-            }
-
-            // Test 4: Privileged Override Legal Update
-            println!("Test 4: Executing Privileged Legal Override on Immutable Ledger...");
-            engine.update_privileged(
-                "customer_ledger_entry",
-                ledger_id,
-                "open",
-                "FALSE",
-                "Statutory court settlement order #2026-881",
-                "TICKET-99120",
-                "AuditDirector",
-                &ctx_a
-            ).await?;
-            println!("  [OK] Privileged override succeeded and was recorded into _system_privileged_audit_log.");
-
-            // Test 5: Insert Document and test Atomic State Machine Transition
-            println!("Test 5: Inserting PurchaseOrder and testing StateMachine transitions...");
-            let po_id = engine.insert_record("purchase_order", serde_json::json!({
-                "order_no": po_no,
-                "status": "Draft",
-                "total_amount": 7500.00
-            }), &ctx_a).await?;
-
-            engine.transition_state(
-                "purchase_order",
-                po_id,
-                "status",
-                "Draft",
-                "PendingApproval",
-                "Submit",
-                Some("Ready for manager review"),
-                None,
-                &ctx_a
-            ).await?;
-            println!("  [OK] Transition 1 (Draft -> PendingApproval) committed atomically.");
-
-            engine.transition_state(
-                "purchase_order",
-                po_id,
-                "status",
-                "PendingApproval",
-                "Approved",
-                "Approve",
-                Some("Approved under executive limit"),
-                None,
-                &ctx_a
-            ).await?;
-            println!("  [OK] Transition 2 (PendingApproval -> Approved) committed atomically.");
-
-            // Verify history table
-            let pool = engine.pool().await;
-            let history_rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM purchase_order_state_history WHERE entity_id = $1")
-                .bind(po_id)
-                .fetch_one(&pool)
-                .await?;
-            assert_eq!(history_rows, 2);
-            println!("  [OK] State history accurately verified with 2 transition log rows.");
-
-            println!("\n========================================================");
-            println!("ALL LIVE TESTS PASSED 100%! REAL WORKING SYSTEM VERIFIED!");
-            println!("========================================================");
+            test_live::run_test_live(db).await?;
         }
         Commands::DetectDb => {
             use bosc_runtime::DatabaseDetector;
@@ -666,7 +670,7 @@ async fn main() -> Result<()> {
             println!("  postgres://postgres:postgres@localhost:5432/bos_dev\n");
         }
         Commands::Provision { db, strategy } => {
-            println!("Connecting to PostgreSQL database at {}...", db);
+            println!("Connecting to PostgreSQL database at {}...", crate::redact::mask_db_url(&db));
             let engine = BosEngine::connect(&db).await?;
             println!("Provisioning BOS System Kernel with strategy '{}'...", strategy);
             let status = engine.provision_system(Some(&strategy)).await?;
@@ -682,7 +686,7 @@ async fn main() -> Result<()> {
             println!("========================================================");
         }
         Commands::CreateDb { name, cluster_url, strategy, tenant, company, no_base_packages, packages } => {
-            println!("Connecting to PostgreSQL cluster at {}...", cluster_url);
+            println!("Connecting to PostgreSQL cluster at {}...", crate::redact::mask_db_url(&cluster_url));
             let engine = BosEngine::connect(&cluster_url).await?;
             let req = bosc_runtime::db_manager::CreateDatabaseRequest {
                 name: name.clone(),
@@ -697,24 +701,117 @@ async fn main() -> Result<()> {
                 company_name: Some(format!("Company {}", company)),
                 import_base_packages: !no_base_packages,
                 packages: packages.clone(),
+                template: None,
+                base_currency: None,
+                country_code: None,
+                fiscal_year_start_month: None,
             };
-            println!("Creating new database '{}' with strategy '{}' (base packages: {})...", name, strategy, if !no_base_packages { "auto" } else { "disabled" });
+            println!(
+                "Creating new database '{}' with strategy '{}' (base packages: {})...",
+                name,
+                strategy,
+                if !no_base_packages {
+                    "bos.core required"
+                } else {
+                    "disabled (--no-base-packages)"
+                }
+            );
             let res = engine.create_database(&req).await?;
+            let pkgs: Vec<String> = res
+                .get("packages_installed")
+                .and_then(|v| v.as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            if !no_base_packages && !pkgs.iter().any(|p| p.eq_ignore_ascii_case("bos.core")) {
+                anyhow::bail!(
+                    "create-db finished without bos.core in packages_installed (got [{}]). Re-run from repo/dist root so packages/bos.core is visible, or set BOS_PACKAGES_DIR.",
+                    pkgs.join(", ")
+                );
+            }
             println!("========================================================");
             println!("🚀 NEW DATABASE CREATED SUCCESSFULLY");
             println!("========================================================");
             println!("Database Name:    {}", name);
             println!("Storage Strategy: {}", strategy);
+            println!(
+                "Packages:          {}",
+                if pkgs.is_empty() {
+                    "(none)".to_string()
+                } else {
+                    pkgs.join(", ")
+                }
+            );
+            if !no_base_packages {
+                println!("Identity tables:  public.\"user\" + public.\"role\" (verified)");
+            }
             println!("Result:           {}", res);
             println!("========================================================");
+            if !no_base_packages {
+                println!();
+                println!("NEXT (Day-0 — create first admin via setup token, not a baked password):");
+                println!("  Repo:  set [database].url in nodes/dev.toml → cargo run -p bosc-cli -q -- node run --config nodes/dev.toml");
+                println!("         re-issue: cargo run -p bosc-cli -q -- setup-token --config nodes/dev.toml");
+                println!("  Dist:  set [database].url in config/bos-node.toml → .\\bosc.exe node run --config ..\\config\\bos-node.toml");
+                println!("         (from bin/) re-issue: .\\bosc.exe setup-token");
+                println!("  Copy the FIRST-TIME SETUP URL at end of boot (also data/FIRST_RUN_SETUP.txt).");
+                println!("  See scripts/cloud/DAY0_SETUP.md");
+            }
         }
         Commands::Package { action } => match action {
+            PackageCommands::New {
+                package_id,
+                template,
+                output,
+                force,
+                extends,
+            } => {
+                let tmpl = package_scaffold::PackageTemplate::parse(&template)?;
+                let out = output.unwrap_or_else(|| PathBuf::from("packages").join(&package_id));
+                package_scaffold::scaffold_package(
+                    &package_id,
+                    tmpl,
+                    &out,
+                    force,
+                    extends.as_deref(),
+                )?;
+            }
+            PackageCommands::Check {
+                path,
+                marketplace,
+                baseline,
+                allow_drop,
+                deny_warnings,
+            } => {
+                packcop::run_package_check(
+                    &path,
+                    marketplace,
+                    baseline.as_deref(),
+                    &allow_drop,
+                    deny_warnings,
+                )?;
+            }
+            PackageCommands::Sign {
+                path,
+                key_hex,
+                key_file,
+                output,
+            } => {
+                packcop::sign_bospkg(&path, key_hex.as_deref(), key_file.as_deref(), output.as_deref())?;
+            }
             PackageCommands::Build { path, input, output, package_id, name, version, publisher } => {
                 let target = path.or(input).unwrap_or_else(|| PathBuf::from("."));
-                let (source, source_label) = collect_package_source(&target)?;
-                let (resolved_id, resolved_name, resolved_ver, resolved_pub) =
-                    resolve_package_metadata(&target, package_id, name, version, publisher);
-                let (bundle, _ddl, model_ir) = compile_package_bundle(&source, &resolved_id, &resolved_name, &resolved_ver, &resolved_pub, &source_label)?;
+                let (bundle, _ddl, model_ir) = package_cmd::compile_package_from_path(
+                    &target,
+                    package_id,
+                    name,
+                    version,
+                    publisher,
+                )?;
+                let resolved_id = bundle.manifest.package_id.clone();
 
                 let dist_pkg_dir = PathBuf::from("dist").join("packages").join(&resolved_id);
                 let bytecode_dir = dist_pkg_dir.join("bytecode");
@@ -776,7 +873,7 @@ async fn main() -> Result<()> {
                 }
 
                 // 5. Pre-compiled Svelte 5 page modules (content-addressed; seeds the node's artifact store)
-                let compiler = locate_svelte_compiler().and_then(|path| {
+                let compiler = node_cmd::locate_svelte_compiler().and_then(|path| {
                     match bosc_runtime::SvelteCompiler::start(&path, bosc_runtime::SvelteCompiler::default_workers()) {
                         Ok(c) => Some(c),
                         Err(e) => {
@@ -854,9 +951,9 @@ async fn main() -> Result<()> {
                 println!("Static Directory:  {:?}", dist_pkg_dir);
                 println!("========================================================");
             }
-            PackageCommands::Install { path, input, db, package_id, name, version, publisher, allow_destructive } => {
+            PackageCommands::Install { path, input, db, package_id, name, version, publisher, allow_destructive, dry_run } => {
                 let target = path.or(input).unwrap_or_else(|| PathBuf::from("."));
-                println!("Connecting to PostgreSQL database at {}...", db);
+                println!("Connecting to PostgreSQL database at {}...", crate::redact::mask_db_url(&db));
                 let engine = BosEngine::connect(&db).await?;
 
                 let sys_status = engine.get_system_status().await?;
@@ -868,12 +965,17 @@ async fn main() -> Result<()> {
 
                 let bundle = if target.is_dir() {
                     let (resolved_id, resolved_name, resolved_ver, resolved_pub) =
-                        resolve_package_metadata(&target, package_id.clone(), name.clone(), version.clone(), publisher.clone());
+                        package_cmd::resolve_package_metadata(&target, package_id.clone(), name.clone(), version.clone(), publisher.clone());
                     let pkg_bundle_path = target.join(format!("{}.bospkg", resolved_id));
                     if !pkg_bundle_path.exists() {
                         println!("Building package '{}' before installation...", resolved_id);
-                        let (source, source_label) = collect_package_source(&target)?;
-                        let (built_bundle, _ddl, _model) = compile_package_bundle(&source, &resolved_id, &resolved_name, &resolved_ver, &resolved_pub, &source_label)?;
+                        let (built_bundle, _ddl, _model) = package_cmd::compile_package_from_path(
+                            &target,
+                            Some(resolved_id.clone()),
+                            Some(resolved_name.clone()),
+                            Some(resolved_ver.clone()),
+                            Some(resolved_pub.clone()),
+                        )?;
                         let bundle_json = serde_json::to_string_pretty(&built_bundle)?;
                         fs::write(&pkg_bundle_path, &bundle_json)?;
                     }
@@ -884,15 +986,12 @@ async fn main() -> Result<()> {
                     if target.extension().and_then(|s| s.to_str()) == Some("bospkg") || content.trim_start().starts_with('{') {
                         serde_json::from_str::<bosc_ir::PackageBundleIR>(&content)?
                     } else {
-                        let (resolved_id, resolved_name, resolved_ver, resolved_pub) =
-                            resolve_package_metadata(&target, package_id, name, version, publisher);
-                        let (b, ddl, _model) = compile_package_bundle(
-                            &content,
-                            &resolved_id,
-                            &resolved_name,
-                            &resolved_ver,
-                            &resolved_pub,
-                            &target.display().to_string(),
+                        let (b, ddl, _model) = package_cmd::compile_package_from_path(
+                            &target,
+                            package_id,
+                            name,
+                            version,
+                            publisher,
                         )?;
                         let tables: Vec<bosc_ir::TableIR> = b
                             .objects
@@ -910,17 +1009,27 @@ async fn main() -> Result<()> {
                                     ddl,
                                     applied_by: None,
                                 },
-                                &SchemaSyncOptions { allow_destructive, dry_run: false },
+                                &SchemaSyncOptions { allow_destructive, dry_run },
                             )
                             .await?;
-                        print_schema_report(&report);
+                        script_tools::print_schema_report(&report);
+                        if dry_run {
+                            println!("(script path dry-run stopped after SchemaSync preview)");
+                            return Ok(());
+                        }
                         b
                     }
                 };
 
-                let res = engine.install_package(bundle, allow_destructive).await?;
+                let res = engine
+                    .install_package_ex(bundle, allow_destructive, dry_run)
+                    .await?;
                 println!("========================================================");
-                println!("✅ PACKAGE INSTALLED & ACTIVATED");
+                if dry_run {
+                    println!("🔎 PACKAGE INSTALL PREVIEW (dry-run)");
+                } else {
+                    println!("✅ PACKAGE INSTALLED & ACTIVATED");
+                }
                 println!("========================================================");
                 println!("Package ID:        {}", res.package_id);
                 println!("Name:              {}", res.name);
@@ -929,10 +1038,171 @@ async fn main() -> Result<()> {
                 println!("Objects Installed: {}", res.objects_installed);
                 println!("Status:            {}", res.status);
                 println!("Message:           {}", res.message);
+                if let Some(from) = &res.from_version {
+                    println!("From Version:      {}", from);
+                }
+                if let Some(wu) = &res.would_run_on_upgrade {
+                    println!(
+                        "Would onUpgrade:   {} → {} ({})",
+                        wu.from,
+                        wu.to,
+                        wu.codeunit.as_deref().unwrap_or("(none)")
+                    );
+                }
+                if let Some(pid) = &res.publish_id {
+                    println!("Publish ID:        {}", pid);
+                }
+                if let Some(preview) = &res.schema_preview {
+                    script_tools::print_schema_report(preview);
+                }
                 println!("========================================================");
+                if res.status == "preview_blocked" {
+                    anyhow::bail!("install dry-run blocked; re-run with --allow-destructive if intentional");
+                }
+            }
+            PackageCommands::Release {
+                path,
+                db,
+                baseline,
+                allow_drop,
+                key_hex,
+                key_file,
+                skip_sign,
+                dry_run,
+                allow_destructive,
+                marketplace,
+                deny_warnings,
+            } => {
+                println!("== bosc package release ==");
+                packcop::run_package_check(
+                    &path,
+                    marketplace,
+                    baseline.as_deref(),
+                    &allow_drop,
+                    deny_warnings,
+                )?;
+                let (built_bundle, _ddl, _model) = package_cmd::compile_package_from_path(
+                    &path, None, None, None, None,
+                )?;
+                let resolved_id = built_bundle.manifest.package_id.clone();
+                let pkg_bundle_path = path.join(format!("{}.bospkg", resolved_id));
+                fs::write(
+                    &pkg_bundle_path,
+                    serde_json::to_string_pretty(&built_bundle)?,
+                )?;
+                println!("Built {}", pkg_bundle_path.display());
+                if !skip_sign {
+                    packcop::sign_bospkg(
+                        &pkg_bundle_path,
+                        key_hex.as_deref(),
+                        key_file.as_deref(),
+                        None,
+                    )?;
+                    println!("Signed {}", pkg_bundle_path.display());
+                } else {
+                    println!("Skipped signing (--skip-sign)");
+                }
+                let content = fs::read_to_string(&pkg_bundle_path)?;
+                let bundle: bosc_ir::PackageBundleIR = serde_json::from_str(&content)?;
+                let engine = BosEngine::connect(&db).await?;
+                let sys_status = engine.get_system_status().await?;
+                if !sys_status.is_provisioned {
+                    engine.provision_system(None).await?;
+                }
+                let preview = engine
+                    .install_package_ex(bundle.clone(), allow_destructive, true)
+                    .await?;
+                println!("Preview: {}", preview.message);
+                if let Some(wu) = &preview.would_run_on_upgrade {
+                    println!(
+                        "Would onUpgrade: {} → {} ({})",
+                        wu.from,
+                        wu.to,
+                        wu.codeunit.as_deref().unwrap_or("(none)")
+                    );
+                }
+                if preview.status == "preview_blocked" {
+                    anyhow::bail!("release preview blocked; pass --allow-destructive if intentional");
+                }
+                if dry_run {
+                    println!("Release dry-run complete (install not applied).");
+                    return Ok(());
+                }
+                let res = engine
+                    .install_package_ex(bundle, allow_destructive, false)
+                    .await?;
+                println!("========================================================");
+                println!("✅ PACKAGE RELEASED & INSTALLED");
+                println!("========================================================");
+                println!("Package ID:  {}", res.package_id);
+                println!("Version:     {}", res.version);
+                println!("Status:      {}", res.status);
+                println!("Message:     {}", res.message);
+                if let Some(pid) = &res.publish_id {
+                    println!("Publish ID:  {}", pid);
+                }
+            }
+            PackageCommands::Uninstall {
+                package_id,
+                db,
+                allow_destructive,
+                dry_run,
+            } => {
+                let engine = BosEngine::connect(&db).await?;
+                let res = engine
+                    .uninstall_package(&package_id, allow_destructive, dry_run)
+                    .await?;
+                println!("========================================================");
+                println!(
+                    "{} PACKAGE UNINSTALL",
+                    if dry_run { "🔎" } else { "✅" }
+                );
+                println!("========================================================");
+                println!("{}", serde_json::to_string_pretty(&res)?);
+            }
+            PackageCommands::Rollback {
+                package_id,
+                to_version,
+                db,
+                allow_destructive,
+                dry_run,
+            } => {
+                eprintln!(
+                    "WARNING: rollback reinstalls vault version {to_version}; schema expand from newer versions is NOT auto-undone. Prefer forward-fix."
+                );
+                let engine = BosEngine::connect(&db).await?;
+                let pool = engine.get_owner_pool().await;
+                let Some((_manifest, _merkle, bytes, _artifacts)) =
+                    bosc_runtime::package_vault::PackageVault::fetch_package(
+                        &pool,
+                        &package_id,
+                        Some(&to_version),
+                    )
+                    .await?
+                else {
+                    anyhow::bail!(
+                        "PKG_ROLLBACK: package '{package_id}' version '{to_version}' not found in vault"
+                    );
+                };
+                let bundle: bosc_ir::PackageBundleIR = serde_json::from_slice(&bytes)
+                    .context("PKG_ROLLBACK: vault bytes are not a valid .bospkg JSON bundle")?;
+                let res = engine
+                    .install_package_ex(bundle, allow_destructive, dry_run)
+                    .await?;
+                println!("========================================================");
+                println!(
+                    "{} PACKAGE ROLLBACK → v{}",
+                    if dry_run { "🔎" } else { "✅" },
+                    to_version
+                );
+                println!("========================================================");
+                println!("Package ID: {}", res.package_id);
+                println!("Version:    {}", res.version);
+                println!("Status:     {}", res.status);
+                println!("Message:    {}", res.message);
             }
             PackageCommands::List { db } => {
-                println!("Connecting to PostgreSQL database at {}...", db);
+                println!("Connecting to PostgreSQL database at {}...", crate::redact::mask_db_url(&db));
                 let engine = BosEngine::connect(&db).await?;
                 let pkgs = engine.list_packages().await?;
 
@@ -944,461 +1214,422 @@ async fn main() -> Result<()> {
                 }
             }
         },
+        Commands::Auth { action } => match action {
+            AuthCommands::BreakGlass {
+                config,
+                enable,
+                disable,
+            } => {
+                let stamp = bosc_runtime::break_glass_stamp_path(&config);
+                if disable {
+                    if stamp.exists() {
+                        std::fs::remove_file(&stamp).with_context(|| {
+                            format!("Failed to remove break-glass stamp {}", stamp.display())
+                        })?;
+                        println!("✓ Removed break-glass stamp {}", stamp.display());
+                    } else {
+                        println!("Break-glass stamp not present at {}", stamp.display());
+                    }
+                    println!(
+                        "Restart the node. Emergency login stays off unless BOS_BREAK_GLASS=1 is set."
+                    );
+                } else if enable {
+                    if let Some(parent) = stamp.parent() {
+                        std::fs::create_dir_all(parent).ok();
+                    }
+                    std::fs::write(
+                        &stamp,
+                        "# Set BOS_EMERGENCY_PASSWORD before restarting the node.\n# Sign in as emergency.admin (or security.emergency_username).\n",
+                    )
+                    .with_context(|| {
+                        format!("Failed to write break-glass stamp {}", stamp.display())
+                    })?;
+                    println!("✓ Break-glass enabled via {}", stamp.display());
+                    println!("1. Export BOS_EMERGENCY_PASSWORD to a strong secret.");
+                    println!("2. Restart `bosc node run` so maintenance_mode activates.");
+                    println!(
+                        "3. Sign in as emergency.admin (or [security].emergency_username) with that password."
+                    );
+                    println!("4. Repair with `bosc reset-admin-password`, then `bosc auth break-glass --disable`.");
+                } else {
+                    anyhow::bail!("Specify --enable or --disable");
+                }
+            }
+        },
         Commands::Node { action } => match action {
+            // Delegate to node_cmd — the only path that issues Day-0 setup tokens.
             NodeCommands::Init { output, force } => {
-                if output.exists() && !force {
-                    anyhow::bail!("Configuration file '{}' already exists. Use --force to overwrite.", output.display());
-                }
-                if let Some(parent) = output.parent() {
-                    let _ = fs::create_dir_all(parent);
-                }
-                fs::write(&output, NodeConfig::default_template())?;
-                println!("========================================================");
-                println!("🚀 BOS SERVER NODE CONFIGURATION CREATED");
-                println!("========================================================");
-                println!("Path: {}", output.display());
-                println!("To validate: bosc node check --config {}", output.display());
-                println!("To run node: bosc node run --config {}", output.display());
-                println!("========================================================");
+                node_cmd::run_node_init(output, force, None).await?;
             }
             NodeCommands::Check { config } => {
-                let resolved_path = if config.exists() {
-                    config.clone()
-                } else {
-                    let mut dir = std::env::current_dir().ok();
-                    let mut found = None;
-                    while let Some(d) = dir {
-                        let candidate = d.join(&config);
-                        if candidate.exists() {
-                            found = Some(candidate);
-                            break;
-                        }
-                        dir = d.parent().map(|p| p.to_path_buf());
-                    }
-                    found.unwrap_or_else(|| config.clone())
-                };
-
-                println!("Checking server node configuration profile '{}'...", resolved_path.display());
-                let node_config = NodeConfig::from_file(&resolved_path)?;
-                println!("  ✓ TOML schema valid");
-                println!("  ✓ Node ID: {}", node_config.node.id);
-                println!("  ✓ Node Name: {}", node_config.node.name);
-                println!("  ✓ Role: {:?}", node_config.node.role);
-                println!("  ✓ Network: {}:{}", node_config.network.host, node_config.network.port);
-                println!("  ✓ UI Static Hosting: {} (path: {})", if node_config.ui.enabled { "ENABLED" } else { "DISABLED" }, node_config.ui.static_dir);
-                println!("  ✓ NAS Worker Daemon: {}", if node_config.nas_worker.enabled { "ENABLED" } else { "DISABLED" });
-                println!("  ✓ Default Tenant: {}", node_config.defaults.default_tenant);
-                println!("  ✓ Default Company: {}", node_config.defaults.default_company);
-
-                println!("\nTesting database connection to '{}'...", mask_db_url(&node_config.database.url));
-                let pool = sqlx::postgres::PgPoolOptions::new()
-                    .acquire_timeout(std::time::Duration::from_secs(node_config.database.connection_timeout_seconds))
-                    .max_connections(2)
-                    .connect(&node_config.database.url)
-                    .await?;
-
-                sqlx::query("SELECT 1").execute(&pool).await?;
-                println!("  ✓ Database connection established successfully!");
-                pool.close().await;
-
-                println!("\n========================================================");
-                println!("✅ NODE CONFIGURATION VERIFIED - READY FOR PRODUCTION");
-                println!("========================================================");
+                node_cmd::run_node_check(config).await?;
             }
             NodeCommands::Run { config } => {
-                let resolved_path = if config.exists() {
-                    Some(config.clone())
-                } else {
-                    let mut dir = std::env::current_dir().ok();
-                    let mut found = None;
-                    while let Some(d) = dir {
-                        let candidate = d.join(&config);
-                        if candidate.exists() {
-                            found = Some(candidate);
-                            break;
-                        }
-                        dir = d.parent().map(|p| p.to_path_buf());
-                    }
-                    found
-                };
-
-                let node_config = match resolved_path {
-                    Some(ref path) => {
-                        let abs_path = path.canonicalize().unwrap_or_else(|_| path.clone());
-                        println!("Loading node configuration from '{}'...", abs_path.display());
-                        let cfg = NodeConfig::from_file(&abs_path)?;
-                        if let Some(parent) = abs_path.parent() {
-                            let _ = std::env::set_current_dir(parent);
-                        }
-                        cfg
-                    }
-                    None => {
-                        let is_default = config.as_os_str() == "bos-node.toml";
-                        if !is_default {
-                            anyhow::bail!(
-                                "Configuration file '{}' does not exist in the current directory or parent directory.\n  Hint: If you are inside 'dist/bos-server/bin', run: ..\\config\\bos-node.toml or cd .. to 'dist/bos-server'",
-                                config.display()
-                            );
-                        }
-                        println!("Configuration '{}' not found, running with default production node profile...", config.display());
-                        NodeConfig::default()
-                    }
-                };
-
-                let addr = format!("{}:{}", node_config.network.host, node_config.network.port);
-                let masked_url = mask_db_url(&node_config.database.url);
-
-                println!("========================================================");
-                println!("🚀 STARTING BOS SERVER NODE: {}", node_config.node.name);
-                println!("========================================================");
-                println!("Node ID:          {}", node_config.node.id);
-                println!("Role:             {:?}", node_config.node.role);
-                println!("Listening On:     http://{}", addr);
-                println!("Database Cluster: {}", masked_url);
-                println!("Storage Strategy: {}", node_config.database.storage_strategy);
-                println!("Default Tenant:   {}", node_config.defaults.default_tenant);
-                println!("Default Company:  {}", node_config.defaults.default_company);
-                println!("UI Static Files:  {} (dir: {})", if node_config.ui.enabled { "ACTIVE" } else { "OFF" }, node_config.ui.static_dir);
-                println!("NAS Batch Worker: {}", if node_config.nas_worker.enabled { "ACTIVE" } else { "OFF" });
-                println!("========================================================");
-
-                println!("Connecting BOS Engine to database...");
-                let engine = BosEngine::connect(&node_config.database.url).await?;
-                let engine_arc = std::sync::Arc::new(engine.clone());
-
-                let _nas_handle = if node_config.nas_worker.enabled {
-                    Some(NasWorkerDaemon::start(
-                        engine_arc.clone(),
-                        node_config.nas_worker.clone(),
-                    ))
-                } else {
-                    None
-                };
-
-                if node_config.pages.enabled {
-                    start_pages(&engine, &node_config).await;
-                }
-
-                let app = create_node_router(engine, node_config.clone());
-                let listener = bind_listener_with_port_recovery(&addr, node_config.network.port).await?;
-                println!("✓ Server Node ready. Clients can connect with just User ID & Password.");
-                println!("Press Ctrl+C to stop the server node.\n");
-
-                let serve_result = axum::serve(listener, app)
-                    .with_graceful_shutdown(async {
-                        if std::env::var("BOS_DAEMON").map(|v| v == "1" || v == "true").unwrap_or(false) {
-                            std::future::pending::<()>().await;
-                        } else {
-                            match tokio::signal::ctrl_c().await {
-                                Ok(()) => {
-                                    println!("\n🛑 Shutdown signal received (Ctrl+C). Stopping BOS Server Node...");
-                                }
-                                Err(e) => {
-                                    eprintln!("⚠️  Console Ctrl+C handler not available ({e}); running indefinitely until process termination.");
-                                    std::future::pending::<()>().await;
-                                }
-                            }
-                        }
-                    })
-                    .await;
-
-                if let Err(ref e) = serve_result {
-                    eprintln!("🛑 Server encountered fatal error: {}", e);
-                }
-
-                if let Some(nas_handle) = _nas_handle {
-                    println!("Stopping NAS worker daemon...");
-                    nas_handle.stop().await;
-                }
-                println!("✓ BOS Server Node shutdown complete.");
-                serve_result?;
+                node_cmd::run_node_run(config).await?;
+            }
+            NodeCommands::Restore {
+                config,
+                from,
+                target_db,
+                cluster_url,
+                promote,
+                confirm,
+                key_env,
+                jobs,
+                stanza,
+                pg_data,
+                target_time,
+                scratch_port,
+            } => {
+                restore_cmd::run_node_restore(restore_cmd::RestoreArgs {
+                    config,
+                    from,
+                    target_db,
+                    cluster_url,
+                    promote,
+                    confirm,
+                    key_env,
+                    jobs,
+                    stanza,
+                    pg_data,
+                    target_time,
+                    scratch_port,
+                })
+                .await?;
             }
         },
         Commands::Lsp => {
             lsp::run_lsp_server().await?;
         }
-    }
-
-    Ok(())
-}
-
-fn mask_db_url(url: &str) -> String {
-    if let Some(at_idx) = url.find('@') {
-        if let Some(colon_slash) = url.find("://") {
-            let scheme = &url[..colon_slash + 3];
-            let host_part = &url[at_idx..];
-            format!("{}***:***{}", scheme, host_part)
-        } else {
-            "postgres://***:***@...".to_string()
-        }
-    } else {
-        url.to_string()
-    }
-}
-
-fn push_bundle_object(
-    objects: &mut Vec<serde_json::Value>,
-    value: &impl serde::Serialize,
-    object_type: &str,
-    package_id: &str,
-    version: &str,
-) -> Result<()> {
-    let mut obj = serde_json::to_value(value)?;
-    if let Some(map) = obj.as_object_mut() {
-        map.insert("object_type".to_string(), serde_json::json!(object_type));
-        map.insert("package_name".to_string(), serde_json::json!(package_id));
-        map.insert("version".to_string(), serde_json::json!(version));
-    }
-    objects.push(obj);
-    Ok(())
-}
-
-fn print_schema_report(report: &SchemaSyncReport) {
-    if report.steps.is_empty() && report.blocked.is_empty() {
-        println!("  Schema is up to date: no structural changes.");
-    }
-    for step in &report.steps {
-        let risk = if step.risk == bosc_codegen_db::migration::StepRisk::Destructive { "DESTRUCTIVE" } else { "safe" };
-        println!("  [{risk}] {}: {}", step.table, step.description);
-    }
-    for step in &report.blocked {
-        println!("  [BLOCKED] {}: {}", step.table, step.description);
-    }
-    for rel in &report.relations {
-        if rel.status == "dropped" {
-            println!("  [relation] {}.{} removed", rel.table, rel.column);
-        } else {
-            println!(
-                "  [relation] {}.{} -> {} (on delete {}): {}",
-                rel.table, rel.column, rel.target, rel.on_delete, rel.status
-            );
-        }
-    }
-    if let Some(id) = report.migration_id {
-        println!("  Recorded as migration {id}.");
-    }
-}
-
-fn collect_package_source(input: &std::path::Path) -> Result<(String, String)> {
-    if input.is_dir() {
-        let mut source = String::new();
-        let mut found_any = false;
-        let mut entries: Vec<PathBuf> = Vec::new();
-        for entry in fs::read_dir(input)? {
-            let entry = entry?;
-            let path = entry.path();
-            if path.is_file() && path.extension().and_then(|s| s.to_str()) == Some("bos") {
-                entries.push(path);
+        Commands::Dts { output } => {
+            let dts = QuickJsEngine::generate_ambient_dts();
+            if let Some(path) = output {
+                fs::write(&path, dts.as_bytes())
+                    .with_context(|| format!("write {}", path.display()))?;
+                println!("Wrote ambient dts to {}", path.display());
+            } else {
+                print!("{}", dts);
             }
         }
-        entries.sort();
-        for path in entries {
-            let file_content = fs::read_to_string(&path)?;
-            source.push_str(&format!("\n// === Source: {} ===\n", path.display()));
-            source.push_str(&file_content);
-            source.push('\n');
-            found_any = true;
-        }
-        if !found_any {
-            anyhow::bail!("No .bos source files found in package directory '{}'", input.display());
-        }
-        Ok((source, input.display().to_string()))
-    } else {
-        let source = fs::read_to_string(input)?;
-        Ok((source, input.display().to_string()))
-    }
-}
-
-fn compile_package_bundle(
-    source: &str,
-    package_id: &str,
-    name: &str,
-    version: &str,
-    publisher: &str,
-    source_label: &str,
-) -> Result<(bosc_ir::PackageBundleIR, String, bosc_ir::ModelIR)> {
-    let mut lexer = Lexer::new(source);
-    let tokens = match lexer.tokenize() {
-        Ok(t) => t,
-        Err(e) => anyhow::bail!("Lexer error in '{}': {}", source_label, e),
-    };
-    let mut parser = Parser::with_source(tokens, source.to_string());
-    let program = match parser.parse_program() {
-        Ok(p) => p,
-        Err(err) => {
-            let visual = err.format_with_source(source, source_label);
-            eprintln!("\n{}", visual);
-            anyhow::bail!("Syntax error in '{}': {}", source_label, err);
-        }
-    };
-
-    let analyzer = SemanticAnalyzer::new(package_id);
-    let model_ir = analyzer.analyze_and_lower(&program)?;
-
-    let codegen = PostgresGenerator::new();
-    let ddl = codegen.generate_ddl(&model_ir);
-
-    let manifest = bosc_ir::PackageManifestIR {
-        package_id: package_id.to_string(),
-        name: name.to_string(),
-        version: version.to_string(),
-        publisher: publisher.to_string(),
-        dependencies: vec![],
-        optional_features: vec![],
-    };
-
-    let mut objects = Vec::new();
-    for table in &model_ir.tables {
-        let mut obj = serde_json::to_value(table)?;
-        if let Some(map) = obj.as_object_mut() {
-            map.insert("object_type".to_string(), serde_json::json!("table"));
-            map.insert("package_name".to_string(), serde_json::json!(package_id));
-            map.insert("version".to_string(), serde_json::json!(version));
-        }
-        objects.push(obj);
-    }
-
-    for cu in &model_ir.codeunits {
-        let mut obj = serde_json::to_value(cu)?;
-        if let Some(map) = obj.as_object_mut() {
-            map.insert("object_type".to_string(), serde_json::json!("codeunit"));
-            map.insert("package_name".to_string(), serde_json::json!(package_id));
-            map.insert("version".to_string(), serde_json::json!(version));
-        }
-        objects.push(obj);
-    }
-
-    for sm in &model_ir.state_machines {
-        let mut obj = serde_json::to_value(sm)?;
-        if let Some(map) = obj.as_object_mut() {
-            map.insert("object_type".to_string(), serde_json::json!("statemachine"));
-            map.insert("package_name".to_string(), serde_json::json!(package_id));
-            map.insert("version".to_string(), serde_json::json!(version));
-        }
-        objects.push(obj);
-    }
-
-    for tl in &model_ir.table_logics {
-        let mut obj = serde_json::to_value(tl)?;
-        if let Some(map) = obj.as_object_mut() {
-            map.insert("object_type".to_string(), serde_json::json!("tablelogic"));
-            map.insert("package_name".to_string(), serde_json::json!(package_id));
-            map.insert("version".to_string(), serde_json::json!(version));
-        }
-        objects.push(obj);
-    }
-
-    for tle in &model_ir.table_logic_extensions {
-        let mut obj = serde_json::to_value(tle)?;
-        if let Some(map) = obj.as_object_mut() {
-            map.insert("object_type".to_string(), serde_json::json!("tablelogicextension"));
-            map.insert("package_name".to_string(), serde_json::json!(package_id));
-            map.insert("version".to_string(), serde_json::json!(version));
-        }
-        objects.push(obj);
-    }
-
-    for e in &model_ir.enums {
-        push_bundle_object(&mut objects, e, "enum", package_id, version)?;
-    }
-    for ext in &model_ir.table_extensions {
-        push_bundle_object(&mut objects, ext, "tableextension", package_id, version)?;
-    }
-    for ext in &model_ir.state_machine_extensions {
-        push_bundle_object(&mut objects, ext, "statemachineextension", package_id, version)?;
-    }
-    for ext in &model_ir.enum_extensions {
-        push_bundle_object(&mut objects, ext, "enumextension", package_id, version)?;
-    }
-    for item in &model_ir.interfaces {
-        push_bundle_object(&mut objects, item, "interface", package_id, version)?;
-    }
-    for item in &model_ir.permission_sets {
-        push_bundle_object(&mut objects, item, "permissionset", package_id, version)?;
-    }
-    for item in &model_ir.views {
-        push_bundle_object(&mut objects, item, "view", package_id, version)?;
-    }
-    for item in &model_ir.queries {
-        push_bundle_object(&mut objects, item, "query", package_id, version)?;
-    }
-    for item in &model_ir.pages {
-        push_bundle_object(&mut objects, item, "page", package_id, version)?;
-    }
-    for item in &model_ir.page_extensions {
-        push_bundle_object(&mut objects, item, "pageextension", package_id, version)?;
-    }
-    for item in &model_ir.reports {
-        push_bundle_object(&mut objects, item, "report", package_id, version)?;
-    }
-    for item in &model_ir.custom_metadata {
-        push_bundle_object(&mut objects, item, "custommetadata", package_id, version)?;
-    }
-    for item in &model_ir.menus {
-        push_bundle_object(&mut objects, item, "menu", package_id, version)?;
-    }
-
-    let bundle = bosc_runtime::PackageManager::build_bundle(manifest, objects)
-        .map_err(|e| anyhow::anyhow!("{}", e))?;
-
-    Ok((bundle, ddl, model_ir))
-}
-
-fn resolve_package_metadata(
-    input: &std::path::Path,
-    pkg_id: Option<String>,
-    name: Option<String>,
-    version: Option<String>,
-    publisher: Option<String>,
-) -> (String, String, String, String) {
-    let mut resolved_id = pkg_id;
-    let mut resolved_name = name;
-    let mut resolved_version = version;
-    let mut resolved_pub = publisher;
-
-    let candidate_dirs = if input.is_dir() {
-        vec![input.to_path_buf()]
-    } else {
-        vec![input.parent().unwrap_or(input).to_path_buf()]
-    };
-
-    for parent in candidate_dirs {
-        let manifest_path = parent.join("bos.json");
-        let pkg_json_path = parent.join("package.json");
-        let candidate = if manifest_path.exists() {
-            Some(manifest_path)
-        } else if pkg_json_path.exists() {
-            Some(pkg_json_path)
-        } else {
-            None
-        };
-
-        if let Some(path) = candidate {
-            if let Ok(content) = fs::read_to_string(&path) {
-                if let Ok(json) = serde_json::from_str::<serde_json::Value>(&content) {
-                    if resolved_id.is_none() {
-                        resolved_id = json.get("package_id").or_else(|| json.get("id")).and_then(|v| v.as_str()).map(|s| s.to_string());
-                    }
-                    if resolved_name.is_none() {
-                        resolved_name = json.get("name").and_then(|v| v.as_str()).map(|s| s.to_string());
-                    }
-                    if resolved_version.is_none() {
-                        resolved_version = json.get("version").and_then(|v| v.as_str()).map(|s| s.to_string());
-                    }
-                    if resolved_pub.is_none() {
-                        resolved_pub = json.get("publisher").or_else(|| json.get("author")).and_then(|v| v.as_str()).map(|s| s.to_string());
+        Commands::Fmt { files, check } => {
+            let bos_files = script_tools::collect_bos_files(&files);
+            let mut dirty = 0usize;
+            for path in &bos_files {
+                let src = fs::read_to_string(path)
+                    .with_context(|| format!("read {}", path.display()))?;
+                let formatted = script_tools::format_bos_script(&src);
+                if formatted != src {
+                    dirty += 1;
+                    if check {
+                        println!("needs format: {}", path.display());
+                    } else {
+                        fs::write(path, formatted)
+                            .with_context(|| format!("write {}", path.display()))?;
+                        println!("formatted: {}", path.display());
                     }
                 }
             }
+            if check && dirty > 0 {
+                anyhow::bail!("{} file(s) need formatting", dirty);
+            }
+            println!(
+                "✓ fmt {} file(s), {} {}",
+                bos_files.len(),
+                dirty,
+                if check { "dirty" } else { "rewritten" }
+            );
+        }
+        Commands::Setup {
+            config,
+            db,
+            tenant,
+            tenant_name,
+            company,
+            company_name,
+            admin_username,
+            admin_password,
+            admin_email,
+        } => {
+            let (resolved_config, node) = node_cmd::load_node_config_for_cli(&config)?;
+            let database = node_cmd::database_for_cli(&node, db);
+            let db_url = database.get_app_url().to_string();
+            if db_url.trim().is_empty() {
+                anyhow::bail!(
+                    "Database URL is empty in '{}'. Set [database].url or pass --db postgres://...",
+                    resolved_config.display()
+                );
+            }
+            let password = admin_password
+                .or_else(|| std::env::var("BOS_ADMIN_PASSWORD").ok())
+                .context("Pass --admin-password or set BOS_ADMIN_PASSWORD")?;
+            let engine = BosEngine::connect_with_config(&database).await?;
+            engine.set_email_config(node.email.clone());
+            let body = FirstRunProvisionRequest {
+                database: None,
+                storage_strategy: Some(node.database.storage_strategy.clone()),
+                storage_strategy_confirmed: true,
+                india_residency_confirmed: false,
+                india_backup_checklist_confirmed: false,
+                import_base_packages: true,
+                packages: vec![],
+                tenant_code: Some(tenant),
+                tenant_name: Some(tenant_name),
+                company_code: Some(company),
+                company_name: Some(company_name),
+                company_template: Some("setup_only".to_string()),
+                base_currency: None,
+                country_code: None,
+                fiscal_year_start_month: None,
+                admin_username: Some(admin_username),
+                admin_password: Some(password),
+                admin_display_name: Some("System Super Administrator".to_string()),
+                admin_email: Some(admin_email),
+                setup_token: None,
+                email_configure_later: false,
+                email_connector: Some(node.email.connector.clone()),
+                email_from_name: Some(node.email.from_name.clone()),
+                email_from_address: Some(node.email.from_email.clone()),
+                email_reply_to: node.email.reply_to.clone(),
+                email_smtp_host: node.email.smtp_host.clone(),
+                email_smtp_port: Some(node.email.smtp_port),
+                email_smtp_tls_mode: Some(node.email.smtp_tls_mode.clone()),
+                email_smtp_username: node.email.smtp_username.clone(),
+                email_smtp_password: node.email.smtp_password.clone(),
+                email_api_endpoint: node.email.api_endpoint.clone(),
+                email_api_key: node.email.api_key.clone(),
+                email_public_base_url: node.email.public_base_url.clone(),
+            };
+            let res = engine.first_run_provision(body).await?;
+            println!("{}", serde_json::to_string_pretty(&res)?);
+        }
+        Commands::SetupToken { config, db } => {
+            let (resolved_config, node) = node_cmd::load_node_config_for_cli(&config)?;
+            let database = node_cmd::database_for_cli(&node, db);
+            let db_url = database.get_app_url().to_string();
+            if db_url.trim().is_empty() {
+                anyhow::bail!(
+                    "Database URL is empty in '{}'. Set [database].url or pass --db postgres://...\n  From dist/bos-server/bin: .\\bosc.exe setup-token --config ..\\config\\bos-node.toml",
+                    resolved_config.display()
+                );
+            }
+            println!(
+                "Using config {} → {}",
+                resolved_config.display(),
+                crate::redact::mask_db_url(&db_url)
+            );
+            let engine = BosEngine::connect_with_config(&database).await?;
+            engine.hydrate_setup_guard_from_db().await;
+            let tok = engine
+                .issue_setup_token(std::time::Duration::from_secs(30 * 60))
+                .await
+                .context("Cannot issue setup token (workspace may already be claimed)")?;
+            bosc_runtime::setup_token::print_setup_banner(
+                node.network.public_origin.as_deref(),
+                &node.network.host,
+                node.network.port,
+                &tok,
+                &resolved_config.display().to_string(),
+            );
+            if let Some(path) = node_cmd::write_first_run_setup_file(
+                node.network.public_origin.as_deref(),
+                &node.network.host,
+                node.network.port,
+                &tok,
+            ) {
+                println!("✓ Setup link also saved to {}", path.display());
+            }
+        }
+        Commands::ResetAdminPassword {
+            config,
+            db,
+            username,
+            password,
+        } => {
+            let (resolved_config, node) = node_cmd::load_node_config_for_cli(&config)?;
+            let db_url = db.unwrap_or_else(|| node.database.get_app_url().to_string());
+            if db_url.trim().is_empty() {
+                anyhow::bail!(
+                    "Database URL is empty in '{}'. Set [database].url or pass --db postgres://...",
+                    resolved_config.display()
+                );
+            }
+            let password = password
+                .or_else(|| std::env::var("BOS_ADMIN_PASSWORD").ok())
+                .context("Pass --password or set BOS_ADMIN_PASSWORD")?;
+            println!(
+                "Resetting password for '{}' via {} → {}",
+                username,
+                resolved_config.display(),
+                crate::redact::mask_db_url(&db_url)
+            );
+            let engine = BosEngine::connect(&db_url).await?;
+            let res = engine
+                .reset_local_user_password(&username, &password)
+                .await
+                .context("Password reset failed")?;
+            println!("✓ {}", res["message"].as_str().unwrap_or("Password updated."));
+        }
+        Commands::Doctor { config, offline, json } => {
+            doctor::run_doctor(&config, offline, json).await?;
+        }
+        Commands::RestoreDrill {
+            config,
+            backup_file,
+            scratch_db,
+            cluster_url,
+            keep_scratch_db,
+        } => {
+            script_tools::execute_restore_drill(
+                config,
+                backup_file,
+                scratch_db,
+                cluster_url,
+                keep_scratch_db,
+            )
+            .await?;
+        }
+        Commands::Audit { action } => match action {
+            AuditCommands::Verify { db, tenant, all_tenants } => {
+                audit_cmd::run_audit_verify(&db, tenant, all_tenants).await?;
+            }
+        },
+        Commands::Events { action } => match action {
+            EventsCommands::List { path, package, json } => {
+                events_cmd::list_events(&path, package.as_deref(), json)?;
+            }
+        },
+        Commands::Check {
+            path,
+            deny_warnings,
+            json,
+        } => {
+            let outcome = check_package_with_deps(&path)?;
+            let model_ir = &outcome.model;
+            let object_count = model_ir.tables.len()
+                + model_ir.codeunits.len()
+                + model_ir.pages.len()
+                + model_ir.enums.len()
+                + model_ir.table_logics.len()
+                + model_ir.permission_sets.len()
+                + model_ir.table_extensions.len()
+                + model_ir.page_extensions.len();
+            let mut errors = 0usize;
+            let mut warnings = 0usize;
+            let mut diags: Vec<serde_json::Value> = Vec::new();
+            for d in outcome
+                .pre_diagnostics
+                .iter()
+                .chain(model_ir.diagnostics.iter())
+            {
+                let sev = d.severity.as_str();
+                if sev == "error" {
+                    errors += 1;
+                } else if sev == "warning" {
+                    warnings += 1;
+                }
+                diags.push(serde_json::json!({
+                    "severity": sev,
+                    "code": d.code,
+                    "file": d.file,
+                    "line": d.line,
+                    "column": d.column,
+                    "message": d.message,
+                    "hint": d.hint,
+                }));
+            }
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "package_id": outcome.pkg_id,
+                        "objects": object_count,
+                        "errors": errors,
+                        "warnings": warnings,
+                        "diagnostics": diags,
+                    }))?
+                );
+            } else {
+                for d in &diags {
+                    let sev = d["severity"].as_str().unwrap_or("info");
+                    let icon = match sev {
+                        "error" => "❌",
+                        "warning" => "⚠️ ",
+                        _ => "ℹ️ ",
+                    };
+                    println!(
+                        "{} [{}:{}:{}] ({}) {}",
+                        icon,
+                        d["file"].as_str().unwrap_or(&outcome.source_label),
+                        d["line"].as_u64().unwrap_or(1),
+                        d["column"].as_u64().unwrap_or(1),
+                        d["code"].as_str().unwrap_or("BOS"),
+                        d["message"].as_str().unwrap_or("")
+                    );
+                    if let Some(hint) = d["hint"].as_str().filter(|h| !h.is_empty()) {
+                        println!("   hint: {}", hint);
+                    } else if let Some(hint) =
+                        fallback_diag_hint(d["code"].as_str().unwrap_or(""))
+                    {
+                        println!("   hint: {}", hint);
+                    }
+                }
+                println!(
+                    "Check '{}': {} object(s), {} error(s), {} warning(s).",
+                    outcome.pkg_id, object_count, errors, warnings
+                );
+            }
+            if errors > 0 || (deny_warnings && warnings > 0) {
+                anyhow::bail!(
+                    "Check failed with {} error(s) and {} warning(s).",
+                    errors,
+                    warnings
+                );
+            }
+        }
+        Commands::Lint {
+            files,
+            deny_warnings,
+        } => {
+            let mut warnings = 0usize;
+            let bos_files = script_tools::collect_bos_files(&files);
+            for path in bos_files {
+                let src = fs::read_to_string(&path)
+                    .with_context(|| format!("read {}", path.display()))?;
+                script_tools::lint_script_heuristics(&path, &src, &mut warnings);
+            }
+            if deny_warnings && warnings > 0 {
+                anyhow::bail!("Lint failed with {} warning(s).", warnings);
+            }
+            println!("✓ Lint complete ({} warning(s)).", warnings);
+        }
+        Commands::Watch {
+            path,
+            db,
+            interval_ms,
+            once,
+        } => {
+            watch_cmd::run_watch(path, db, interval_ms, once).await?;
         }
     }
 
-    let file_stem = input.file_stem().and_then(|s| s.to_str()).unwrap_or("bos.app");
-    let clean_stem = file_stem.to_lowercase().replace(' ', "-");
-    let final_id = resolved_id.unwrap_or_else(|| format!("bos.{}", clean_stem));
-    let final_name = resolved_name.unwrap_or_else(|| format!("{} Package", file_stem));
-    let final_ver = resolved_version.unwrap_or_else(|| "1.0.0".to_string());
-    let final_pub = resolved_pub.unwrap_or_else(|| "BOS Developer".to_string());
+    Ok(())
+}
 
-    (final_id, final_name, final_ver, final_pub)
+fn fallback_diag_hint(code: &str) -> Option<&'static str> {
+    match code {
+        "BOS1003" => Some(
+            "Never use `this.Method()` in codeunits — call `ctx.call(\"Codeunit\", \"Method\", params)` or a table proxy.",
+        ),
+        "BOS3015" => Some(
+            "Multi-record pages must use `pageType = Worksheet;` (not List) and set `cardPage = <Card>;`.",
+        ),
+        "PACK001" => Some(
+            "Add a Setup table (`tableType = Setup`) via `bosc package new`, or run with warnings allowed for fixture packs.",
+        ),
+        "PACK002" => Some(
+            "Move sources out of packages/bos.core and use tableextension/pageextension in your own package.",
+        ),
+        "PACK003" => Some("Use `Decimal` fields and `ctx.decimal(...)` for money and quantities."),
+        _ => None,
+    }
 }

@@ -1,0 +1,31 @@
+# Caddyfile for Local Multi-Node BOS Simulation (Round-Robin Load Balancer on :80)
+:80 {
+    encode gzip zstd
+
+    # Security headers
+    header {
+        X-Content-Type-Options "nosniff"
+        X-Frame-Options "DENY"
+        Referrer-Policy "strict-origin-when-cross-origin"
+        Content-Security-Policy "default-src 'self' 'unsafe-inline' data: blob:;"
+        -Server
+    }
+
+    # Round-robin load balancer across interactive BOS nodes
+    reverse_proxy bos-app-1:3000 bos-app-2:3000 {
+        lb_policy round_robin
+        header_up Host {host}
+        header_up X-Real-IP {remote_host}
+        header_up X-Forwarded-For {remote_host}
+        header_up X-Forwarded-Proto {scheme}
+        header +X-BOS-Upstream {http.reverse_proxy.upstream.hostport}
+
+        health_uri /api/health
+        health_interval 2s
+        health_timeout 3s
+    }
+
+    log {
+        output stdout
+    }
+}

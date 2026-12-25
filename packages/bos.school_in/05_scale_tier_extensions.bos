@@ -1,0 +1,499 @@
+// =============================================================================
+// BOS Indian School Operating System: 05_scale_tier_extensions.bos
+// Target: Auxiliary Operations for Specific School Scale Tiers
+// Transport Fleet (Tiers 2/3), Residential Boarding & Imprest Wallet (Tier 5),
+// and Pre-School Daycare Sessions with Authorized Pickup Security (Tier 4)
+// =============================================================================
+
+// -----------------------------------------------------------------------------
+// 1. Transport Fleet & Supreme Court Safety Compliance (Tiers 2 & 3)
+// -----------------------------------------------------------------------------
+
+table TransportVehicle {
+    caption = "Transport Bus / Van (SC Norms)";
+
+    vehicleNo: String(20) {
+        caption = "Vehicle Registration No. (e.g. DL-01-AB-1234)";
+    };
+    seatingCapacity: Integer {
+        caption = "Permitted Seating Capacity";
+        default = 32;
+    };
+    speedGovernorCertExpiry: Date {
+        caption = "Speed Governor Certificate Expiry Date";
+    };
+    gpsTelematicsImei: String(30) {
+        caption = "GPS Tracker Hardware IMEI";
+    };
+    cctvInstalled: Boolean {
+        caption = "Dual CCTV Cameras Operational";
+        default = true;
+    };
+    driverStaffName: String(80) {
+        caption = "Police-Verified Driver Staff Name";
+    };
+    femaleAttendantStaffName: String(80) {
+        caption = "Mandatory Female Bus Escort / Attendant";
+    };
+
+    primaryKey(vehicleNo);
+}
+
+table TransportRoute {
+    caption = "Transport Bus Route";
+
+    routeCode: String(20) {
+        caption = "Route Identifier (e.g. RT-01, RT-NORTH)";
+    };
+    routeName: String(80) {
+        caption = "Route Description";
+    };
+    assignedVehicleNo: String(20) {
+        caption = "Assigned Vehicle Registration No.";
+        relation = TransportVehicle.vehicleNo;
+    };
+    driverMobile: String(15) {
+        caption = "Driver Emergency Phone";
+    };
+
+    primaryKey(routeCode);
+}
+
+table TransportStop {
+    caption = "Transport Route Stop";
+
+    routeCode: String(20) {
+        caption = "Route Code";
+        relation = TransportRoute.routeCode;
+    };
+    stopSequence: Integer {
+        caption = "Stop Order (1, 2, 3...)";
+    };
+    stopName: String(80) {
+        caption = "Stop Location Name";
+    };
+    morningPickupTime: String(10) {
+        caption = "Morning Pickup Time (HH:MM)";
+        default = "07:15";
+    };
+    monthlyTransportFee: Decimal {
+        caption = "Monthly Distance-Based Fee (INR)";
+        default = 1800.00;
+    };
+
+    primaryKey(routeCode, stopSequence);
+}
+
+table StudentTransportAllotment {
+    caption = "Student Transport Allotment";
+
+    allotmentId: String(50) {
+        caption = "Allotment ID (AdmissionNo + Route)";
+    };
+    studentAdmissionNo: String(30) {
+        caption = "Student Admission No.";
+        relation = Student.admissionNo;
+    };
+    routeCode: String(20) {
+        caption = "Allotted Route";
+        relation = TransportRoute.routeCode;
+    };
+    stopName: String(80) {
+        caption = "Boarding / De-boarding Stop";
+    };
+    monthlyTransportFee: Decimal {
+        caption = "Monthly Transport Surcharge (INR)";
+        default = 1800.00;
+    };
+    isActive: Boolean {
+        caption = "Transport Subscription Active";
+        default = true;
+    };
+
+    primaryKey(allotmentId);
+}
+
+// -----------------------------------------------------------------------------
+// 2. Residential Hostels, Cashless Wallet & Gate Passes (Tier 5)
+// -----------------------------------------------------------------------------
+
+table HostelDormitory {
+    caption = "Hostel Dormitory / House";
+
+    dormCode: String(30) {
+        caption = "Dormitory / Wing Code";
+    };
+    houseName: String(80) {
+        caption = "House Name (e.g. Shivaji House, Tagore House)";
+    };
+    houseMasterStaffId: String(50) {
+        caption = "Housemaster / Housemistress Staff ID";
+    };
+    totalBeds: Integer {
+        caption = "Total Bed Capacity";
+        default = 40;
+    };
+    occupiedBeds: Integer {
+        caption = "Currently Occupied Beds";
+        default = 0;
+    };
+    genderAllowed: Enum(Gender) {
+        caption = "Dormitory Gender Allocation";
+        default = Male;
+    };
+
+    primaryKey(dormCode);
+}
+
+table StudentImprestWallet {
+    caption = "Student Cashless Imprest Wallet";
+
+    studentAdmissionNo: String(30) {
+        caption = "Student Admission No.";
+        relation = Student.admissionNo;
+    };
+    walletBalance: Decimal {
+        caption = "Current Prepaid Balance (INR)";
+        default = 0.00;
+    };
+    monthlySpendingLimit: Decimal {
+        caption = "Parental Monthly Spending Cap (INR)";
+        default = 2500.00;
+    };
+    monthlyCurrentSpent: Decimal {
+        caption = "Cumulative Spend in Current Month (INR)";
+        default = 0.00;
+    };
+    isWalletFrozen: Boolean {
+        caption = "Wallet Frozen (Disciplinary / Overdraw)";
+        default = false;
+    };
+    lastReloadDate: Date {
+        caption = "Last Top-up Date";
+    };
+
+    primaryKey(studentAdmissionNo);
+}
+
+table StudentGatePass {
+    caption = "Hostel Student Outstation Gate Pass";
+
+    passNo: String(30) {
+        caption = "Gate Pass Reference Number";
+    };
+    studentAdmissionNo: String(30) {
+        caption = "Student Admission No.";
+        relation = Student.admissionNo;
+    };
+    dormCode: String(30) {
+        caption = "Dormitory Code";
+        relation = HostelDormitory.dormCode;
+    };
+    departureExpectedTime: Date {
+        caption = "Authorized Departure Date";
+    };
+    returnExpectedTime: Date {
+        caption = "Mandatory Return Date";
+    };
+    accompanyingAdultName: String(100) {
+        caption = "Verified Accompanying Guardian";
+    };
+    accompanyingAdultPhone: String(15) {
+        caption = "Accompanying Guardian Mobile";
+    };
+    outstationDestination: String(150) {
+        caption = "Destination City / Home Address";
+    };
+    status: Enum(GatePassStatus) {
+        caption = "Gate Pass Lifecycle Status";
+        default = Requested;
+    };
+    securityGuardStaffId: String(50) {
+        caption = "Exit Security Gate Officer";
+    };
+
+    primaryKey(passNo);
+}
+
+// -----------------------------------------------------------------------------
+// 3. Pre-School Daycare & Pickup Security (Tier 4)
+// -----------------------------------------------------------------------------
+
+table DaycareSession {
+    caption = "Daycare Session & Overtime Log";
+
+    sessionId: String(50) {
+        caption = "Session Record ID";
+    };
+    studentAdmissionNo: String(30) {
+        caption = "Child Admission No.";
+        relation = Student.admissionNo;
+    };
+    sessionDate: Date {
+        caption = "Session Date";
+    };
+    checkInTime: String(10) {
+        caption = "Check-In Time (HH:MM)";
+        default = "08:30";
+    };
+    checkOutTime: String(10) {
+        caption = "Check-Out Time (HH:MM)";
+        default = "17:30";
+    };
+    durationHours: Decimal {
+        caption = "Total Session Hours";
+        default = 9.00;
+    };
+    hourlyRate: Decimal {
+        caption = "Hourly Rate (INR)";
+        default = 120.00;
+    };
+    mealPlanIncluded: Boolean {
+        caption = "Meal & Snack Package Included";
+        default = true;
+    };
+    totalSessionFee: Decimal {
+        caption = "Total Calculated Fee (INR)";
+        default = 1080.00;
+    };
+    isSettled: Boolean {
+        caption = "Billed & Settled";
+        default = false;
+    };
+
+    primaryKey(sessionId);
+}
+
+table AuthorizedPickupProfile {
+    caption = "Child Authorized Pickup Guardian";
+
+    profileId: String(50) {
+        caption = "Pickup Profile ID";
+    };
+    studentAdmissionNo: String(30) {
+        caption = "Child Admission No.";
+        relation = Student.admissionNo;
+    };
+    guardianName: String(100) {
+        caption = "Authorized Guardian Name";
+    };
+    relationshipToChild: String(50) {
+        caption = "Relationship (Mother, Grandfather, Caregiver)";
+    };
+    guardianMobile: String(15) {
+        caption = "Guardian Phone for OTP Verification";
+    };
+    verificationPinOrQr: String(30) {
+        caption = "Two-Factor Verification PIN / QR Token";
+        default = "7789";
+    };
+    isActive: Boolean {
+        caption = "Is Currently Authorized for Pickup";
+        default = true;
+    };
+
+    primaryKey(profileId);
+}
+
+// -----------------------------------------------------------------------------
+// 4. Codeunit: ScaleTierExtensionsEngine
+// -----------------------------------------------------------------------------
+
+codeunit ScaleTierExtensionsEngine {
+    DebitImprestWallet(studentAdmissionNo: string, amount: string, itemDescription: string): any {
+        const student = Student.require(studentAdmissionNo, "Student not found.");
+        const wallet = StudentImprestWallet.require(studentAdmissionNo, "Student cashless wallet not provisioned.");
+
+        if (wallet.isWalletFrozen) {
+            throw new Error(`Imprest wallet for student ${student.fullName} is currently frozen.`);
+        }
+
+        const debit = ctx.decimal(amount);
+        if (debit.lte(0)) {
+            throw new Error("Debit amount must be greater than zero.");
+        }
+
+        const currentBalance = ctx.decimal(wallet.walletBalance || 0);
+        if (currentBalance.lt(debit)) {
+            throw new Error(`Insufficient wallet funds for ${student.fullName}. Balance: ₹${currentBalance.toFixed(2)}, Required: ₹${debit.toFixed(2)}.`);
+        }
+
+        // Check monthly spending cap
+        const newSpent = ctx.decimal(wallet.monthlyCurrentSpent || 0).add(debit);
+        if (wallet.monthlySpendingLimit && ctx.decimal(wallet.monthlySpendingLimit).gt(0)) {
+            if (newSpent.gt(ctx.decimal(wallet.monthlySpendingLimit))) {
+                throw new Error(`Purchase of ₹${debit.toFixed(2)} exceeds monthly tuck-shop allowance of ₹${wallet.monthlySpendingLimit}.`);
+            }
+        }
+
+        wallet.walletBalance = currentBalance.sub(debit).round(2).toString();
+        wallet.monthlyCurrentSpent = newSpent.round(2).toString();
+        StudentImprestWallet.modify(wallet);
+
+        ctx.ui.message(`Debited ₹${debit.toFixed(2)} from ${student.fullName}'s wallet for '${itemDescription}'. Remaining balance: ₹${wallet.walletBalance}`);
+        return {
+            success: true,
+            remainingBalance: wallet.walletBalance,
+            spentThisMonth: wallet.monthlyCurrentSpent
+        };
+    }
+
+    ApproveGatePass(passNo: string, newStatus: string): any {
+        const pass = StudentGatePass.require(passNo, "Gate pass not found: " + passNo);
+        pass.status = newStatus;
+        StudentGatePass.modify(pass);
+
+        ctx.ui.message(`Outstation gate pass ${passNo} updated to '${newStatus}'.`);
+        return { passNo: passNo, status: newStatus };
+    }
+
+    LogDaycareCheckout(sessionId: string, checkOutTime: string): any {
+        const session = DaycareSession.require(sessionId, "Daycare session not found: " + sessionId);
+        session.checkOutTime = checkOutTime;
+        
+        // Exact decimal calculation of session fee
+        const hours = ctx.decimal(session.durationHours || 9);
+        const rate = ctx.decimal(session.hourlyRate || 120);
+        let total = hours.mul(rate);
+        if (session.mealPlanIncluded) {
+            total = total.add(ctx.decimal(150.00)); // Standard daycare snack/meal supplement
+        }
+        session.totalSessionFee = total.round(2).toString();
+        DaycareSession.modify(session);
+
+        ctx.ui.message(`Daycare session ${sessionId} closed at ${checkOutTime}. Total fee billed: ₹${session.totalSessionFee}`);
+        return { sessionId: sessionId, totalFee: session.totalSessionFee };
+    }
+}
+
+// -----------------------------------------------------------------------------
+// 5. UI Pages: Transport, Hostels & Daycare
+// -----------------------------------------------------------------------------
+
+page TransportVehicleList for TransportVehicle {
+    pageType = Worksheet;
+    caption = "Transport Bus Fleet & Safety Compliance";
+
+    layout {
+        area(Content) {
+            repeater(VehicleGrid) {
+                field(vehicleNo);
+                field(seatingCapacity);
+                field(speedGovernorCertExpiry);
+                field(cctvInstalled);
+                field(driverStaffName);
+                field(femaleAttendantStaffName);
+            }
+        }
+    }
+}
+
+page TransportRouteList for TransportRoute {
+    pageType = Worksheet;
+    caption = "Transport Routes";
+
+    layout {
+        area(Content) {
+            repeater(RouteGrid) {
+                field(routeCode);
+                field(routeName);
+                field(assignedVehicleNo);
+                field(driverMobile);
+            }
+        }
+    }
+}
+
+page HostelDormitoryList for HostelDormitory {
+    pageType = Worksheet;
+    caption = "Residential Hostels & Houses";
+
+    layout {
+        area(Content) {
+            repeater(DormGrid) {
+                field(dormCode);
+                field(houseName);
+                field(houseMasterStaffId);
+                field(totalBeds);
+                field(occupiedBeds);
+                field(genderAllowed);
+            }
+        }
+    }
+}
+
+page StudentImprestWalletList for StudentImprestWallet {
+    pageType = Worksheet;
+    caption = "Student Cashless Imprest Wallets";
+
+    layout {
+        area(Content) {
+            repeater(WalletGrid) {
+                field(studentAdmissionNo);
+                field(walletBalance);
+                field(monthlySpendingLimit);
+                field(monthlyCurrentSpent);
+                field(isWalletFrozen);
+                field(lastReloadDate);
+            }
+        }
+    }
+}
+
+page StudentGatePassList for StudentGatePass {
+    pageType = Worksheet;
+    caption = "Hostel Outstation Gate Passes";
+
+    layout {
+        area(Content) {
+            repeater(PassGrid) {
+                field(passNo);
+                field(studentAdmissionNo);
+                field(dormCode);
+                field(departureExpectedTime);
+                field(returnExpectedTime);
+                field(accompanyingAdultName);
+                field(status);
+            }
+        }
+    }
+}
+
+page DaycareSessionList for DaycareSession {
+    pageType = Worksheet;
+    caption = "Pre-School & Daycare Attendance Logs";
+
+    layout {
+        area(Content) {
+            repeater(SessionGrid) {
+                field(sessionId);
+                field(studentAdmissionNo);
+                field(sessionDate);
+                field(checkInTime);
+                field(checkOutTime);
+                field(durationHours);
+                field(totalSessionFee);
+                field(isSettled);
+            }
+        }
+    }
+}
+
+page AuthorizedPickupList for AuthorizedPickupProfile {
+    pageType = Worksheet;
+    caption = "Authorized Child Pickup Guardians";
+
+    layout {
+        area(Content) {
+            repeater(PickupGrid) {
+                field(profileId);
+                field(studentAdmissionNo);
+                field(guardianName);
+                field(relationshipToChild);
+                field(guardianMobile);
+                field(verificationPinOrQr);
+                field(isActive);
+            }
+        }
+    }
+}

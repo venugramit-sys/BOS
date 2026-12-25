@@ -80,15 +80,103 @@ struct Job {
 
 pub struct SvelteCompiler {
     sender: Mutex<Option<mpsc::Sender<Job>>>,
+    bundle: Arc<String>,
     info: CompilerInfo,
     workers: usize,
 }
 
+fn extract_svelte_version_from_source(bundle: &str) -> Option<String> {
+    if let Some(pos) = bundle.find(".VERSION=") {
+        let after = &bundle[pos + ".VERSION=".len()..];
+        let trimmed = after.trim_start();
+        if let Some(q) = trimmed.chars().next().filter(|c| *c == '"' || *c == '\'') {
+            if let Some(end) = trimmed[1..].find(q) {
+                let ver = &trimmed[1..1 + end];
+                if ver.starts_with("5.") {
+                    return Some(ver.to_string());
+                }
+            }
+        } else {
+            let ident: String = trimmed
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '$')
+                .collect();
+            if !ident.is_empty() {
+                for quote in ['"', '\''] {
+                    let needle = format!("{ident}={quote}");
+                    if let Some(vpos) = bundle.find(&needle) {
+                        let vstart = vpos + needle.len();
+                        if let Some(vend) = bundle[vstart..].find(quote) {
+                            let ver = &bundle[vstart..vstart + vend];
+                            if ver.starts_with("5.") {
+                                return Some(ver.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
 impl SvelteCompiler {
-    /// Resolves the compiler bundle: `<runtime_dir>/svelte-compiler.js`.
+    /// Resolves the compiler bundle: `<runtime_dir>/svelte-compiler.js`, with fallbacks
+    /// to `$BOS_UI_RUNTIME`, dist/exe-relative `ui/dist/bos-runtime`, parent walks, and
+    /// the UI's installed svelte compiler. Fallbacks always run when the configured path
+    /// is missing (e.g. stale `../ui/dist` from a bin/ CWD before chdir to dist root).
     pub fn locate(runtime_dir: &Path) -> Result<PathBuf, PageCompilerError> {
-        let path = runtime_dir.join(COMPILER_FILE);
-        if path.is_file() { Ok(path) } else { Err(PageCompilerError::NotFound(path)) }
+        let primary = runtime_dir.join(COMPILER_FILE);
+        if primary.is_file() {
+            return Ok(primary);
+        }
+
+        if let Ok(dir) = std::env::var("BOS_UI_RUNTIME") {
+            let p = PathBuf::from(dir).join(COMPILER_FILE);
+            if p.is_file() {
+                return Ok(p);
+            }
+        }
+
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(exe_dir) = exe.parent() {
+                for base in [
+                    exe_dir,
+                    exe_dir.parent().unwrap_or(exe_dir),
+                    exe_dir
+                        .parent()
+                        .and_then(|p| p.parent())
+                        .unwrap_or(exe_dir),
+                ] {
+                    let candidate = base.join("ui/dist/bos-runtime").join(COMPILER_FILE);
+                    if candidate.is_file() {
+                        return Ok(candidate);
+                    }
+                }
+            }
+        }
+
+        for base in [".", "..", "../..", "../../.."] {
+            let candidate = PathBuf::from(base)
+                .join("ui/dist/bos-runtime")
+                .join(COMPILER_FILE);
+            if candidate.is_file() {
+                return Ok(candidate);
+            }
+            let candidate_dist = PathBuf::from(base)
+                .join("dist/bos-server/ui/dist/bos-runtime")
+                .join(COMPILER_FILE);
+            if candidate_dist.is_file() {
+                return Ok(candidate_dist);
+            }
+            let candidate_nm =
+                PathBuf::from(base).join("ui/node_modules/svelte/compiler/index.js");
+            if candidate_nm.is_file() {
+                return Ok(candidate_nm);
+            }
+        }
+
+        Err(PageCompilerError::NotFound(primary))
     }
 
     /// Default worker count: one per core, at most four.
@@ -96,8 +184,9 @@ impl SvelteCompiler {
         std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).clamp(1, 4)
     }
 
-    /// Loads the compiler into `workers` warm QuickJS runtimes. Blocks until every worker is ready
-    /// (≈0.3 s each, in parallel); call it from a blocking context.
+    /// Validates the compiler bundle and records its identity without eagerly spawning QuickJS
+    /// worker threads. Worker threads are started lazily on the first cache-miss `compile()` call,
+    /// keeping production RAM overhead at zero when pages are pre-compiled AOT.
     pub fn start(compiler_path: &Path, workers: usize) -> Result<Self, PageCompilerError> {
         let bundle = std::fs::read_to_string(compiler_path)
             .map_err(|e| PageCompilerError::Io { path: compiler_path.to_path_buf(), reason: e.to_string() })?;
@@ -105,12 +194,70 @@ impl SvelteCompiler {
         let bundle = Arc::new(bundle);
         let workers = workers.max(1);
 
+        let version_file = compiler_path.with_file_name(VERSION_FILE);
+        let declared = if version_file.is_file() {
+            let text = std::fs::read_to_string(&version_file)
+                .map_err(|e| PageCompilerError::Io { path: version_file.clone(), reason: e.to_string() })?;
+            let val = serde_json::from_str::<serde_json::Value>(&text)
+                .ok()
+                .and_then(|v| v.get("svelte").and_then(|s| s.as_str()).map(str::to_string))
+                .ok_or_else(|| PageCompilerError::Io { path: version_file.clone(), reason: "missing \"svelte\" version".into() })?;
+            Some(val)
+        } else {
+            None
+        };
+
+        let detected = extract_svelte_version_from_source(&bundle).or_else(|| {
+            compiler_path
+                .parent()
+                .and_then(|p| p.parent())
+                .map(|p| p.join("package.json"))
+                .filter(|p| p.is_file())
+                .and_then(|p| std::fs::read_to_string(p).ok())
+                .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+                .and_then(|v| v.get("version").and_then(|s| s.as_str()).map(str::to_string))
+        });
+
+        let svelte_version = match (detected, declared) {
+            (Some(bundle_ver), Some(decl_ver)) => {
+                if bundle_ver != decl_ver {
+                    return Err(PageCompilerError::VersionMismatch {
+                        bundle: bundle_ver,
+                        declared: decl_ver,
+                        file: version_file,
+                    });
+                }
+                bundle_ver
+            }
+            (Some(bundle_ver), None) => bundle_ver,
+            (None, Some(decl_ver)) => decl_ver,
+            (None, None) => {
+                return Err(PageCompilerError::Startup(
+                    "unable to determine Svelte compiler version from bundle or version.json".into(),
+                ));
+            }
+        };
+
+        Ok(SvelteCompiler {
+            sender: Mutex::new(None),
+            bundle,
+            info: CompilerInfo { svelte_version, compiler_sha256, path: compiler_path.to_path_buf() },
+            workers,
+        })
+    }
+
+    fn ensure_sender(&self) -> Result<mpsc::Sender<Job>, PageCompilerError> {
+        let mut guard = self.sender.lock().map_err(|_| PageCompilerError::Closed)?;
+        if let Some(ref tx) = *guard {
+            return Ok(tx.clone());
+        }
+
         let (tx, rx) = mpsc::channel::<Job>();
         let rx = Arc::new(Mutex::new(rx));
         let (ready_tx, ready_rx) = mpsc::channel::<Result<String, String>>();
 
-        for i in 0..workers {
-            let bundle = bundle.clone();
+        for i in 0..self.workers {
+            let bundle = self.bundle.clone();
             let rx = rx.clone();
             let ready_tx = ready_tx.clone();
             std::thread::Builder::new()
@@ -121,33 +268,16 @@ impl SvelteCompiler {
         }
         drop(ready_tx);
 
-        let mut version = None;
-        for _ in 0..workers {
+        for _ in 0..self.workers {
             match ready_rx.recv() {
-                Ok(Ok(v)) => version = Some(v),
+                Ok(Ok(_)) => {}
                 Ok(Err(e)) => return Err(PageCompilerError::Startup(e)),
                 Err(_) => return Err(PageCompilerError::Startup("a compiler worker exited during startup".into())),
             }
         }
-        let svelte_version = version.ok_or_else(|| PageCompilerError::Startup("no compiler worker started".into()))?;
 
-        // The compiler must match the shared Svelte runtime the browser loads (same UI build).
-        let version_file = compiler_path.with_file_name(VERSION_FILE);
-        if let Ok(text) = std::fs::read_to_string(&version_file) {
-            let declared = serde_json::from_str::<serde_json::Value>(&text)
-                .ok()
-                .and_then(|v| v.get("svelte").and_then(|s| s.as_str()).map(str::to_string))
-                .ok_or_else(|| PageCompilerError::Io { path: version_file.clone(), reason: "missing \"svelte\" version".into() })?;
-            if declared != svelte_version {
-                return Err(PageCompilerError::VersionMismatch { bundle: svelte_version, declared, file: version_file });
-            }
-        }
-
-        Ok(SvelteCompiler {
-            sender: Mutex::new(Some(tx)),
-            info: CompilerInfo { svelte_version, compiler_sha256, path: compiler_path.to_path_buf() },
-            workers,
-        })
+        *guard = Some(tx.clone());
+        Ok(tx)
     }
 
     pub fn info(&self) -> &CompilerInfo {
@@ -161,13 +291,10 @@ impl SvelteCompiler {
     /// Compiles one component to an ES module.
     pub async fn compile(&self, name: &str, source: String) -> Result<CompiledModule, PageCompilerError> {
         let (reply, wait) = tokio::sync::oneshot::channel();
-        {
-            let guard = self.sender.lock().map_err(|_| PageCompilerError::Closed)?;
-            let sender = guard.as_ref().ok_or(PageCompilerError::Closed)?;
-            sender
-                .send(Job { name: name.to_string(), source, reply })
-                .map_err(|_| PageCompilerError::Closed)?;
-        }
+        let sender = self.ensure_sender()?;
+        sender
+            .send(Job { name: name.to_string(), source, reply })
+            .map_err(|_| PageCompilerError::Closed)?;
         wait.await
             .map_err(|_| PageCompilerError::Closed)?
             .map_err(|reason| PageCompilerError::Compile { page: name.to_string(), reason })
@@ -197,7 +324,7 @@ fn worker(bundle: Arc<String>, jobs: Arc<Mutex<mpsc::Receiver<Job>>>, ready: mps
         Ok((rt, ctx, version))
     })();
 
-    let (_rt, ctx) = match setup {
+    let (rt, ctx) = match setup {
         Ok((rt, ctx, version)) => {
             let _ = ready.send(Ok(version));
             (rt, ctx)
@@ -232,6 +359,7 @@ fn worker(bundle: Arc<String>, jobs: Arc<Mutex<mpsc::Receiver<Job>>>, ready: mps
             Ok(CompiledModule { js, warnings })
         });
         let _ = job.reply.send(result);
+        rt.run_gc();
     }
 }
 
@@ -245,9 +373,19 @@ mod tests {
     }
 
     #[test]
-    fn locate_reports_missing_bundle() {
-        let err = SvelteCompiler::locate(Path::new("definitely/missing/dir")).unwrap_err();
-        assert!(matches!(err, PageCompilerError::NotFound(_)));
+    fn locate_prefers_configured_dir_and_never_returns_a_missing_file() {
+        let dir = std::env::temp_dir().join(format!("bos-compiler-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bundle = dir.join(COMPILER_FILE);
+        std::fs::write(&bundle, "// bundle").unwrap();
+        assert_eq!(SvelteCompiler::locate(&dir).unwrap(), bundle);
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        // A missing directory falls back to a UI build when one exists (developer checkout).
+        match SvelteCompiler::locate(Path::new("definitely/missing/dir")) {
+            Ok(path) => assert!(path.is_file(), "{}", path.display()),
+            Err(err) => assert!(matches!(err, PageCompilerError::NotFound(_))),
+        }
     }
 
     #[tokio::test]
@@ -258,6 +396,7 @@ mod tests {
         let compiler = tokio::task::spawn_blocking(move || SvelteCompiler::start(&path, 2)).await.unwrap().unwrap();
         assert!(compiler.info().svelte_version.starts_with('5'));
         assert_eq!(compiler.info().compiler_sha256.len(), 64);
+        assert!(compiler.sender.lock().unwrap().is_none(), "compiler workers must start lazily on demand");
         let compiler = Arc::new(compiler);
 
         let mut tasks = Vec::new();

@@ -1,0 +1,47 @@
+# Prometheus alert rules for bosd / Postgres / backups.
+groups:
+  - name: bos-runtime
+    rules:
+      - alert: BosKernelNotReady
+        expr: bos_kernel_ready == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "BOS kernel migrations failed on {{ $labels.instance }}"
+      - alert: BosJobDeadLetter
+        expr: increase(bos_job_dead_total[15m]) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Jobs landed in DLQ on {{ $labels.instance }}"
+      - alert: BosAuditChainBroken
+        expr: bos_audit_chain_valid == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Audit hash chain verification failed"
+      - alert: BosReplicaLagHigh
+        expr: bos_replica_lag_seconds > 30
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Replica lag {{ $value }}s exceeds freshness budget"
+
+  - name: bos-postgres
+    rules:
+      - alert: PostgresDown
+        expr: up{job="postgres"} == 0
+        for: 1m
+        labels:
+          severity: critical
+      - alert: PgBackRestStale
+        expr: time() - bos_pgbackrest_last_backup_unixtime > 86400
+        for: 30m
+        labels:
+          severity: critical
+        annotations:
+          summary: "No successful pgBackRest backup in 24h"

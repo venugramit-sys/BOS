@@ -1,0 +1,407 @@
+// =============================================================================
+// BOS Fresh Supply Package: 05_ledgers_and_settlement.bos
+// Target: Produce Inventory Ledger, Returnable Crate Tracking, & Wastage Reconciliation
+// =============================================================================
+
+// -----------------------------------------------------------------------------
+// 1. Produce Inventory Ledger Entry
+// -----------------------------------------------------------------------------
+
+table ProduceLedgerEntry {
+    caption = "Produce Ledger Entry";
+
+    entryNo: Integer {
+        caption = "Entry Sequence No.";
+    };
+    postingDate: Date {
+        caption = "Posting Date";
+    };
+    itemNo: String(20) {
+        caption = "Produce Code";
+        relation = ProduceItem.itemNo;
+    };
+    documentType: String(30) {
+        caption = "Movement Document Type (MandiPurchase, Delivery, Wastage)";
+    };
+    documentNo: String(20) {
+        caption = "Reference Document No.";
+    };
+    quantityKg: Decimal {
+        caption = "Quantity Movement (KG) (+ Inbound / - Outbound)";
+        default = 0.00;
+    };
+    unitCost: Decimal {
+        caption = "Unit Procurement Cost (₹/KG)";
+        default = 0.00;
+    };
+    totalCostAmount: Decimal {
+        caption = "Total Cost Movement (INR)";
+        default = 0.00;
+    };
+    remarks: String(100) {
+        caption = "Posting Remarks";
+    };
+
+    primaryKey(entryNo);
+    fieldgroup DropDown(entryNo, postingDate, itemNo, quantityKg);
+}
+
+tablelogic ProduceLedgerEntryLogic for ProduceLedgerEntry {
+    onInsert(rec, ctx) {
+        if (!rec.entryNo) {
+            const topEntries = ProduceLedgerEntry.findMany({
+                orderBy: { entryNo: "desc" },
+                take: 1,
+                select: ["entryNo"]
+            }) || [];
+            const maxNo = topEntries.length > 0 ? (Number(topEntries[0].entryNo) || 0) : 0;
+            rec.entryNo = maxNo + 1;
+        }
+
+        const qty = ctx.decimal(rec.quantityKg || 0);
+        const cost = ctx.decimal(rec.unitCost || 0);
+        rec.totalCostAmount = qty.mul(cost).round(2).toString();
+    }
+}
+
+// -----------------------------------------------------------------------------
+// 2. Returnable Plastic Crate Custody Ledger
+// -----------------------------------------------------------------------------
+
+table CrateLedgerEntry {
+    caption = "Returnable Crate Ledger Entry";
+
+    entryNo: Integer {
+        caption = "Entry No.";
+    };
+    postingDate: Date {
+        caption = "Movement Date";
+    };
+    customerNo: String(20) {
+        caption = "Restaurant Code";
+        relation = RestaurantCustomer.customerNo;
+    };
+    challanNo: String(20) {
+        caption = "Delivery Challan No.";
+    };
+    movementType: Enum(CrateMovementType) {
+        caption = "Crate Movement Type";
+        default = "Issue";
+    };
+    cratesIssued: Integer {
+        caption = "Crates Delivered / Issued";
+        default = 0;
+    };
+    cratesReturned: Integer {
+        caption = "Crates Collected / Returned";
+        default = 0;
+    };
+    netCrateDelta: Integer {
+        caption = "Net Custody Delta (+ Retained by Restaurant)";
+        default = 0;
+    };
+    remarks: String(100) {
+        caption = "Handover Remarks";
+    };
+
+    primaryKey(entryNo);
+    fieldgroup DropDown(entryNo, customerNo, postingDate, netCrateDelta);
+}
+
+tablelogic CrateLedgerEntryLogic for CrateLedgerEntry {
+    onInsert(rec, ctx) {
+        if (!rec.entryNo) {
+            const topEntries = CrateLedgerEntry.findMany({
+                orderBy: { entryNo: "desc" },
+                take: 1,
+                select: ["entryNo"]
+            }) || [];
+            const maxNo = topEntries.length > 0 ? (Number(topEntries[0].entryNo) || 0) : 0;
+            rec.entryNo = maxNo + 1;
+        }
+
+        const issued = Number(rec.cratesIssued) || 0;
+        const returned = Number(rec.cratesReturned) || 0;
+        rec.netCrateDelta = issued - returned;
+    }
+}
+
+// -----------------------------------------------------------------------------
+// 3. Spoilage, Trimming & Moisture Wastage Ledger
+// -----------------------------------------------------------------------------
+
+table WastageLedgerEntry {
+    caption = "Produce Wastage & Shrinkage Entry";
+
+    entryNo: Integer {
+        caption = "Entry No.";
+    };
+    entryDate: Date {
+        caption = "Audit Date";
+    };
+    itemNo: String(20) {
+        caption = "Produce Code";
+        relation = ProduceItem.itemNo;
+    };
+    procuredWeightKg: Decimal {
+        caption = "Procured Weight (KG)";
+        default = 0.00;
+    };
+    packedWeightKg: Decimal {
+        caption = "Delivered / Packed Weight (KG)";
+        default = 0.00;
+    };
+    wastageWeightKg: Decimal {
+        caption = "Shrinkage & Trimming Loss (KG)";
+        default = 0.00;
+    };
+    wastagePct: Decimal {
+        caption = "Loss Percentage (%)";
+        default = 0.00;
+    };
+    unitCost: Decimal {
+        caption = "Procurement Cost (₹/KG)";
+        default = 0.00;
+    };
+    estimatedCostLoss: Decimal {
+        caption = "Net Financial Loss (INR)";
+        default = 0.00;
+    };
+    wasteReason: String(100) {
+        caption = "Loss Attribution (Dehydration, RottenTrimming, TransitDamage)";
+        default = "SortingAndDehydration";
+    };
+
+    primaryKey(entryNo);
+    fieldgroup DropDown(entryNo, entryDate, itemNo, wastageWeightKg);
+}
+
+tablelogic WastageLedgerEntryLogic for WastageLedgerEntry {
+    onInsert(rec, ctx) {
+        if (!rec.entryNo) {
+            const topEntries = WastageLedgerEntry.findMany({
+                orderBy: { entryNo: "desc" },
+                take: 1,
+                select: ["entryNo"]
+            }) || [];
+            const maxNo = topEntries.length > 0 ? (Number(topEntries[0].entryNo) || 0) : 0;
+            rec.entryNo = maxNo + 1;
+        }
+
+        const proc = ctx.decimal(rec.procuredWeightKg || 0);
+        const packed = ctx.decimal(rec.packedWeightKg || 0);
+        const loss = proc.gt(packed) ? proc.sub(packed) : ctx.decimal(0);
+        rec.wastageWeightKg = loss.round(3).toString();
+
+        if (proc.gt(0)) {
+            rec.wastagePct = loss.div(proc).mul(100).round(2).toString();
+        } else {
+            rec.wastagePct = "0.00";
+        }
+
+        const cost = ctx.decimal(rec.unitCost || 0);
+        rec.estimatedCostLoss = loss.mul(cost).round(2).toString();
+    }
+}
+
+// -----------------------------------------------------------------------------
+// 4. Codeunit: WastageAndSettlementEngine
+// -----------------------------------------------------------------------------
+
+codeunit WastageAndSettlementEngine {
+    RecordCrateMovement(customerNo: string, challanNo: string, issued: number, returned: number): any {
+        const setup = FreshSupplySetup.require("PRIMARY", "Platform setup missing.");
+        const customer = RestaurantCustomer.require(customerNo, "Customer not found: " + customerNo);
+
+        const entry = CrateLedgerEntry.insert({
+            postingDate: today(),
+            customerNo: customerNo,
+            challanNo: challanNo,
+            movementType: (Number(returned) > 0 && Number(issued) === 0) ? "Return" : "Issue",
+            cratesIssued: issued || 0,
+            cratesReturned: returned || 0,
+            netCrateDelta: (Number(issued) || 0) - (Number(returned) || 0),
+            remarks: "Challan " + challanNo + " handover"
+        });
+
+        return entry;
+    }
+
+    ReconcileDailyWastage(auditDate: string): any {
+        const setup = FreshSupplySetup.require("PRIMARY", "Platform setup missing.");
+        const tolerancePct = ctx.decimal(setup.defaultWastageTolerancePct || 5.0);
+
+        // Find procurement indent for auditDate
+        const indentLines = MandiIndentLine.findMany({
+            where: {
+                indentNo: { startsWith: "IND-" + String(auditDate).replace(/-/g, "") }
+            }
+        }) || [];
+
+        if (indentLines.length === 0) {
+            ctx.ui.message("No procurement indents found for date " + auditDate);
+            return { success: false, message: "No procurement data" };
+        }
+
+        // Find all delivered challans for auditDate
+        const challanHeaders = DispatchChallanHeader.findMany({
+            where: {
+                deliveryDate: auditDate,
+                status: "Delivered"
+            }
+        }) || [];
+
+        const challanNos = [];
+        for (let i = 0; i < challanHeaders.length; i++) {
+            challanNos.push(challanHeaders[i].challanNo);
+        }
+
+        const challanLines = DispatchChallanLine.findMany({
+            where: {
+                challanNo: { in: challanNos }
+            }
+        }) || [];
+
+        // Sum delivered weight per item
+        const deliveredWeightMap = {};
+        for (let i = 0; i < challanLines.length; i++) {
+            const cl = challanLines[i];
+            const cur = deliveredWeightMap[cl.itemNo] || ctx.decimal(0);
+            deliveredWeightMap[cl.itemNo] = cur.add(ctx.decimal(cl.deliveredNetWeightKg || 0));
+        }
+
+        let totalLossKg = ctx.decimal(0);
+        let totalLossCost = ctx.decimal(0);
+
+        for (let i = 0; i < indentLines.length; i++) {
+            const il = indentLines[i];
+            const procuredKg = ctx.decimal(il.actualProcuredKg || il.recommendedProcureKg || 0);
+            const deliveredKg = deliveredWeightMap[il.itemNo] || ctx.decimal(0);
+            const lossKg = procuredKg.gt(deliveredKg) ? procuredKg.sub(deliveredKg) : ctx.decimal(0);
+            const costPerKg = ctx.decimal(il.actualMandiCostPerKg || 0);
+
+            if (lossKg.gt(0)) {
+                totalLossKg = totalLossKg.add(lossKg);
+                const costLoss = lossKg.mul(costPerKg).round(2);
+                totalLossCost = totalLossCost.add(costLoss);
+
+                WastageLedgerEntry.insert({
+                    entryDate: auditDate,
+                    itemNo: il.itemNo,
+                    procuredWeightKg: procuredKg.round(3).toString(),
+                    packedWeightKg: deliveredKg.round(3).toString(),
+                    wastageWeightKg: lossKg.round(3).toString(),
+                    wastagePct: procuredKg.gt(0) ? lossKg.div(procuredKg).mul(100).round(2).toString() : "0.00",
+                    unitCost: costPerKg.toString(),
+                    estimatedCostLoss: costLoss.toString(),
+                    wasteReason: "DailyTransitAndSortingShrinkage"
+                });
+
+                // Post inventory reduction entry
+                ProduceLedgerEntry.insert({
+                    postingDate: auditDate,
+                    itemNo: il.itemNo,
+                    documentType: "WastageShrinkage",
+                    documentNo: il.indentNo,
+                    quantityKg: lossKg.neg().round(3).toString(),
+                    unitCost: costPerKg.toString(),
+                    totalCostAmount: costLoss.neg().toString(),
+                    remarks: "Daily shrinkage loss for " + auditDate
+                });
+            }
+        }
+
+        ctx.ui.message("Wastage reconciled for " + auditDate + ": Total Loss = " + totalLossKg.round(2).toString() + " KG (₹" + totalLossCost.round(2).toString() + ")");
+        return { success: true, totalLossKg: totalLossKg.toString(), totalLossCost: totalLossCost.toString() };
+    }
+}
+
+// -----------------------------------------------------------------------------
+// 5. UI Worksheets: Produce Ledger, Crate Tracking & Wastage
+// -----------------------------------------------------------------------------
+
+page ProduceLedgerWorksheet for ProduceLedgerEntry {
+    pageType = Worksheet;
+    caption = "Produce Inventory Movements Ledger";
+    insertAllowed = false;
+    modifyAllowed = false;
+    deleteAllowed = false;
+
+    layout {
+        area(Content) {
+            repeater(LedgerGrid) {
+                field(entryNo);
+                field(postingDate);
+                field(itemNo);
+                field(documentType);
+                field(documentNo);
+                field(quantityKg);
+                field(unitCost);
+                field(totalCostAmount);
+                field(remarks);
+            }
+        }
+    }
+}
+
+page CrateLedgerWorksheet for CrateLedgerEntry {
+    pageType = Worksheet;
+    caption = "Returnable Crate Custody Ledger";
+    insertAllowed = false;
+    modifyAllowed = false;
+    deleteAllowed = false;
+
+    layout {
+        area(Content) {
+            repeater(CrateGrid) {
+                field(entryNo);
+                field(postingDate);
+                field(customerNo);
+                field(challanNo);
+                field(movementType);
+                field(cratesIssued);
+                field(cratesReturned);
+                field(netCrateDelta);
+                field(remarks);
+            }
+        }
+    }
+}
+
+page DailyWastageWorksheet for WastageLedgerEntry {
+    pageType = Worksheet;
+    caption = "Daily Produce Spoilage & Shrinkage Reconciliation";
+    insertAllowed = true;
+    modifyAllowed = true;
+    deleteAllowed = false;
+
+    layout {
+        area(Content) {
+            repeater(WastageGrid) {
+                field(entryNo);
+                field(entryDate);
+                field(itemNo);
+                field(procuredWeightKg);
+                field(packedWeightKg);
+                field(wastageWeightKg);
+                field(wastagePct);
+                field(unitCost);
+                field(estimatedCostLoss);
+                field(wasteReason);
+            }
+        }
+    }
+
+    actions {
+        area(Processing) {
+            action(RunReconciliation) {
+                caption = "Reconcile Today's Wastage";
+                icon = "Calculator";
+                primary = true;
+                onAction(rec, ctx) {
+                    ctx.call("WastageAndSettlementEngine", "ReconcileDailyWastage", { auditDate: rec.entryDate || today() });
+                }
+            }
+        }
+    }
+}

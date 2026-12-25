@@ -1,0 +1,19 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "bos-audit-node",
+      "runtimeExecutable": "cargo",
+      "runtimeArgs": ["run", "-q", "-p", "bosc-cli", "--", "node", "run", "--config", "C:/Users/mades/AppData/Local/Temp/claude/12839b8d97dab59e/a37c487b-87db-4bfa-904a-80409c52f5d4/scratchpad/audit-node.toml"],
+      "port": 3100,
+      "autoPort": false
+    },
+    {
+      "name": "bos-ui",
+      "runtimeExecutable": "cmd",
+      "runtimeArgs": ["/c", "set BOS_NODE_URL=http://127.0.0.1:3100&& npm run dev --prefix ui -- --port 5180 --strictPort"],
+      "port": 5180,
+      "autoPort": false
+    }
+  ]
+}

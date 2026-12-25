@@ -48,30 +48,58 @@ if (fs.existsSync(resolvedConfig)) {
   if (match) port = parseInt(match[1], 10);
 }
 
-// 3. Terminate running bosc instances & port occupiers to prevent "Access is denied (os error 5)" and "os error 10048"
+// 3. Terminate running bosc/bosd instances & port occupiers to prevent "Access is denied (os error 5)" and "os error 10048"
+const isRelease = args.includes('--release');
+const isDaemon = args.includes('--daemon') || args.includes('--server') || args.includes('--bosd');
 try {
   if (process.platform === 'win32') {
+    try {
+      execSync('taskkill /F /IM bosc.exe 2>nul', { stdio: 'ignore' });
+      execSync('taskkill /F /IM bosd.exe 2>nul', { stdio: 'ignore' });
+    } catch {}
     execSync(
-      `powershell -NoProfile -Command "Get-Process -Name 'bosc' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; Get-NetTCPConnection -LocalPort ${port} -ErrorAction SilentlyContinue | ForEach-Object { Stop-Process -Id $_.OwningProcess -Force -ErrorAction SilentlyContinue }"`,
+      `powershell -NoProfile -Command "$procs = Get-Process -Name 'bosc','bosd' -ErrorAction SilentlyContinue; if ($procs) { $procs | Stop-Process -Force -ErrorAction SilentlyContinue; $procs | Wait-Process -Timeout 3 -ErrorAction SilentlyContinue }; Get-NetTCPConnection -LocalPort ${port} -ErrorAction SilentlyContinue | ForEach-Object { Stop-Process -Id $_.OwningProcess -Force -ErrorAction SilentlyContinue }; exit 0"`,
       { stdio: 'ignore' }
     );
+    // Ensure Windows kernel has released file lock on target binaries before cargo starts
+    for (const binName of ['bosc.exe', 'bosd.exe']) {
+      const binTarget = path.join(repoRoot, 'target', isRelease ? 'release' : 'debug', binName);
+      if (fs.existsSync(binTarget)) {
+        for (let i = 0; i < 15; i++) {
+          try {
+            const fd = fs.openSync(binTarget, 'r+');
+            fs.closeSync(fd);
+            break;
+          } catch {
+            execSync('powershell -NoProfile -Command "Start-Sleep -Milliseconds 200"', { stdio: 'ignore' });
+          }
+        }
+      }
+    }
   } else {
-    execSync(`pkill -9 bosc 2>/dev/null || true; lsof -ti :${port} | xargs kill -9 2>/dev/null || true`, { stdio: 'ignore' });
+    execSync(`pkill -9 bosc 2>/dev/null || true; pkill -9 bosd 2>/dev/null || true; lsof -ti :${port} | xargs kill -9 2>/dev/null || true`, { stdio: 'ignore' });
   }
 } catch {
   // Ignore if no process was running
 }
 
-// 4. Launch bosc
-const isRelease = args.includes('--release');
+// 4. Launch bosc (CLI) or bosd (Server Daemon)
 const cargoArgs = ['run'];
 if (isRelease) cargoArgs.push('--release');
-cargoArgs.push('-p', 'bosc-cli', '--', 'node', 'run', '--config', resolvedConfig);
+if (isDaemon) {
+  cargoArgs.push('-p', 'bosc-server', '--', 'run', '--config', resolvedConfig);
+} else {
+  cargoArgs.push('-p', 'bosc-cli', '--', 'node', 'run', '--config', resolvedConfig);
+}
 
 console.log(`\x1b[36m[BOS Node Guardian]\x1b[0m Verified port ${port} is clear.`);
-console.log(`\x1b[32m[BOS Node Launcher]\x1b[0m Starting node with config '${resolvedConfig}'...\n`);
+console.log(`\x1b[32m[BOS Node Launcher]\x1b[0m Starting ${isDaemon ? 'production daemon (bosd)' : 'node runtime (bosc)'} with config '${resolvedConfig}'...\n`);
 
-const child = spawn('cargo', cargoArgs, { stdio: 'inherit', shell: true });
+const child = spawn('cargo', cargoArgs, {
+  stdio: 'inherit',
+  shell: false,
+  env: { ...process.env, BOS_DAEMON: '1' },
+});
 
 // 5. Optional UI hot reload: --ui starts Vite (http://localhost:5173), which proxies /api to this node.
 let ui = null;

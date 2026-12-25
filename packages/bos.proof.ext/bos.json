@@ -1,0 +1,7 @@
+{
+  "package_id": "bos.proof.ext",
+  "name": "Proof Extension",
+  "version": "1.0.0",
+  "publisher": "BOS",
+  "dependencies": ["bos.proof"]
+}

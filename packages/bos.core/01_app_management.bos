@@ -22,6 +22,21 @@ enum TenantStatus {
     Archived;
 }
 
+enum TenantMode {
+    extensible = true;
+    Demo;
+    Empty;
+    Sandbox;
+    Production;
+}
+
+enum ExperienceEdition {
+    extensible = true;
+    Essentials;
+    Premium;
+    PartnerLocalized;
+}
+
 enum CompanyStatus {
     extensible = true;
     Active;
@@ -81,7 +96,7 @@ enum CurrencyPosition {
 
 table CoreSetup {
     caption = "Core Platform and Environment Setup";
-    tableType = Normal;
+    tableType = Setup;
     dataPerCompany = false;
 
     primaryKeyCode: String(10) {
@@ -90,66 +105,91 @@ table CoreSetup {
 
     // Branding & Application Identity
     applicationTitle: String(100) {
+        caption = "Application Title";
         default = "BOS Business Operating System";
     };
     applicationSubtitle: String(200) {
+        caption = "Application Subtitle";
         default = "Next-Generation Intelligent Enterprise Architecture";
     };
-    applicationLogoUrl: String(255);
-    faviconUrl: String(255);
+    applicationLogoUrl: String(255) {
+        caption = "Application Logo URL";
+    };
+    faviconUrl: String(255) {
+        caption = "Favicon URL";
+    };
     supportContactEmail: String(100) {
+        caption = "Support Contact Email";
         default = "support@bos.local";
     };
 
     // UI & Color Theming
     colorTheme: Enum(ColorTheme) {
+        caption = "Color Theme";
         default = "CorporateBlue";
     };
     themeMode: Enum(ThemeMode) {
+        caption = "Theme Mode";
         default = "SystemAuto";
     };
     enableCompactDensity: Boolean {
+        caption = "Compact Density";
         default = false;
     };
 
     // Regional & Localization
     defaultLocale: String(20) {
+        caption = "Default Locale";
         default = "en-US";
     };
     defaultTimezone: String(60) {
+        caption = "Default Timezone";
         default = "UTC";
     };
     dateFormat: Enum(DateFormatEnum) {
+        caption = "Date Format";
         default = "YYYY_MM_DD";
     };
     timeFormat: Enum(TimeFormatEnum) {
+        caption = "Time Format";
         default = "H24";
     };
     numberFormat: Enum(NumberFormatEnum) {
+        caption = "Number Format";
         default = "PeriodDecimal";
     };
     baseCurrencyCode: String(10) {
+        caption = "Base Currency Code";
         default = "USD";
     };
     currencySymbol: String(10) {
+        caption = "Currency Symbol";
         default = "$";
     };
     currencyPosition: Enum(CurrencyPosition) {
+        caption = "Currency Position";
         default = "BeforeAmount";
     };
 
     // Posting Date Guards & Accounting Boundaries
-    allowPostingFrom: Date;
-    allowPostingTo: Date;
+    allowPostingFrom: Date {
+        caption = "Allow Posting From";
+    };
+    allowPostingTo: Date {
+        caption = "Allow Posting To";
+    };
     enableAuditChaining: Boolean {
+        caption = "Audit Chaining";
         default = true;
     };
 
     // System Maintenance
     isMaintenanceMode: Boolean {
+        caption = "Maintenance Mode";
         default = false;
     };
     maintenanceMessage: String(255) {
+        caption = "Maintenance Message";
         default = "System is undergoing planned maintenance. Please check back shortly.";
     };
 
@@ -162,27 +202,54 @@ table Tenant {
     dataPerCompany = false;
 
     code: String(50) {
+        caption = "Code";
         notNull = true;
         unique = true;
     };
     name: String(100) {
+        caption = "Name";
         notNull = true;
     };
     tier: Enum(TenantTier) {
+        caption = "Tier";
         default = "Professional";
     };
     status: Enum(TenantStatus) {
+        caption = "Status";
         default = "Active";
     };
+    tenantMode: Enum(TenantMode) {
+        caption = "Tenant Mode";
+        default = "Empty";
+    };
+    experienceEdition: Enum(ExperienceEdition) {
+        caption = "Experience Edition";
+        default = "Essentials";
+    };
+    sampleDataEnabled: Boolean {
+        caption = "Sample Data Enabled";
+        default = false;
+    };
+    liveGstAllowed: Boolean {
+        caption = "Live GST Posting Allowed";
+        default = false;
+    };
     maxUsers: Integer {
+        caption = "Max Users";
         default = 50;
     };
     storageQuotaMb: Integer {
+        caption = "Storage Quota (MB)";
         default = 10240;
     };
-    primaryContactEmail: String(100);
-    customDomain: String(255);
+    primaryContactEmail: String(100) {
+        caption = "Primary Contact Email";
+    };
+    customDomain: String(255) {
+        caption = "Custom Domain";
+    };
     isActive: Boolean {
+        caption = "Active";
         default = true;
     };
 
@@ -196,39 +263,69 @@ table Company {
     dataPerCompany = false;
 
     code: String(30) {
+        caption = "Code";
         notNull = true;
         unique = true;
     };
     name: String(100) {
+        caption = "Name";
         notNull = true;
     };
-    legalName: String(150);
-    taxRegistrationNo: String(50);
+    legalName: String(150) {
+        caption = "Legal Name";
+    };
+    taxRegistrationNo: String(50) {
+        caption = "Tax Registration No.";
+    };
     baseCurrencyCode: String(10) {
+        caption = "Base Currency Code";
         default = "USD";
     };
     countryCode: String(10) {
+        caption = "Country Code";
         default = "US";
     };
-    addressLine1: String(120);
-    addressLine2: String(120);
-    city: String(60);
-    stateOrProvince: String(60);
-    postalCode: String(20);
-    phoneNo: String(30);
-    email: String(100);
-    websiteUrl: String(255);
-    logoUrl: String(255);
+    addressLine1: String(120) {
+        caption = "Address Line1";
+    };
+    addressLine2: String(120) {
+        caption = "Address Line2";
+    };
+    city: String(60) {
+        caption = "City";
+    };
+    stateOrProvince: String(60) {
+        caption = "State Or Province";
+    };
+    postalCode: String(20) {
+        caption = "Postal Code";
+    };
+    phoneNo: String(30) {
+        caption = "Phone No.";
+    };
+    email: String(100) {
+        caption = "Email";
+    };
+    websiteUrl: String(255) {
+        caption = "Website URL";
+    };
+    logoUrl: String(255) {
+        caption = "Logo URL";
+    };
     fiscalYearStartMonth: Integer {
+        caption = "Fiscal Year Start Month";
         default = 1;
     };
     isDefaultCompany: Boolean {
+        caption = "Default Company";
         default = false;
     };
     status: Enum(CompanyStatus) {
+        caption = "Status";
         default = "Active";
     };
     isActive: Boolean {
+        caption = "Active";
         default = true;
     };
 
@@ -242,22 +339,28 @@ table Currency {
     dataPerCompany = false;
 
     code: String(10) {
+        caption = "Code";
         notNull = true;
         unique = true;
     };
     name: String(60) {
+        caption = "Name";
         notNull = true;
     };
     symbol: String(10) {
+        caption = "Symbol";
         notNull = true;
     };
     decimalPlaces: Integer {
+        caption = "Decimal Places";
         default = 2;
     };
     isBaseCurrency: Boolean {
+        caption = "Base Currency";
         default = false;
     };
     isActive: Boolean {
+        caption = "Active";
         default = true;
     };
 
@@ -270,18 +373,26 @@ table CountryRegion {
     dataPerCompany = false;
 
     code: String(10) {
+        caption = "Code";
         notNull = true;
         unique = true;
     };
     name: String(100) {
+        caption = "Name";
         notNull = true;
     };
-    isoNumericCode: String(5);
-    defaultCurrencyCode: String(10);
+    isoNumericCode: String(5) {
+        caption = "ISO Numeric Code";
+    };
+    defaultCurrencyCode: String(10) {
+        caption = "Default Currency Code";
+    };
     addressFormat: String(50) {
+        caption = "Address Format";
         default = "CityStateZip";
     };
     isActive: Boolean {
+        caption = "Active";
         default = true;
     };
 
@@ -330,8 +441,8 @@ tablelogic TenantLogic for Tenant {
         if (!rec.code || String(rec.code).trim().length === 0) {
             throw new Error("Validation Failed: Tenant 'code' is required.");
         }
-        rec.code = String(rec.code).toLowerCase().trim();
-        if (!/^[a-z0-9][a-z0-9._-]{1,49}$/.test(rec.code)) {
+        rec.code = String(rec.code).toUpperCase().trim();
+        if (!/^[A-Z0-9][A-Z0-9._-]{1,49}$/.test(rec.code)) {
             throw new Error("Validation Failed: Tenant code must be alphanumeric with dots, hyphens or underscores.");
         }
         if (!rec.name || String(rec.name).trim().length === 0) {
@@ -439,6 +550,30 @@ codeunit CoreManager {
         return setup;
     }
 
+    /// AMDP pushdown helpers: assignment-only bodies run in PostgreSQL (BOS-AMDP), not QuickJS.
+    @pushdown
+    ClearMaintenanceMode(rec) {
+        rec.isMaintenanceMode = false;
+    }
+
+    @pushdown
+    EnableAuditChaining(rec) {
+        rec.enableAuditChaining = true;
+    }
+
+    @pushdown
+    DisableCompactDensity(rec) {
+        rec.enableCompactDensity = false;
+    }
+
+    @pushdown
+    ApplySetupSafeDefaults(rec) {
+        rec.isMaintenanceMode = false;
+        rec.enableAuditChaining = true;
+        rec.enableCompactDensity = false;
+        rec.colorTheme = "CorporateBlue";
+    }
+
     UpdateSetup(patchData: any) {
         const patch = (rec && rec.patchData !== undefined) ? rec.patchData : (patchData || rec || {});
         let current = CoreSetup.get("PRIMARY");
@@ -508,25 +643,40 @@ codeunit CoreManager {
         return { success: true, message: "Core setup initialized successfully." };
     }
 
-    CreateCompany(code: String, name: String, baseCurrency: String, countryCode: String) {
+    CreateCompany(code: String, name: String, baseCurrency: String, countryCode: String, taxRegistrationNo: String) {
         const c = (rec && rec.code !== undefined) ? rec.code : code;
         const n = (rec && rec.name !== undefined) ? rec.name : name;
         const curr = (rec && rec.baseCurrency !== undefined) ? rec.baseCurrency : (baseCurrency || "USD");
         const cc = (rec && rec.countryCode !== undefined) ? rec.countryCode : (countryCode || "US");
+        const gstin = (rec && rec.taxRegistrationNo !== undefined) ? rec.taxRegistrationNo : (taxRegistrationNo || "");
 
         if (!c || !n) throw new Error("Both company code and company name are required.");
         const cleanCode = String(c).toUpperCase().trim();
+        const cleanCountry = String(cc).toUpperCase().trim();
 
         if (Company.get(cleanCode)) {
             throw new Error(`Company with code '${cleanCode}' already exists.`);
+        }
+
+        // Inherit currency from default company when caller omits it (U5 multi-company unlock).
+        let currency = String(curr || "").toUpperCase().trim();
+        if (!currency || currency === "USD") {
+            const defaults = Company.find({ isDefaultCompany: true }) || [];
+            if (defaults.length > 0 && defaults[0].baseCurrencyCode) {
+                currency = String(defaults[0].baseCurrencyCode).toUpperCase();
+            }
+        }
+        if (cleanCountry === "IN" && gstin && String(gstin).trim().length > 0 && String(gstin).trim().length !== 15) {
+            throw new Error("India GSTIN must be 15 characters when provided.");
         }
 
         const newCompany = Company.insert({
             code: cleanCode,
             name: String(n).trim(),
             legalName: String(n).trim(),
-            baseCurrencyCode: String(curr).toUpperCase().trim(),
-            countryCode: String(cc).toUpperCase().trim(),
+            baseCurrencyCode: currency || "USD",
+            countryCode: cleanCountry,
+            taxRegistrationNo: gstin ? String(gstin).trim().toUpperCase() : "",
             status: "Active",
             isActive: true,
             isDefaultCompany: false
@@ -535,14 +685,20 @@ codeunit CoreManager {
         return { success: true, company: newCompany };
     }
 
-    CreateTenant(code: String, name: String, tier: String, contactEmail: String) {
+    CreateTenant(code: String, name: String, tier: String, contactEmail: String, tenantMode: String, experienceEdition: String) {
         const c = (rec && rec.code !== undefined) ? rec.code : code;
         const n = (rec && rec.name !== undefined) ? rec.name : name;
         const t = (rec && rec.tier !== undefined) ? rec.tier : (tier || "Professional");
         const email = (rec && rec.contactEmail !== undefined) ? rec.contactEmail : contactEmail;
+        const modeRaw = (rec && rec.tenantMode !== undefined) ? rec.tenantMode : (tenantMode || "Empty");
+        const expRaw = (rec && rec.experienceEdition !== undefined) ? rec.experienceEdition : (experienceEdition || "Essentials");
 
         if (!c || !n) throw new Error("Both tenant code and tenant name are required.");
         const cleanCode = String(c).toLowerCase().trim();
+        const mode = String(modeRaw || "Empty");
+        const isDemo = mode === "Demo";
+        const isSandbox = mode === "Sandbox";
+        const isProd = mode === "Production";
 
         if (Tenant.get(cleanCode)) {
             throw new Error(`Tenant with code '${cleanCode}' already exists.`);
@@ -553,6 +709,10 @@ codeunit CoreManager {
             name: String(n).trim(),
             tier: t,
             status: "Active",
+            tenantMode: mode,
+            experienceEdition: String(expRaw || "Essentials"),
+            sampleDataEnabled: isDemo,
+            liveGstAllowed: isProd && !isSandbox,
             maxUsers: t === "Enterprise" ? 500 : 50,
             storageQuotaMb: t === "Enterprise" ? 102400 : 10240,
             primaryContactEmail: email ? String(email).trim() : "",
@@ -560,6 +720,23 @@ codeunit CoreManager {
         });
 
         return { success: true, tenant: newTenant };
+    }
+
+    // Monotonic edition unlock: append checklist items; never re-seed Express Setup / sample data.
+    UnlockExperience(tenantCode: String, experienceEdition: String) {
+        const code = String((rec && rec.tenantCode !== undefined) ? rec.tenantCode : tenantCode || "").trim();
+        const edition = String((rec && rec.experienceEdition !== undefined) ? rec.experienceEdition : (experienceEdition || "Premium"));
+        if (!code) throw new Error("tenantCode is required.");
+        const tenant = Tenant.get(code);
+        if (!tenant) throw new Error(`Tenant '${code}' not found.`);
+        if (tenant.experienceEdition === "Premium" && edition === "Essentials") {
+            throw new Error("U3 blocked: cannot downgrade Premium experience to Essentials while Premium license features remain enabled.");
+        }
+        Tenant.update(code, { experienceEdition: edition });
+        try {
+            ctx.call("OnboardingManager", "SeedChecklist", {});
+        } catch (_e) { /* checklist package may not be installed yet */ }
+        return { success: true, experienceEdition: edition, message: "Edition unlocked; existing setup cards remain completed." };
     }
 }
 
@@ -570,6 +747,8 @@ codeunit CoreManager {
 page CoreSetupCard for CoreSetup {
     pageType = Card;
     caption = "Core Platform and Environment Setup";
+    insertAllowed = false;
+    deleteAllowed = false;
 
     layout {
         area(Content) {
@@ -674,7 +853,8 @@ page CoreSetupCard for CoreSetup {
 }
 
 page TenantList for Tenant {
-    pageType = List;
+    pageType = Worksheet;
+    cardPage = TenantCard;
     caption = "Tenant Organizations";
 
     layout {
@@ -688,6 +868,12 @@ page TenantList for Tenant {
                 }
                 field(tier) {
                     caption = "Subscription Tier";
+                }
+                field(tenantMode) {
+                    caption = "Mode";
+                }
+                field(experienceEdition) {
+                    caption = "Experience";
                 }
                 field(status) {
                     caption = "Status";
@@ -726,6 +912,18 @@ page TenantCard for Tenant {
                 field(tier) {
                     caption = "Subscription Tier";
                 }
+                field(tenantMode) {
+                    caption = "Tenant Mode (Demo/Empty/Sandbox/Production)";
+                }
+                field(experienceEdition) {
+                    caption = "Experience Edition";
+                }
+                field(sampleDataEnabled) {
+                    caption = "Sample Data Enabled";
+                }
+                field(liveGstAllowed) {
+                    caption = "Live GST Allowed";
+                }
                 field(status) {
                     caption = "Status";
                 }
@@ -754,7 +952,8 @@ page TenantCard for Tenant {
 }
 
 page CompanyList for Company {
-    pageType = List;
+    pageType = Worksheet;
+    cardPage = CompanyCard;
     caption = "Legal Companies";
 
     layout {
@@ -854,8 +1053,55 @@ page CompanyCard for Company {
     }
 }
 
+page CreateCompanyWizard {
+    pageType = NavigatePage;
+    caption = "Add Company";
+    instructionalText = "U5 multi-company unlock: inherit currency from the default company; set GSTIN when country is IN.";
+    editable = true;
+
+    variables {
+        code: String(30) { caption = "Company Code"; };
+        name: String(100) { caption = "Company Name"; };
+        baseCurrency: String(10) = "INR";
+        countryCode: String(10) = "IN";
+        taxRegistrationNo: String(50) { caption = "GSTIN / Tax Reg. No."; };
+    }
+
+    layout {
+        area(Content) {
+            field(code) { required = true; }
+            field(name) { required = true; }
+            field(baseCurrency) { }
+            field(countryCode) { }
+            field(taxRegistrationNo) { }
+        }
+    }
+
+    actions {
+        action(Create) {
+            caption = "Create Company";
+            icon = "Building2";
+            primary = true;
+            inFooterBar = true;
+            onAction(rec, ctx) {
+                const vars = (ctx.page && ctx.page.variables) || {};
+                const res = ctx.call("CoreManager", "CreateCompany", {
+                    code: vars.code,
+                    name: vars.name,
+                    baseCurrency: vars.baseCurrency,
+                    countryCode: vars.countryCode,
+                    taxRegistrationNo: vars.taxRegistrationNo || ""
+                });
+                ctx.ui.notify("success", `Company '${vars.code}' created.`);
+                return res;
+            }
+        }
+    }
+}
+
 page CurrencyList for Currency {
-    pageType = List;
+    pageType = Worksheet;
+    cardPage = CurrencyCard;
     caption = "Currencies";
 
     layout {
@@ -916,7 +1162,8 @@ page CurrencyCard for Currency {
 }
 
 page CountryRegionList for CountryRegion {
-    pageType = List;
+    pageType = Worksheet;
+    cardPage = CountryRegionCard;
     caption = "Countries and Regions";
 
     layout {

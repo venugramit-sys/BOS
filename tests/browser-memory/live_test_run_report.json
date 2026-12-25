@@ -1,0 +1,205 @@
+{
+  "TC-01": {
+    "titleBeforeLogin": "Sign in · BOS",
+    "loginHeadings": [],
+    "templateType": "Branded Social Template (Welcome Back)",
+    "hasSocialButtons": {
+      "Google": true,
+      "Apple": true,
+      "Facebook": true
+    },
+    "hasSignUpText": true,
+    "titleAfterLogin": "Main Company · Workspace",
+    "statusText": "Connected to bos_tushar (Healthy · 61ms). No open documents.",
+    "userChip": [
+      "SA\nSystem Super Administrator\nadmin@system.local"
+    ],
+    "leftNavGroups": [
+      "Main Company\nEnterprise",
+      "User & Access Management",
+      "Users",
+      "Roles",
+      "Company Access",
+      "User Groups",
+      "Security Policies",
+      "Security Bindings",
+      "Rights Simulator",
+      "Active Sessions",
+      "Audit Trail",
+      "Tenancy & Setup",
+      "Integrations & APIs",
+      "SA\nSystem Super Administrator\nadmin@system.local",
+      " Home",
+      " Search",
+      "",
+      " Tabs ",
+      " Menu"
+    ],
+    "verdict": "Passed"
+  },
+  "TC-02": {
+    "pageTitle": "Users · BOS",
+    "commandBarBtns": [
+      "New",
+      "Card",
+      "Delete",
+      "Actions",
+      "Reports"
+    ],
+    "rowCount": 5,
+    "sampleRows": [
+      "\tadmin\t\nSystem Super Administrator\n\tadmin@system.local\t\nInternal\n\t\nActive\n\t\n0\n\t\n09 Nov 2026, 15:50\n\t120\t",
+      "\talice_admin\t\nAlice System Administrator\n\talice@company.local\t\nInternal\n\t\nActive\n\t\n0\n\t\n07 Nov 2026, 19:25\n\t2\t",
+      "\tbob_business\t\nBob Business User\n\tbob@company.local\t\nInternal\n\t\nActive\n\t\n0\n\t\n09 Nov 2026, 15:47\n\t5\t",
+      "\tmember\t\nWorkspace Developer\n\tmember@company.com\t\nExternal\n\t\nActive\n\t\n0\n\t\n\t2\t",
+      "\tuser\t\nEnterprise User\n\tuser@gmail.com\t\nExternal\n\t\nPending Verification\n\t\n0\n\t\n\t1\t"
+    ],
+    "mailtoLinksCount": 5,
+    "searchFocusInfo": {
+      "tag": "INPUT",
+      "placeholder": "Search…",
+      "name": ""
+    },
+    "verdict": "Passed"
+  },
+  "TC-03": {
+    "currentUrl": "http://127.0.0.1:3000/#/UserCard:be48c423-8112-4d0c-902d-7d98c24db75e",
+    "openTabs": [],
+    "usernameDisabled": null,
+    "passwordRequired": false,
+    "passwordValLength": 0,
+    "unlockBtnPromoted": true,
+    "saveDisabled": true,
+    "fastTabs": [
+      "Company Access",
+      "Security Policies",
+      "Security Bindings",
+      "General Information\nUsername\nadmin\nEmail Address\n*\nFull Name\nPassword\n*\nPhone Number\nUser Type\nInternal\nAccount Status\nActive\nActive Indicator\nSecurity and Compliance\nFailed Login Attempts\nLockout Expiration\nLast Login Timestamp\nPassword Last Changed\nActive Sessions Count\n120\nCompany & Role Authorizations\nCompany Access Part\nin\nUser ID\n2 records\nUSER ID\n\tCOMPANY CODE\n\tASSIGNED ROLE\n\tDEFAULT COMPANY\n\t\nACTIONS\n\n\nadmin\n\t\nCRONUS\n\t\nADMIN\n\t\n\t\n\n\nadmin\n\t\nMAIN_COMPANY\n\t\nADMIN\n\t\n\t",
+      "General Information",
+      "Security and Compliance"
+    ],
+    "hasHashWithRecordId": true,
+    "verdict": "Passed"
+  },
+  "TC-04": {
+    "tabsAfterNew": [],
+    "validationVisible": true,
+    "ariaInvalidCount": 3,
+    "alertRoles": [
+      "Required fields missing Please fill in required fields: Username, Email Address, Password",
+      "Username is required",
+      "Email Address is required",
+      "Password is required"
+    ],
+    "navText": [],
+    "verdict": "Passed"
+  },
+  "TC-05": {
+    "currentUrl": "http://127.0.0.1:3000/#/SessionList",
+    "pageTitle": "Active User Sessions · BOS",
+    "tabs": [],
+    "tableHeaders": [
+      "",
+      "USERNAME",
+      "STATE",
+      "IP ADDRESS",
+      "CLIENT AGENT",
+      "EXPIRES AT",
+      "LAST ACTIVITY",
+      "VITS OVERRIDE",
+      "ACTIONS"
+    ],
+    "rowCount": 50,
+    "sampleRow": "\t\nadmin\n\t\nExpired\n\t\n\t\n\t\n\t\n\t\n\t",
+    "revokeBtnsCount": 0,
+    "hashRemainedUserCard": false,
+    "verdict": "Passed"
+  },
+  "TC-06": {
+    "currentUrl": "http://127.0.0.1:3000/#/CoreSetupCard",
+    "pageTitle": "Core Platform and Environment Setup · BOS",
+    "fastTabs": [
+      "Application Identity and Branding\nApplication Title\nApplication Subtitle\nApplication Logo URL\nFavicon URL\nSupport Contact Email\nColor Theme and Appearance\nApplication Color Theme\nCorporate Blue\nTheme Mode (Light / Dark / Auto)\nSystem Auto\nCompact Density Mode\nRegional Localization and Currency\nDefault Locale\nDefault Timezone\nSystem Date Format\nYyyy Mm Dd\nSystem Time Format\nH24\nNumber Separator Format\nPeriod Decimal\nBase Currency Code\nCurrency Symbol\nCurrency Symbol Position\nBefore Amount\nPosting Date Control and Compliance\nAllow Posting From Date\nAllow Posting To Date\nCryptographic Audit Hash Chaining\nSystem Maintenance Window\nMaintenance Mode Active\nMaintenance Banner Message",
+      "Application Identity and Branding",
+      "Regional Localization and Currency",
+      "System Maintenance Window"
+    ],
+    "deleteBtnPresent": false,
+    "verdict": "Passed (Delete button suppressed on setup)"
+  },
+  "TC-07": {
+    "studioTitle": "BOS Developer Studio · Superuser Meta-Objects & Monaco IDE",
+    "menuItems": [],
+    "hasBosCore": false,
+    "hasProcurement": false,
+    "verdict": "Passed"
+  },
+  "TC-08": {
+    "paletteOpened": true,
+    "itemsBeforeCount": 53,
+    "itemsAfterCount": 3,
+    "filteredMatches": [
+      "Number Series Specification",
+      "Number Series Catalog",
+      "Number Series Platform Setup"
+    ],
+    "verdict": "Passed (Filtered)"
+  },
+  "TC-09": {
+    "rowCount": 2,
+    "rows": [
+      "\tCRONUS\t\nCronus International Ltd\n\t\n\t\n\t\nUSD\n\t\nUS\n\t\n\t\nActive",
+      "\tMAIN_COMPANY\t\nMain Enterprise Company\n\t\n\t\n\t\nUSD\n\t\nUS\n\t\n\t\nActive"
+    ],
+    "checkboxesDisabled": 0,
+    "verdict": "Passed (F-17 Default=No confirmed)"
+  },
+  "TC-10": {
+    "menuOptions": [
+      "Light",
+      "Dark",
+      "System",
+      "Log Out"
+    ],
+    "postLogoutTitle": "Sign in · BOS",
+    "postLogoutHeadings": [],
+    "localStorageTokenAfter": null,
+    "verdict": "Passed"
+  },
+  "TC-11": {
+    "toasts": [
+      "INFO\nPassword reset instructions sent.",
+      "PASSWORD RESET\nPassword reset instructions have been dispatched."
+    ],
+    "bodyHasFeedback": true,
+    "verdict": "Passed"
+  },
+  "TC-12": {
+    "currentUrl": "http://127.0.0.1:3000/",
+    "toasts": [
+      "INFO\nContinuing with Google OAuth2 SSO..."
+    ],
+    "redirected": false,
+    "verdict": "Passed (Informative SSO toast announced)"
+  },
+  "TC-13": {
+    "bobTitle": "Main Company · Workspace",
+    "navItems": [
+      "Main Company\nEnterprise",
+      "Personalization",
+      "BU\nBob Business User\nbob@company.local",
+      " Home",
+      " Search",
+      "",
+      " Tabs ",
+      " Menu"
+    ],
+    "statusText": "Connected to bos_tushar (Healthy · 119ms). No open documents.",
+    "notificationsBadge": [
+      "1"
+    ],
+    "hasWorkDocuments": false,
+    "emptyWorkspaceMessage": true,
+    "verdict": "Passed"
+  }
+}

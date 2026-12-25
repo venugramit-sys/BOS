@@ -17,7 +17,7 @@
 
 ### 2. High-Performance Optimization
 - **Zero N+1 Queries**: Never query inside loops. Use batch lookups (`findMany({ where: { id: { in: ids } } })`) or declarative FlowFields (`calcFields("totalAmount")`).
-- **QuickJS Sandbox Governance**: Max 8MB RAM, 100,000 instructions fuel limit, 512KB stack limit. Use single-pass `for...of` loops (avoid chaining `.map().filter().reduce()`). No deep recursion.
+- **QuickJS Sandbox Governance**: Max 8MB RAM, 1,000,000 instructions fuel limit (legacy IR stamp `100_000` is upgraded at execute time), 512KB stack limit. Host SQL/crypto calls debit the same budget. Use single-pass `for...of` loops (avoid chaining `.map().filter().reduce()`). No deep recursion.
 - **Pessimistic Locking**: Acquire row locks before updating shared sequences/balances:
   ```typescript
   const series = NumberSeries.lock(seriesCode);

@@ -37,12 +37,12 @@ Every business package MUST include a dedicated singleton configuration table an
 
 ### 4. Mandatory Pre-Authoring Codebase Inspection
 Inspect active compiler and runtime implementation prior to drafting objects:
-- `crates/bosc-syntax`: Check `ast.rs` / `parser.rs` for supported syntax across all 12 meta-objects.
+- `crates/bosc-syntax`: Check `ast.rs` / `parser/` for supported syntax across all 12 meta-objects.
 - `crates/bosc-analyzer`: Verify type-checking, FlowField formulas, relation constraints, and page resolution (`page_resolver.rs`, `page_merger.rs`).
 - `crates/bosc-ir`: Verify `ModelIR`, `PageControlKind` (`Group`, `Field`, `Action`, `Repeater`, `Part`), and `PageType`.
 - `crates/bosc-runtime`: Verify QuickJS sandbox context (`ctx.db`, `ctx.call`, `ctx.crypto`, `ctx.audit`, `ctx.ui`, tenancy `ctx.tenantId`/`ctx.companyId`, limits: 8MB RAM / 100k fuel).
 - `crates/bosc-codegen-db`: Table DDL, indexes, and Row-Level Security (RLS) generation.
-- **ADRs** (`docs/planning/adr/`): ADR 0001 (UUIDv7, readable codes), ADR 0002 (tenant isolation `_tenant_id`), ADR 0004 (token hashing; never store raw session tokens), ADR 0007 (append-only hash-chained audit logging).
+- **ADRs** (`crate ARCHITECTURE.md): ADR 0001 (UUIDv7, readable codes), ADR 0002 (tenant isolation `_tenant_id`), ADR 0004 (token hashing; never store raw session tokens), ADR 0007 (append-only hash-chained audit logging).
 
 ### 5. High-Performance Engineering & Naming Standards
 - **Singular PascalCase (No Module Prefixes)**: Table names must be simple and singular (`User`, `Customer`, `Item`, `OrderHeader`, `OrderLine`). Package IDs (`bos.auth`, `bos.sales`) handle namespacing. PostgreSQL maps to singular snake_case (`order_header`).
@@ -112,7 +112,7 @@ Never stop at `bosc package build`. Always execute:
 5. **Remediation Loop**: Immediately fix any defect, rebuild, reinstall, and re-test before handoff.
 
 ### 11. Living Improvements Log
-Document compiler/runtime friction, missing warnings, or grammar enhancements in `docs/planning/bos_core_and_script_improvements.md`:
+Document compiler/runtime friction, missing warnings, or grammar enhancements in `crate ARCHITECTURE.md
 - Fields: `Date & Context`, `Affected Subsystem` (Compiler, Runtime, Codegen, UI, DSL), `Problem / Gap`, `Proposed Enhancement`, `Priority & Value (Score)`.
 
 ### 12. Quality Gate

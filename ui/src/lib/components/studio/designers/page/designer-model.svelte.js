@@ -8,7 +8,7 @@
  * Both modes preview the real compiled page (design build) with real records after every change.
  */
 import { designerApi } from "./designer-api.js";
-import { loadPreview, pageManifest } from "$lib/page-kit/loader.svelte.js";
+import { loadPreview, pageManifest } from "$lib/bos-ui/page-kit/loader.svelte.js";
 import { StudioApi } from "../../stores/studioApi.js";
 import {
   emptyChanges,
@@ -42,6 +42,7 @@ export class PageDesignerModel {
   source = $state("");
   savedSource = $state("");
   outline = $state.raw(null);
+  #pageFieldsCache = new Map();
   /** Lowered IR of the object being designed (page or extension). */
   ir = $state.raw(null);
   objectKind = $state("page");
@@ -73,6 +74,10 @@ export class PageDesignerModel {
   showingPublished = $state(false);
   /** An API page (no user interface): the designer offers code editing only. */
   apiPage = $state(false);
+  /** Original page source snapshot captured before applying a template, enabling 1-click restore. */
+  originalSourceBeforeTemplate = $state(null);
+  /** Set when Apply was refused because the change would delete or narrow data. */
+  destructiveConfirm = $state("");
 
   #previewSeq = 0;
   #previewTimer = null;
@@ -106,6 +111,9 @@ export class PageDesignerModel {
   }
   get canRedo() {
     return this.redoStack.length > 0;
+  }
+  get hasAppliedTemplate() {
+    return Boolean(this.originalSourceBeforeTemplate && this.source !== this.originalSourceBeforeTemplate);
   }
   get changeCount() {
     return changeCount(this.changes);
@@ -280,6 +288,49 @@ export class PageDesignerModel {
   async sourceLoaded(source) {
     if ((source ?? "") === this.source || this.dirty) return;
     await this.init(source);
+  }
+
+  /**
+   * Applies a ready-made template or archetype to the active page designer.
+   * Updates source, parses the new structure, re-evaluates page properties, and refreshes preview.
+   * Marks designer dirty so the user can review and hit "Apply" to save to disk.
+   */
+  async applyTemplate(newSource, templateInfo = null) {
+    if (!newSource) return;
+    if (!this.originalSourceBeforeTemplate) {
+      this.originalSourceBeforeTemplate = this.savedSource || this.source;
+    }
+    this.appliedTemplate = templateInfo || null;
+    // Snapshot the working design so Ctrl+Z / Undo restores the page from before Apply Template.
+    this.#push();
+    this.source = newSource;
+    await this.#parse();
+    this.objectKind = this.object?.kind ?? "page";
+    this.targetPage = this.objectKind === "pageextension" ? (this.object?.target ?? "") : this.name;
+    this.apiPage = String(this.ir?.page_type ?? "").toLowerCase() === "api";
+    const table = this.ir?.source_table ?? this.#base?.source_table;
+    if (table) this.fields = await designerApi.tableFields(table).catch(() => []);
+    await this.refreshPreview(true);
+    this.onSourceChange?.(this.source);
+  }
+
+  /**
+   * Restores the original page design prior to applying any template.
+   */
+  async restoreOriginalDesign() {
+    if (!this.originalSourceBeforeTemplate) return;
+    this.#push();
+    this.source = this.originalSourceBeforeTemplate;
+    this.originalSourceBeforeTemplate = null;
+    this.appliedTemplate = null;
+    await this.#parse();
+    this.objectKind = this.object?.kind ?? "page";
+    this.targetPage = this.objectKind === "pageextension" ? (this.object?.target ?? "") : this.name;
+    this.apiPage = String(this.ir?.page_type ?? "").toLowerCase() === "api";
+    const table = this.ir?.source_table ?? this.#base?.source_table;
+    if (table) this.fields = await designerApi.tableFields(table).catch(() => []);
+    await this.refreshPreview(true);
+    this.onSourceChange?.(this.source);
   }
 
   async init(source) {
@@ -507,7 +558,14 @@ export class PageDesignerModel {
       if (name === "caption") effectiveName = "instructional_text";
     }
     if (this.mode === "develop") {
-      const op = bosValue === null ? { op: "removeProperty", path: effectivePath, name: effectiveName, block } : { op: "setProperty", path: effectivePath, name: effectiveName, value: bosValue, block };
+      let targetPath = effectivePath;
+      if (effectivePath.startsWith("action:")) {
+        const flat = flatten(this.actionNodes);
+        const actName = effectivePath.slice(7);
+        const node = flat.find((n) => n.name && n.name.toLowerCase() === actName.toLowerCase());
+        if (node) targetPath = node.path;
+      }
+      const op = bosValue === null ? { op: "removeProperty", path: targetPath, name: effectiveName, block } : { op: "setProperty", path: targetPath, name: effectiveName, value: bosValue, block };
       return this.applyOps([op]);
     }
     this.#push();
@@ -526,6 +584,72 @@ export class PageDesignerModel {
       else this.changes = patchControl($state.snapshot(this.changes), control, { [effectiveName]: raw });
     }
     return this.refreshPreview();
+  }
+
+  /** Resolves and caches table columns for a target page (used by `part` link & `runPageLink` mappers). */
+  async loadPageFields(pageName) {
+    const key = String(pageName ?? "").trim().toLowerCase();
+    if (!key) return [];
+    if (this.#pageFieldsCache.has(key)) return this.#pageFieldsCache.get(key);
+    try {
+      const manifestEntry = pageManifest.entry(pageName);
+      let table = manifestEntry?.table ?? manifestEntry?.source_table ?? null;
+      if (!table) {
+        const compiled = await designerApi.compiled(pageName);
+        table = compiled?.page?.source_table ?? compiled?.base?.source_table ?? null;
+      }
+      if (!table) {
+        this.#pageFieldsCache.set(key, []);
+        return [];
+      }
+      const cols = await designerApi.tableFields(table);
+      this.#pageFieldsCache.set(key, cols);
+      return cols;
+    } catch (e) {
+      console.warn(`[PageDesignerModel] Failed to resolve fields for page '${pageName}':`, e);
+      return [];
+    }
+  }
+
+  /** Replaces all entries inside a `link` / `subPageLink` / `runPageLink` block in develop mode. */
+  async setLinkEntries(path, blockName, nextEntries, prevFields = []) {
+    if (this.mode !== "develop") {
+      this.notice = "Link mappings can only be edited in Develop mode.";
+      return;
+    }
+    let targetPath = path;
+    if (targetPath.startsWith("action:")) {
+      const flat = flatten(this.actionNodes);
+      const actName = targetPath.slice(7);
+      const node = flat.find((n) => n.name && n.name.toLowerCase() === actName.toLowerCase());
+      if (node) targetPath = node.path;
+    }
+    const ops = [];
+    const nextNames = new Set();
+    const validEntries = [];
+    for (const row of nextEntries ?? []) {
+      const field = String(row?.field ?? "").trim();
+      const expr = String(row?.expr ?? "").trim();
+      if (!field || !expr) continue;
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(field)) {
+        throw new Error(`'${field}' is not a valid child field name`);
+      }
+      if (/[;{}]/.test(expr.replace(/"(?:[^"\\]|\\.)*"/g, ""))) {
+        throw new Error(`expression '${expr}' cannot contain ; { or }`);
+      }
+      nextNames.add(field);
+      validEntries.push({ field, expr });
+    }
+    for (const prev of prevFields ?? []) {
+      if (!nextNames.has(prev)) {
+        ops.push({ op: "removeProperty", path: targetPath, name: prev, block: blockName });
+      }
+    }
+    for (const { field, expr } of validEntries) {
+      ops.push({ op: "setProperty", path: targetPath, name: field, value: expr, block: blockName });
+    }
+    if (!ops.length) return;
+    return this.applyOps(ops);
   }
 
   /** Moves a control next to / into `target` (`placement`: before | after | inside). */
@@ -643,9 +767,15 @@ export class PageDesignerModel {
     primary = false,
     promoted = false,
     promotedCategory = null,
+    promotedOnly = false,
+    isDefault = false,
+    inFooterBar = false,
+    ellipsis = false,
     confirm = null,
     shortcut = null,
     tooltip = null,
+    showWhen = null,
+    enableWhen = null,
     runCodeunit = null,
     openPage = null,
     runPageMode = null,
@@ -663,16 +793,23 @@ export class PageDesignerModel {
     if (primary) lines.push(`    primary = true;`);
     if (promoted) lines.push(`    promoted = true;`);
     if (promotedCategory) lines.push(`    promotedCategory = ${promotedCategory};`);
+    if (promotedOnly) lines.push(`    promotedOnly = true;`);
+    if (isDefault) lines.push(`    isDefault = true;`);
+    if (inFooterBar) lines.push(`    inFooterBar = true;`);
+    if (ellipsis) lines.push(`    ellipsis = true;`);
     if (confirm) lines.push(`    confirm = "${confirm.replace(/"/g, '\\"')}";`);
     if (shortcut) lines.push(`    shortcut = "${shortcut}";`);
     if (tooltip) lines.push(`    tooltip = "${tooltip.replace(/"/g, '\\"')}";`);
+    if (showWhen) lines.push(`    showWhen = ${showWhen};`);
+    if (enableWhen) lines.push(`    enableWhen = ${enableWhen};`);
     if (runCodeunit) lines.push(`    runCodeunit = ${runCodeunit};`);
     if (openPage) lines.push(`    openPage = ${openPage};`);
     if (runPageMode) lines.push(`    runPageMode = ${runPageMode};`);
     if (runPageLink) lines.push(`    runPageLink = "${runPageLink}";`);
-    if (script) {
-      lines.push(`    trigger onAction() {`);
-      lines.push(`        ${script}`);
+    if (script && script.trim()) {
+      lines.push(`    trigger onAction(rec, ctx) {`);
+      const bodyLines = script.trim().split("\n").map((l) => `        ${l}`).join("\n");
+      lines.push(bodyLines);
       lines.push(`    }`);
     }
     lines.push(`}`);
@@ -712,15 +849,78 @@ export class PageDesignerModel {
   }
 
   /**
+   * Updates an existing action by replacing its definition cleanly in develop mode.
+   */
+  async updateAction(oldName, actionData) {
+    if (this.mode !== "develop") {
+      this.notice = "Actions can only be modified in Develop mode.";
+      return;
+    }
+    const flat = flatten(this.actionNodes);
+    const target = oldName.startsWith("action:") ? oldName.slice(7) : oldName;
+    const oldNode = flat.find((n) => n.name && n.name.toLowerCase() === target.toLowerCase() || n.path === oldName);
+    if (oldNode) {
+      await this.removeAction(oldNode.path);
+    }
+    await this.addAction(actionData);
+  }
+
+  /**
+   * Clones an existing action as a copy.
+   */
+  async duplicateAction(actionName) {
+    if (this.mode !== "develop") return;
+    const target = actionName.startsWith("action:") ? actionName.slice(7) : actionName;
+    const flat = flatten(this.actionNodes);
+    const node = flat.find((n) => n.name && n.name.toLowerCase() === target.toLowerCase());
+    const compiled = this.compiled?.actions?.find((a) => a.name.toLowerCase() === target.toLowerCase());
+    if (!compiled && !node) return;
+
+    const newName = `${target}_Copy`;
+    const newCaption = `${compiled?.caption ?? node?.name ?? target} (Copy)`;
+    const actionData = {
+      name: newName,
+      caption: newCaption,
+      area: compiled?.area ?? "Processing",
+      group: compiled?.group ?? null,
+      icon: compiled?.icon ?? null,
+      primary: compiled?.primary ?? false,
+      promoted: compiled?.promoted ?? false,
+      promotedCategory: compiled?.promotedCategory ?? null,
+      promotedOnly: compiled?.promotedOnly ?? false,
+      confirm: compiled?.confirm ?? null,
+      shortcut: compiled?.shortcut ?? null,
+      tooltip: compiled?.tooltip ?? null,
+      runCodeunit: compiled?.runCodeunit ?? null,
+      openPage: compiled?.openPage ?? null,
+      runPageMode: compiled?.runPageMode ?? null,
+      runPageLink: compiled?.runPageLink ?? null,
+      showWhen: compiled?.showWhen ? JSON.stringify(compiled.showWhen) : null,
+      enableWhen: compiled?.enableWhen ? JSON.stringify(compiled.enableWhen) : null
+    };
+    return this.addAction(actionData);
+  }
+
+  /**
    * Adds an action menu group container inside an area.
    */
-  async addActionGroup({ name, caption, area = "Processing" }) {
+  async addActionGroup({ name, caption, area = "Processing", parentGroup = null }) {
     if (this.mode !== "develop") {
       this.notice = "Action groups can only be added in Develop mode.";
       return;
     }
     const groupSource = `group(${name}) {\n    caption = "${caption.replace(/"/g, '\\"')}";\n}`;
     const flatActions = flatten(this.actionNodes);
+    if (parentGroup) {
+      const parentNode = flatActions.find(
+        (n) => n.kind === "group" && n.name.toLowerCase() === parentGroup.toLowerCase()
+      );
+      if (parentNode) {
+        await this.applyOps([{ op: "insert", parent: parentNode.path, before: null, source: groupSource }]);
+        await this.refreshPreview();
+        return;
+      }
+    }
     const areaNode = flatActions.find(
       (n) => n.kind === "area" && n.name.toLowerCase() === area.toLowerCase()
     );
@@ -805,28 +1005,36 @@ export class PageDesignerModel {
   // SAVE
   // ----------------------------------------------------
 
-  async save() {
+  async save(allowDestructive = false) {
     this.saving = true;
     this.error = "";
     try {
       if (this.mode === "develop") {
         if (this.parseError) throw new Error(`The source has a syntax error: ${this.parseError.message}`);
-        const res = await StudioApi.applyScript(this.source, this.packageName);
+        const res = await StudioApi.applyScript(this.source, this.packageName, { allowDestructive });
         // `/api/script/apply` answers 200 with `applied: false` when the script has errors.
         if (res?.applied === false || res?.success === false) {
           const errors = (res.diagnostics ?? []).filter((d) => String(d.severity).toLowerCase() === "error");
           throw new Error(errors.length ? errors.map((d) => `${d.code ? d.code + ": " : ""}${d.message}`).join("\n") : res.message || "The page was not applied.");
         }
+        this.destructiveConfirm = "";
         this.savedSource = this.source;
-        this.notice = "Page applied and published.";
+        this.notice = "Studio Publish: page applied (check → install path).";
+        await pageManifest.refresh();
+        await this.refreshPreview(true);
       } else {
         const res = await designerApi.saveCustomization(this.targetPage, this.changes);
         this.savedChanges = $state.snapshot(this.changes);
         this.diagnostics = res.diagnostics ?? this.diagnostics;
-        this.notice = "Customization published for everyone using this database.";
+        this.notice = "Studio Publish: customization live for everyone using this database.";
       }
       return true;
     } catch (e) {
+      if (e.status === 409 && !allowDestructive) {
+        this.destructiveConfirm = e.message || "This change deletes or converts existing data.";
+        this.error = this.destructiveConfirm;
+        return false;
+      }
       this.error = e.message ?? String(e);
       if (e.diagnostics?.length) this.diagnostics = e.diagnostics;
       return false;

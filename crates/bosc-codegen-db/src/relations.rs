@@ -156,6 +156,13 @@ BEGIN
         v_not_valid
     );
 
+    EXECUTE format(
+        'CREATE INDEX IF NOT EXISTS %I ON %s (%s)',
+        left('idx_fk_' || p_table || '_' || p_column, 63),
+        v_source,
+        array_to_string(ARRAY(SELECT quote_ident(x) FROM unnest(v_src_cols) WITH ORDINALITY AS u(x, o) ORDER BY o), ', ')
+    );
+
     IF v_not_valid = '' THEN
         RETURN 'created';
     END IF;

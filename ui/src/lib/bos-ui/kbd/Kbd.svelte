@@ -4,7 +4,8 @@
 
   let {
     keys = "",
-    class: className = ""
+    class: className = "",
+    children = undefined
   } = $props();
 
   let parts = $derived(shortcutParts(keys));
@@ -18,5 +19,9 @@
         {part}
       </span>
     {/each}
+  </kbd>
+{:else if children}
+  <kbd class={cn("inline-flex items-center px-1.5 py-0.5 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 font-mono text-[10px] text-slate-500 dark:text-slate-400 leading-none", className)}>
+    {@render children()}
   </kbd>
 {/if}

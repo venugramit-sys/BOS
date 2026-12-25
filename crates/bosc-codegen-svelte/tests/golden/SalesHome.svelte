@@ -11,8 +11,8 @@
     {"i":0,"kind":"area","name":"RoleCenter","path":"area:RoleCenter","visible":true},
     {"caption":"Good morning","i":1,"kind":"headline","name":"Greeting","path":"area:RoleCenter/headline:Greeting","visible":true},
     {"caption":"Orders","i":2,"kind":"cuegroup","name":"Orders","path":"area:RoleCenter/cuegroup:Orders","visible":true},
-    {"caption":"Open Orders","field":{"binding":"flowField","control":"number","data_type":"Integer","decimals":[0,0],"drill_down":{"table":"SalesHeader"},"editable":false,"key":"open_orders","required":false,"source":"openOrders"},"i":3,"kind":"cue","name":"openOrders","path":"area:RoleCenter/cuegroup:Orders/cue:openOrders","style":{"emphasis":"Favorable"},"visible":true},
-    {"caption":"Released Orders","field":{"binding":"flowField","control":"number","data_type":"Integer","decimals":[0,0],"drill_down":{"table":"SalesHeader"},"editable":false,"key":"released_orders","required":false,"source":"releasedOrders"},"i":4,"kind":"cue","name":"releasedOrders","path":"area:RoleCenter/cuegroup:Orders/cue:releasedOrders","visible":true},
+    {"caption":"Open Orders","field":{"binding":"flowField","calculation":"count","control":"number","data_type":"Integer","decimals":[0,0],"drill_down":{"filter_dsl":"status == \"Open\"","table":"SalesHeader"},"editable":false,"key":"open_orders","required":false,"source":"openOrders"},"i":3,"kind":"cue","name":"openOrders","path":"area:RoleCenter/cuegroup:Orders/cue:openOrders","style":{"emphasis":"Favorable"},"visible":true},
+    {"caption":"Released Orders","field":{"binding":"flowField","calculation":"count","control":"number","data_type":"Integer","decimals":[0,0],"drill_down":{"filter_dsl":"status == \"Released\"","table":"SalesHeader"},"editable":false,"key":"released_orders","required":false,"source":"releasedOrders"},"i":4,"kind":"cue","name":"releasedOrders","path":"area:RoleCenter/cuegroup:Orders/cue:releasedOrders","visible":true},
     {"caption":"Recent","i":5,"kind":"part","name":"Recent","part":{"page":"CustomerList"},"path":"area:RoleCenter/part:Recent","visible":true},
   ]);
   const X = Object.freeze({});

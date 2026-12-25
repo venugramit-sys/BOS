@@ -31,6 +31,7 @@ table NoSeries {
         caption = "Description";
     };
     seriesType: Enum(NoSeriesType) {
+        caption = "Series Type";
         default = "Standard";
     };
     defaultNos: Boolean {
@@ -48,6 +49,10 @@ table NoSeries {
     isActive: Boolean {
         caption = "Active";
         default = true;
+    };
+    gapAllowed: Boolean {
+        caption = "Allow Gaps (PostgreSQL Sequence Throughput)";
+        default = false;
     };
 
     primaryKey(code);
@@ -95,6 +100,7 @@ table NoSeriesLine {
     };
 
     primaryKey(id);
+    key(seriesCode, isOpen);
 }
 
 table NoSeriesRelationship {
@@ -118,6 +124,8 @@ table NoSeriesRelationship {
 
 table NoSeriesSetup {
     caption = "Number Series Configuration Setup";
+    tableType = Setup;
+    dataPerCompany = false;
 
     primaryKeyCode: String(20) {
         caption = "Primary Key Code";
@@ -241,10 +249,20 @@ codeunit NoSeriesManagement {
             { code: "GL_JNL", desc: "General Ledger Journal Batches", type: "Financial", start: "GL-2026-00001", end: "GL-2026-99999" }
         ];
 
+        const standardCodes = standardSeries.map(s => s.code);
+        const existingHeaders = NoSeries.findMany({
+            where: { code: { in: standardCodes } },
+            select: ["code"],
+            take: 100
+        }) || [];
+        const existingSet = new Set(existingHeaders.map(h => String(h.code || "").toUpperCase()));
+        const newHeaders = [];
+        const newLines = [];
+
         for (let i = 0; i < standardSeries.length; i++) {
             const s = standardSeries[i];
-            if (!NoSeries.get(s.code)) {
-                NoSeries.insert({
+            if (!existingSet.has(s.code.toUpperCase())) {
+                newHeaders.push({
                     code: s.code,
                     description: s.desc,
                     seriesType: s.type,
@@ -254,7 +272,7 @@ codeunit NoSeriesManagement {
                     isActive: true
                 });
 
-                NoSeriesLine.insert({
+                newLines.push({
                     id: ctx.crypto.uuidv7(),
                     seriesCode: s.code,
                     lineNo: 10000,
@@ -267,6 +285,11 @@ codeunit NoSeriesManagement {
                     isOpen: true
                 });
             }
+        }
+
+        if (newHeaders.length > 0) {
+            NoSeries.insertMany(newHeaders);
+            NoSeriesLine.insertMany(newLines);
         }
 
         return { success: true, message: "Standard enterprise number series initialized successfully." };
@@ -313,6 +336,53 @@ codeunit NoSeriesManagement {
             activeLine = lines[lines.length - 1]; // fallback to oldest starting line
         }
 
+        const stepString = (s: String, step: Integer) => {
+            const m = String(s).match(/^(.*?)(\d+)$/);
+            if (!m) return String(s) + "-" + step;
+            const nextVal = parseInt(m[2], 10) + step;
+            let digits = String(nextVal);
+            if (digits.length < m[2].length) digits = digits.padStart(m[2].length, "0");
+            return m[1] + digits;
+        };
+
+        // SCL-06 / I05: High-throughput sequence allocation without row locks.
+        // Avoids lock convoys when hundreds of concurrent writers create orders/documents.
+        if (header.gapAllowed) {
+            const starting = activeLine.startingNo || "1";
+            const numMatch = String(starting).match(/^(.*?)(\d+)$/);
+            const prefix = numMatch ? numMatch[1] : "";
+            const startVal = numMatch ? parseInt(numMatch[2], 10) : 1;
+            const padLen = numMatch ? numMatch[2].length : 6;
+            const inc = activeLine.incrementBy || 1;
+
+            let nextNo = "";
+            if (!shouldUpdate) {
+                nextNo = (!activeLine.lastNoUsed || String(activeLine.lastNoUsed).trim().length === 0)
+                    ? starting
+                    : stepString(activeLine.lastNoUsed, inc);
+            } else {
+                if (!ctx.sequence || typeof ctx.sequence.next !== "function") {
+                    throw new Error(`Number Series Error: Host sequence service unavailable for series '${cleanCode}'.`);
+                }
+                const seqVal = ctx.sequence.next(cleanCode, startVal, inc);
+                const formatted = String(seqVal).padStart(padLen, "0");
+                nextNo = prefix + formatted;
+            }
+
+            if (activeLine.endingNo) {
+                const endMatch = String(activeLine.endingNo).match(/^(.*?)(\d+)$/);
+                const nextMatch = String(nextNo).match(/^(.*?)(\d+)$/);
+                if (endMatch && nextMatch && endMatch[1] === nextMatch[1]) {
+                    if (parseInt(nextMatch[2], 10) > parseInt(endMatch[2], 10)) {
+                        throw new Error(`Number Series Error: Series '${cleanCode}' has exhausted its allocated range. Ending number was '${activeLine.endingNo}'.`);
+                    }
+                } else if (nextNo > activeLine.endingNo) {
+                    throw new Error(`Number Series Error: Series '${cleanCode}' has exhausted its allocated range. Ending number was '${activeLine.endingNo}'.`);
+                }
+            }
+            return nextNo;
+        }
+
         // ACQUIRE PESSIMISTIC ROW LOCK (SELECT ... FOR UPDATE) via generic Table.lock
         const lockedLine = NoSeriesLine.lock(activeLine.id);
         if (!lockedLine) {
@@ -329,10 +399,7 @@ codeunit NoSeriesManagement {
             nextNo = lockedLine.startingNo;
         } else {
             // Compute next number via prefix/suffix parsing
-            nextNo = ctx.call("NoSeriesManagement", "IncrementStringNumber", {
-                currentNumber: lockedLine.lastNoUsed,
-                incrementBy: lockedLine.incrementBy || 1
-            });
+            nextNo = stepString(lockedLine.lastNoUsed, lockedLine.incrementBy || 1);
         }
 
         // Check boundary limits (numerical suffix comparison to avoid lexicographical string length pitfalls)
@@ -373,6 +440,86 @@ codeunit NoSeriesManagement {
 
         return nextNo;
     }
+
+    GetNextBatch(seriesCode: String, batchCount: Integer, targetDate: String) {
+        const sc = (rec && rec.seriesCode !== undefined) ? rec.seriesCode : seriesCode;
+        const rawCount = (rec && rec.batchCount !== undefined) ? rec.batchCount : (batchCount || 1);
+        const count = Math.max(1, parseInt(String(rawCount), 10));
+        const td = (rec && rec.targetDate !== undefined) ? rec.targetDate : (targetDate || new Date().toISOString().slice(0, 10));
+
+        if (!sc || String(sc).trim().length === 0) {
+            throw new Error("Number Series Error: 'seriesCode' must be specified.");
+        }
+        const cleanCode = String(sc).toUpperCase().trim();
+
+        const header = NoSeries.get(cleanCode);
+        if (!header || !header.isActive) {
+            throw new Error(`Number Series Error: Series '${cleanCode}' is missing or deactivated.`);
+        }
+
+        const lines = NoSeriesLine.findMany({
+            where: { seriesCode: cleanCode, isOpen: true },
+            orderBy: { startingDate: "desc" }
+        });
+        if (!lines || lines.length === 0) {
+            throw new Error(`Number Series Error: No active lines found for series '${cleanCode}'.`);
+        }
+
+        let activeLine = null;
+        for (let i = 0; i < lines.length; i++) {
+            const lineDate = lines[i].startingDate;
+            if (!lineDate || lineDate <= td) {
+                activeLine = lines[i];
+                break;
+            }
+        }
+        if (!activeLine) {
+            activeLine = lines[lines.length - 1];
+        }
+
+        // ACQUIRE SINGLE CONCURRENCY ROW LOCK FOR THE ENTIRE BATCH
+        const lockedLine = NoSeriesLine.lock(activeLine.id);
+        if (!lockedLine) {
+            throw new Error(`Number Series Error: Failed to acquire concurrency lock on series line '${activeLine.id}'.`);
+        }
+
+        const numbers = [];
+        let curNo = lockedLine.lastNoUsed;
+        const inc = lockedLine.incrementBy || 1;
+
+        const stepString = (s: String, step: Integer) => {
+            const m = String(s).match(/^(.*?)(\d+)$/);
+            if (!m) return String(s) + "-" + step;
+            const nextVal = parseInt(m[2], 10) + step;
+            let digits = String(nextVal);
+            if (digits.length < m[2].length) digits = digits.padStart(m[2].length, "0");
+            return m[1] + digits;
+        };
+
+        for (let i = 0; i < count; i++) {
+            if (!curNo || String(curNo).trim().length === 0) {
+                curNo = lockedLine.startingNo;
+            } else {
+                curNo = stepString(curNo, inc);
+            }
+            numbers.push(curNo);
+        }
+
+        // Single batch update to database row
+        NoSeriesLine.update(lockedLine.id, {
+            lastNoUsed: numbers[numbers.length - 1],
+            lastDateUsed: td
+        });
+
+        return {
+            seriesCode: cleanCode,
+            count: numbers.length,
+            startingNo: numbers[0],
+            endingNo: numbers[numbers.length - 1],
+            numbers: numbers
+        };
+    }
+
 
     IncrementStringNumber(currentNumber: String, incrementBy: Integer) {
         const str = (rec && rec.currentNumber !== undefined) ? rec.currentNumber : currentNumber;
@@ -416,12 +563,29 @@ codeunit NoSeriesManagement {
     }
 }
 
+codeunit NumberSeriesManagement {
+    caption = "Number Series Management Wrapper";
+
+    getNext(seriesCode: String) {
+        return ctx.call("NoSeriesManagement", "GetNextNo", seriesCode);
+    }
+
+    GetNextNo(seriesCode: String, targetDate: String, updateSeries: Boolean) {
+        return ctx.call("NoSeriesManagement", "GetNextNo", seriesCode, targetDate, updateSeries);
+    }
+
+    GetNextBatch(seriesCode: String, batchCount: Integer, targetDate: String) {
+        return ctx.call("NoSeriesManagement", "GetNextBatch", { seriesCode, batchCount, targetDate });
+    }
+}
+
 // ----------------------------------------------------------------------------
 // 5. USER INTERFACE PAGES (Number Series)
 // ----------------------------------------------------------------------------
 
 page NoSeriesList for NoSeries {
-    pageType = List;
+    pageType = Worksheet;
+    cardPage = NoSeriesCard;
     caption = "Number Series Catalog";
 
     layout {
@@ -499,6 +663,9 @@ page NoSeriesCard for NoSeries {
                 field(dateOrder) {
                     caption = "Enforce Strict Chronology";
                 }
+                field(gapAllowed) {
+                    caption = "Allow Gaps (PostgreSQL Sequence Throughput)";
+                }
             }
         }
     }
@@ -507,6 +674,8 @@ page NoSeriesCard for NoSeries {
 page NoSeriesSetupCard for NoSeriesSetup {
     pageType = Card;
     caption = "Number Series Platform Setup";
+    insertAllowed = false;
+    deleteAllowed = false;
 
     layout {
         area(Content) {

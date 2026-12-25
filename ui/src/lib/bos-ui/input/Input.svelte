@@ -182,6 +182,8 @@
 
     const strVal = String(value).trim();
     if (!strVal || !/[+\-*/]/.test(strVal)) return;
+    // A plain signed number is a value, not a formula; evaluating it would round through a float.
+    if (/^[+-]?[\d,]*\.?\d+$/.test(strVal)) return;
 
     const evaluated = evaluateMath(strVal);
     if (evaluated !== null) {
@@ -342,10 +344,13 @@
       {readonly}
       {maxlength}
       inputmode={evalMath ? "text" : (type === "number" ? "numeric" : (type === "currency" ? "decimal" : undefined))}
+      aria-invalid={resolvedStatus === "error" || Boolean(errorMessage) ? "true" : undefined}
+      aria-describedby={errorMessage && id ? `${id}-error` : (helperText && id ? `${id}-helper` : undefined)}
       data-slot="bos-input"
       class={cn(
         "flex-1 min-w-0 bg-transparent px-2.5 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 outline-hidden font-normal",
         (autoUppercase || type === "code") && "font-mono uppercase tracking-wider",
+        type === "mono" && "font-mono",
         type === "currency" && "font-mono font-medium",
         type === "number" && "font-mono",
         (masked || type === "masked") && !isMaskRevealed && !isFocused && "tracking-widest font-mono",
@@ -520,7 +525,7 @@
     <div class="flex items-center gap-1.5 text-xs pt-0.5 animate-in fade-in-50 duration-150">
       {#if resolvedStatus === "error" && errorMessage}
         <AlertCircle class="size-3.5 text-rose-500 shrink-0" />
-        <span class="text-rose-600 dark:text-rose-400 font-medium">{errorMessage}</span>
+        <span id={id ? `${id}-error` : undefined} role="alert" class="text-rose-600 dark:text-rose-400 font-medium">{errorMessage}</span>
       {:else if resolvedStatus === "warning" && warningMessage}
         <AlertTriangle class="size-3.5 text-amber-500 shrink-0" />
         <span class="text-amber-600 dark:text-amber-400 font-medium">{warningMessage}</span>
@@ -529,8 +534,21 @@
         <span class="text-emerald-600 dark:text-emerald-400 font-medium">{successMessage}</span>
       {:else if helperText}
         <Info class="size-3.5 text-slate-400 shrink-0" />
-        <span class="text-slate-500 dark:text-slate-400">{helperText}</span>
+        <span id={id ? `${id}-helper` : undefined} class="text-slate-500 dark:text-slate-400">{helperText}</span>
       {/if}
     </div>
   {/if}
 </div>
+
+<style>
+  /* Suppress native browser (Edge/IE) password reveal and clear icons so BOS-UI custom toggle is purely exclusive */
+  input[type="password"]::-ms-reveal,
+  input[type="password"]::-ms-clear,
+  input::-ms-reveal,
+  input::-ms-clear {
+    display: none !important;
+    width: 0 !important;
+    height: 0 !important;
+    pointer-events: none !important;
+  }
+</style>

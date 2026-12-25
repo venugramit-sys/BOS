@@ -10,11 +10,18 @@ packages/bos.core/
 ├── bos.json                       # Package Manifest
 ├── 01_app_management.bos          # Multi-Tenant, Multi-Company, Regional & Theming
 ├── 02_user_management.bos         # User Master, Roles, User Groups & Personalization
-├── 03_user_auth.bos               # Sessions, Lockout, Argon2, TOTP MFA, Google SSO & VITS Override
+├── 03_user_auth.bos               # Sessions, Lockout, Argon2id passwords, TOTP MFA, claim tokens
 ├── 04_third_party_integration.bos # Scoped API Keys, OAuth IdP Providers & Service Accounts
 ├── 05_rbac_and_menus.bos          # Role Centers, Permissionsets & Navigation Trees
+├── 06_number_series.bos           # Sequential Number Series Engines & Lines
+├── 07_dimensions.bos              # Analytical Financial Dimensions & Values
+├── 08_email_communication.bos     # EmailSetup, EmailAccount, outbox & auth mail templates
+├── 09_assisted_onboarding.bos     # Day-1 checklist / invite assistance
+├── 11_core_reports.bos            # Platform Administration & Security Audit Reports
 └── README.md
 ```
+
+**Day-0 credentials:** the platform administrator password is created only by first-run provision (`/api/setup/provision` or `bosc setup`). Package install does not seed a random `admin` password. Outbound mail for resets/invites uses the `"email_account"` table (`PRIMARY`), upserted during that same provision from wizard fields or node `[email]`.
 
 ---
 
@@ -43,6 +50,7 @@ packages/bos.core/
   - Active session counts, lockout timestamps, last login tracking.
 - **Roles & RBAC (`Role`, `RoleList`, `RoleCard`, `UserRole`)**:
   - Fine-grained role definitions and user mappings.
+  - `UserRole.assignedBy` and `UserGroupMember.assignedBy` store the assigning user's username.
 - **User Groups & Teams (`UserGroup`, `UserGroupMember`)**:
   - Hierarchical user groups (e.g. `Finance Department`, `Operations`) with default role inheritance.
 - **User Personalization (`UserPersonalization`, `UserPersonalizationCard`)**:
@@ -56,27 +64,22 @@ packages/bos.core/
 - **Dynamic Policy Setup (`AuthSetup` & `AuthSetupCard`)**:
   - Singleton table with FastTabs for Password Policy, Account Lockout, Session Policy, MFA Settings, and Google Federation.
   - Zero magic numbers: `AuthManager` dynamically reads all thresholds from `AuthSetup`.
-- **Blowfish bcrypt Password Hashing**:
-  - Ultra-efficient, industry-standard 4 KB RAM footprint per hash resisting GPU brute force while preventing memory exhaustion during high-concurrency login bursts. Multi-format verifier maintains backward compatibility for existing Argon2id and SHA-256 hashes.
-- **Production-Hardened VITS Developer Override**:
-  - Emergency super-developer access requires non-default keys and is automatically disabled in production environments.
+- **Argon2id Password Hashing** (new passwords) with multi-format verify for legacy bcrypt / salted SHA-256.
+- **`SeedPlatformRoles`**: seeds system roles + AuthSetup only — never creates an admin user/password.
 - **Strict Linear Audit Hash Chain**:
   - PostgreSQL advisory transaction locking guarantees fork-free, tamper-evident cryptographic chaining for all security events.
 - **RFC 6238 TOTP Multi-Factor Authentication**:
   - Compatible with Google Authenticator, Microsoft Authenticator, 1Password, Bitwarden.
   - Standard `otpauth://totp/` URI and 160-bit shared secret generation (`GenerateTotpSecret`).
   - Rolling 6-digit verification with drift tolerance (`VerifyTotp`).
-- **Google & External Identity Federation**:
-  - OpenID Connect (OIDC) authentication flow (`AuthenticateGoogle`).
-  - Just-In-Time (JIT) provisioning for verified corporate Google emails.
+- **External Identity Federation**:
+  - OIDC providers via runtime routes + `ExternalAuthProvider` (not a hard-coded Google-only override).
+  - Just-In-Time (JIT) provisioning for verified corporate emails when enabled.
 - **Cryptographic Session Lifecycle (`UserSession`)**:
   - Automatic expiration, heartbeat activity tracking, and token revocation.
 - **Immutable Security Audit Log (`SecurityAuditLog`)**:
   - Append-only audit trail with hash chaining (ADR 0007).
-- **VITS Super Developer & Emergency Override (`EmergencyDeveloperOverride`)**:
-  - Provides a secure, dedicated bypass for developers and automated test suites.
-  - Prevents development lockouts during active coding, test automation, and package builds.
-  - Verifies emergency override key, auto-unlocks root administrator, generates full `SUPER` session, and writes an explicit audit record (`auth.vits_override.invoked`).
+- **Password reset / invite claim tokens** require an active `"email_account"` for delivery; unconfigured mail returns an honest failure instead of a fake “sent” toast.
 
 ### 4. Third Party Integration & M2M Access (`04_third_party_integration.bos`)
 - **Scoped API Keys (`ApiKey`, `ApiKeyList`, `ApiKeyCard`)**:
@@ -84,7 +87,7 @@ packages/bos.core/
   - Stored strictly as SHA-256 hashes at rest; raw keys displayed only once upon generation.
   - Expiration dates, last-used timestamps, and permission scopes (e.g. `api:read`, `api:write`).
 - **External Identity Providers (`ExternalAuthProvider`)**:
-  - Configuration store for Google, Microsoft Entra ID, Okta, and SAML 2.0 endpoints.
+  - Configuration store for Google, Microsoft Entra ID, Okta, and other OIDC providers (SAML enum reserved; not implemented).
 - **Service Accounts (`ServiceAccount`)**:
   - Non-human workload accounts for background Daemons and cron integrations.
 - **Procedural Engine (`IntegrationManager`)**:
@@ -98,6 +101,18 @@ packages/bos.core/
 - **Role-Center Menus**:
   - `CorePlatformMenu`: Comprehensive platform administration sidebar.
   - `SuperAdminMenu`, `SystemAdminMenu`, `BusinessUserMenu`.
+
+### 10. Core Platform & Audit Reports (`11_core_reports.bos`)
+- **User Security & Access Audit (`UserSecurityAuditReport`)**:
+  - Comprehensive user inventory, assigned roles, user types, MFA status, lockout status, and last login tracking.
+- **Security Audit Trail (`SecurityAuditTrailReport`)**:
+  - Immutable audit trail log across administrative actions, IP addresses, success/failure outcomes, and user agents.
+- **Legal Entities & Companies Overview (`CompanyOverviewReport`)**:
+  - Master entity directory with tax identifiers, base currencies, country codes, address data, and legal names.
+- **Number Series Status & Sequence Health (`NumberSeriesStatusReport`)**:
+  - Sequence tracking for all active number series, start/end bounds, last used number, and warning thresholds.
+- **Analytical Dimensions & Hierarchy Directory (`DimensionDirectoryReport`)**:
+  - Analytical financial dimensions directory with dimension values, value types, and block status.
 
 ---
 

@@ -6,8 +6,8 @@
   import { onMount } from "svelte";
   import { Select } from "$lib/bos-ui/select/index.js";
   import { Banner } from "$lib/bos-ui/banner/index.js";
-  import PageHost from "$lib/page-kit/PageHost.svelte";
-  import { pageManifest } from "$lib/page-kit/loader.svelte.js";
+  import PageHost from "$lib/bos-ui/page-kit/PageHost.svelte";
+  import { pageManifest } from "$lib/bos-ui/page-kit/loader.svelte.js";
 
   let selected = $state(new URLSearchParams(window.location.search).get("page") ?? "");
   let params = $state({});

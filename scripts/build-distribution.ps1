@@ -1,11 +1,11 @@
-<#
+﻿<#
 .SYNOPSIS
     Compiles and packages the entire BOS enterprise stack for zero-dependency distribution.
 .DESCRIPTION
     1. Compiles the Svelte 5 Enterprise UI Studio into minified static assets (`ui/dist`).
     2. Builds production-optimized Rust binaries (`bosc.exe`).
     3. Assembles a standalone distribution directory (`dist/bos-server/`).
-    4. Generates multi-node configuration profiles (All-In-One, NAS Worker).
+    4. Generates multi-node configuration profiles (All-In-One, BNW Worker).
     5. Includes 1-click launchers (`start.bat`, `start.ps1`, `start.sh`) and Quickstart guide.
     6. Produces a compressed distribution archive (`.zip`) with SHA-256 checksum.
 .EXAMPLE
@@ -83,17 +83,17 @@ if ($SkipFrontend) {
     Write-Host "  OK: Svelte 5 UI Studio compiled successfully into '$UiDist'." -ForegroundColor Green
 }
 
-# 3. Compile Production Rust Binaries (`bosc`)
+# 3. Compile Production Rust Binaries (`bosd` + `bosc`)
 if ($SkipBackend) {
     Write-Host "`n[3/6] Skipping Rust compilation (SkipBackend specified)..." -ForegroundColor DarkGray
 } else {
-    Write-Host "`n[3/6] Building release binary for 'bosc-cli' (target/release)..." -ForegroundColor Yellow
+    Write-Host "`n[3/6] Building release binaries for 'bosc-server' (bosd) and 'bosc-cli' (bosc)..." -ForegroundColor Yellow
     Push-Location $RootDir
     try {
         $buildSuccess = $false
         for ($attempt = 1; $attempt -le 3; $attempt++) {
-            Write-Host "  Attempt $attempt/3: Running cargo build --release -p bosc-cli --jobs 2..." -ForegroundColor Gray
-            cargo build --release -p bosc-cli --jobs 2
+            Write-Host "  Attempt $attempt/3: Running cargo build --release -p bosc-server -p bosc-cli --features full --jobs 2..." -ForegroundColor Gray
+            cargo build --release -p bosc-server -p bosc-cli --features full --jobs 2
             if ($LASTEXITCODE -eq 0) {
                 $buildSuccess = $true
                 break
@@ -107,7 +107,7 @@ if ($SkipBackend) {
     } finally {
         Pop-Location
     }
-    Write-Host "  OK: Release binary built successfully." -ForegroundColor Green
+    Write-Host "  OK: Release binaries built successfully." -ForegroundColor Green
 }
 
 $BinarySource = Join-Path $RootDir "target/release/bosc.exe"
@@ -119,6 +119,16 @@ if (-not (Test-Path $BinarySource)) {
 }
 if (-not (Test-Path $BinarySource)) {
     throw "Release binary not found at '$BinarySource'."
+}
+$DaemonSource = Join-Path $RootDir "target/release/bosd.exe"
+if (-not (Test-Path $DaemonSource)) {
+    $DaemonSource = Join-Path $RootDir "target/release/bosc-server.exe"
+}
+if (-not (Test-Path $DaemonSource)) {
+    $DaemonSource = Join-Path $RootDir "target/debug/bosd.exe"
+}
+if (-not (Test-Path $DaemonSource)) {
+    throw "Release daemon binary (bosd) not found after build. Expected target/release/bosd.exe."
 }
 
 # 4. Assemble Distribution Directory Layout
@@ -142,6 +152,8 @@ New-Item -ItemType Directory -Path $TargetUiDir -Force | Out-Null
 
 Copy-Item -Path $BinarySource -Destination (Join-Path $BinDir "bosc.exe") -Force
 Write-Host "  OK: Copied binary -> bin/bosc.exe" -ForegroundColor Green
+Copy-Item -Path $DaemonSource -Destination (Join-Path $BinDir "bosd.exe") -Force
+Write-Host "  OK: Copied daemon -> bin/bosd.exe" -ForegroundColor Green
 
 Copy-Item -Path "$UiDist/*" -Destination $TargetUiDir -Recurse -Force
 Write-Host "  OK: Copied Svelte 5 UI assets -> ui/dist/" -ForegroundColor Green
@@ -160,7 +172,7 @@ Write-Host "`n[5/6] Generating default configuration profiles and launchers..." 
 $AllInOneToml = @'
 # =============================================================================
 # BOS Server Node Profile: Primary All-In-One Server
-# Serves UI, REST/GraphQL API, and runs background NAS worker
+# Serves UI, REST/GraphQL API, and runs background BNW worker
 # =============================================================================
 
 [node]
@@ -200,13 +212,13 @@ Set-Content -Path (Join-Path $ConfigDir "bos-node.toml") -Value $AllInOneToml -E
 
 $NasToml = @'
 # =============================================================================
-# BOS Server Node Profile: Dedicated Headless NAS Batch Worker
+# BOS Server Node Profile: Dedicated Headless BNW Batch Worker
 # Headless daemon running background jobs, GL posting, and outbox distribution
 # =============================================================================
 
 [node]
-id = "bos-nas-worker-01"
-name = "BOS Headless NAS Worker Node"
+id = "bos-BNW-worker-01"
+name = "BOS Headless BNW Worker Node"
 role = "nas_worker"
 
 [network]
@@ -235,7 +247,7 @@ batch_size = 100
 process_outbox = true
 process_job_queue = true
 '@
-Set-Content -Path (Join-Path $ConfigDir "bos-nas.toml") -Value $NasToml -Encoding utf8
+Set-Content -Path (Join-Path $ConfigDir "bos-BNW.toml") -Value $NasToml -Encoding utf8
 
 $QuickstartMd = @'
 # BOS Enterprise Server - Quickstart & Distribution Guide
@@ -257,13 +269,13 @@ url = "postgres://username:password@localhost:5432/your_database"
 ### Step 2: Validate Configuration
 In PowerShell or Command Prompt, run:
 ```powershell
-.\bin\bosc.exe node check --config config/bos-node.toml
+.\bin\bosd.exe check --config config/bos-node.toml
 ```
 
 ### Step 3: Start the Server Node
 Double-click `start.bat` or run:
 ```powershell
-.\bin\bosc.exe node run --config config/bos-node.toml
+.\bin\bosd.exe run --config config/bos-node.toml
 ```
 
 The server will start listening at:
@@ -280,15 +292,15 @@ When opening http://localhost:3000:
 
 ---
 
-## 3. Running Multi-Node Topologies (Like MS Navision NAS)
+## 3. Running Multi-Node Topologies (Like MS BOS Server Node BNW)
 
 You can launch multiple independent server nodes from this same installation:
 
 * Interactive Web Server (Port 3000):
-  .\bin\bosc.exe node run --config config/bos-node.toml
+  .\bin\bosd.exe run --config config/bos-node.toml
 
-* Dedicated Headless NAS Worker (Port 3001):
-  .\bin\bosc.exe node run --config config/bos-nas.toml
+* Dedicated Headless BNW Worker (Port 3001):
+  .\bin\bosd.exe run --config config/bos-BNW.toml
 '@
 Set-Content -Path (Join-Path $DistPath "QUICKSTART.md") -Value $QuickstartMd -Encoding utf8
 
@@ -297,29 +309,29 @@ $StartBat = @'
 title BOS Enterprise Server Node
 cd /d "%~dp0"
 echo ========================================================
-echo  Starting BOS Enterprise Server Node...
+echo  Starting BOS Enterprise Server Node (bosd)...
 echo ========================================================
-.\bin\bosc.exe node run --config config\bos-node.toml
+.\bin\bosd.exe run --config config\bos-node.toml
 pause
 '@
 Set-Content -Path (Join-Path $DistPath "start.bat") -Value $StartBat -Encoding ascii
 
 $StartPs1 = @'
 Set-Location -Path $PSScriptRoot
-Write-Host "Starting BOS Enterprise Server Node..." -ForegroundColor Cyan
-& ".\bin\bosc.exe" node run --config "config/bos-node.toml"
+Write-Host "Starting BOS Enterprise Server Node (bosd)..." -ForegroundColor Cyan
+& ".\bin\bosd.exe" run --config "config/bos-node.toml"
 '@
 Set-Content -Path (Join-Path $DistPath "start.ps1") -Value $StartPs1 -Encoding utf8
 
 $StartSh = @'
 #!/usr/bin/env bash
 cd "$(dirname "$0")"
-echo "Starting BOS Enterprise Server Node..."
-./bin/bosc node run --config config/bos-node.toml
+echo "Starting BOS Enterprise Server Node (bosd)..."
+./bin/bosd run --config config/bos-node.toml
 '@
 Set-Content -Path (Join-Path $DistPath "start.sh") -Value $StartSh -Encoding utf8
 
-Write-Host "  OK: Generated config profiles (config/bos-node.toml, config/bos-nas.toml)" -ForegroundColor Green
+Write-Host "  OK: Generated config profiles (config/bos-node.toml, config/bos-BNW.toml)" -ForegroundColor Green
 Write-Host "  OK: Generated 1-click launchers (start.bat, start.ps1, start.sh, QUICKSTART.md)" -ForegroundColor Green
 
 # 6. Compress Package Archive (.zip)
@@ -353,3 +365,4 @@ if (-not $NoZip) {
     Write-Host " Standalone Archive: $ZipPath" -ForegroundColor White
 }
 Write-Host "==============================================================" -ForegroundColor Cyan
+

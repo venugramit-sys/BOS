@@ -26,7 +26,7 @@ Exhaustively scan `crates/`, `packages/`, and `ui/src/` for stubs and incomplete
 - **Quality Gate**: Iterate in the Supervisor-Detector loop until zero flaws remain.
 
 ### Mode 2: Gap & Market Benchmark Analysis ("gap analysis")
-1. **Compare Implementation Against `docs/` (`00_`–`17_`)**:
+1. **Compare Implementation Against `docs/` (`crate ARCHITECTURE.md and `scripts/cloud/DAY0_SETUP.md and crate ARCHITECTURE.md)**:
    - Identify **Specification Gaps** (documented features/endpoints missing in code).
    - Flag **Architectural Drift** (deviations from ADRs, multi-tenant leaks, QuickJS sandbox bypasses).
 2. **Benchmark Market Leaders**:

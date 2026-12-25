@@ -60,6 +60,8 @@
     showFilter = true,
     showStatusBar = true,
     sortable = true,
+    allowFill = true,
+    showRequiredMark = true,
     totalCount = null,
     offset = 0,
     emptyTitle = "No records",
@@ -321,8 +323,13 @@
 
   function readValue(entry, column) {
     if (!entry || !column) return "";
-    if (entry.isNew) return newDraft[column.key] ?? "";
-    const value = entry.record?.[column.key];
+    if (entry.isNew) return newDraft[column.key] ?? newDraft[column.fieldName] ?? "";
+    const record = entry.record;
+    if (!record) return "";
+    const value =
+      record[column.key] ??
+      (column.fieldName ? record[column.fieldName] : undefined) ??
+      record[String(column.key || "").replace(/_([a-z])/g, (_, c) => c.toUpperCase())];
     return value == null ? "" : value;
   }
 
@@ -943,6 +950,10 @@
     } else if (key === "Tab") {
       event.preventDefault();
       moveEntry(event.shiftKey ? -1 : 1, "any");
+    } else if ((event.ctrlKey || event.metaKey) && key.toLowerCase() === "d") {
+      event.preventDefault();
+      event.stopPropagation();
+      copyAbove();
     } else if (key === "Enter") {
       event.preventDefault();
       moveEntry(event.shiftKey ? -1 : 1, "entry");
@@ -994,6 +1005,34 @@
       beginEdit(view[focusIndex], focusCol, key);
     }
   }
+
+  $effect(() => {
+    const onWindowKeydown = (event) => {
+      if (!scrollEl || scrollEl.offsetParent === null) return;
+      const key = event.key;
+      const mod = event.ctrlKey || event.metaKey;
+      if (mod && key.toLowerCase() === "d") {
+        event.preventDefault();
+        event.stopPropagation();
+        copyAbove();
+      } else if (mod && ["f", "h", "g"].includes(key.toLowerCase())) {
+        event.preventDefault();
+        event.stopPropagation();
+        const searchInput = scrollEl.closest("section, div")?.querySelector?.('input[type="search"], input[placeholder*="Search"]');
+        if (searchInput instanceof HTMLInputElement) searchInput.focus();
+      } else if (key === "F1") {
+        event.preventDefault();
+        event.stopPropagation();
+      } else if (key === "F3") {
+        event.preventDefault();
+        event.stopPropagation();
+        const searchInput = scrollEl.closest("section, div")?.querySelector?.('input[type="search"], input[placeholder*="Search"]');
+        if (searchInput instanceof HTMLInputElement) searchInput.focus();
+      }
+    };
+    window.addEventListener("keydown", onWindowKeydown, { capture: true });
+    return () => window.removeEventListener("keydown", onWindowKeydown, { capture: true });
+  });
 
   function onEditorKey(event) {
     if (event.key === "Escape") {
@@ -1342,7 +1381,7 @@
                   <div class="flex h-8 items-center gap-0.5 px-1.5">
                     <button type="button" class={cn("flex min-w-0 flex-1 items-center gap-1 truncate text-left", !sortable && "cursor-default")} onclick={() => toggleSort(column)}>
                       <span class="truncate">{column.label}</span>
-                      {#if column.required}<span class="text-rose-500" title="Required to post">*</span>{/if}
+                      {#if column.required && showRequiredMark}<span class="text-rose-500" title="Required">*</span>{/if}
                       {#if sortKey === column.key}
                         <span class="text-[10px] text-indigo-500">{sortDir === "asc" ? "↑" : "↓"}</span>
                       {/if}
@@ -1467,7 +1506,7 @@
                       }}
                     >
                       {#if column.editor === "checkbox" && !isEditing}
-                        <span onclick={(event) => event.stopPropagation()}>
+                        <span class="flex h-8 items-center justify-center" onclick={(event) => event.stopPropagation()}>
                           <Checkbox
                             checked={Boolean(readValue(entry, column))}
                             disabled={!editable || locked}
@@ -1490,7 +1529,7 @@
                           {/if}
                         </span>
                       {/if}
-                      {#if active && editable && !entry.isNew}
+                      {#if active && editable && !entry.isNew && allowFill && column.editor !== "checkbox"}
                         <button
                           type="button"
                           class="absolute bottom-0.5 right-0.5 z-20 size-1.5 cursor-crosshair border border-white bg-indigo-600"

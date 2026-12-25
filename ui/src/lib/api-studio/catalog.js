@@ -241,7 +241,7 @@ tablelogic CustomerLogic for Customer {
     method: 'POST',
     path: '/api/packages/install',
     name: 'Install Package Bundle',
-    description: 'Install and activate verified .bospkg bundle with schema migrations.',
+    description: 'Install a PackageBundleIR JSON module (Studio Import Module or API). Use allow_destructive=true when schema sync would drop data.',
     sampleBody: JSON.stringify({
       manifest: {
         package_id: 'bos.demo',
@@ -251,6 +251,15 @@ tablelogic CustomerLogic for Customer {
       },
       objects: []
     }, null, 2)
+  },
+  {
+    id: 'export-package',
+    category: 'packages',
+    method: 'GET',
+    path: '/api/packages/{package_id}/export',
+    name: 'Export Package Bundle',
+    description: 'Export an installed module as PackageBundleIR JSON (Studio Export Module downloads this).',
+    sampleBody: ''
   },
 
   // 5. Entities & CRUD

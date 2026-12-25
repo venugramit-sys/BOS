@@ -1,9 +1,9 @@
 {
   "package_id": "bos.core",
   "name": "BOS Enterprise Core Platform, Identity & Integration",
-  "version": "1.0.0",
+  "version": "1.1.2",
   "publisher": "BOS Core Architecture Team",
-  "description": "Unified enterprise core mega-module for BOS: multi-tenant administration, legal entity company management, enterprise branding and color themes, regional date/time/number localization, user identity management, user groups, authentication, bcrypt & Argon2id passwords, RFC 6238 TOTP MFA, Google SSO, VITS developer emergency override, and machine-to-machine API key integrations.",
+  "description": "Unified enterprise core mega-module for BOS: multi-tenant administration, legal entity company management, enterprise branding and themes, regional localization, user identity, Argon2id authentication, RFC 6238 TOTP MFA, outbound EmailAccount/outbox, machine-to-machine API keys, and zero N+1 platform reports. Day-0 admin password is set only by first-run provision.",
   "dependencies": [],
   "optional_features": [
     "AppManagement",
@@ -13,7 +13,9 @@
     "SecurityAndRbac",
     "NumberSeries",
     "Dimensions",
-    "LoginTemplates",
+    "Reporting",
+    "CoreReports",
+    "EmailCommunication",
     "multi_company",
     "multi_tenant",
     "theme_customization",
@@ -38,7 +40,7 @@
     {
       "id": "UserAuth",
       "name": "Identity & Authentication",
-      "description": "Sessions, Lockout, Argon2, TOTP MFA, Google SSO & VITS Override"
+      "description": "Sessions, Lockout, Argon2id, TOTP MFA, Passkeys & OIDC SSO"
     },
     {
       "id": "Integration",
@@ -47,8 +49,8 @@
     },
     {
       "id": "SecurityAndRbac",
-      "name": "Security, RBAC & Menus",
-      "description": "Role Centers, Permissionsets & Navigation Trees"
+      "name": "Security, RBAC & NavMenus",
+      "description": "Unified Security Policies, Scoped Security Bindings (Tenant/Company/Subject), Muting Rules, Effective Rights Simulator & Navigation Trees"
     },
     {
       "id": "NumberSeries",
@@ -61,9 +63,19 @@
       "description": "Global & shortcut dimensions, dimension sets & combinations"
     },
     {
-      "id": "LoginTemplates",
-      "name": "Login Experience Templates",
-      "description": "Responsive enterprise login templates: Split Hero, Glassmorphism, Multi-Tenant Domain"
+      "id": "Reporting",
+      "name": "Enterprise Reporting Subsystem",
+      "description": "Zero N+1 reporting engine with PDF, Excel, Word renderers, carried-forward totals, and visual designer"
+    },
+    {
+      "id": "CoreReports",
+      "name": "Platform Administration & Audit Reports",
+      "description": "User security audit, immutable security audit trail, company overview, number series health, and dimension directory reports"
+    },
+    {
+      "id": "EmailCommunication",
+      "name": "Enterprise Email Communication & Outbox",
+      "description": "Configurable SMTP & Cloud API email accounts, scenario routing, HTML/plain templates, and transactional outbox for password reset, invites, and MFA"
     }
   ]
 }

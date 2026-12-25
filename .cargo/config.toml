@@ -1,2 +1,6 @@
 [build]
 incremental = false
+
+# Clap's large Commands enum overflows the default 1 MiB Windows stack during --help/parse.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "link-arg=/STACK:16777216"]

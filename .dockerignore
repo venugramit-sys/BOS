@@ -1,0 +1,15 @@
+/target*
+/ui/node_modules
+/ui/dist
+.git
+/.agents
+/stale-docs*
+/scratch
+/reports
+/data
+/dist
+.env*
+*.bospkg
+*.log
+*.md
+/docs/

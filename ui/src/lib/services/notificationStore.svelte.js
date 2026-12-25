@@ -1,4 +1,5 @@
 // @ts-check
+import { toastStore } from "$lib/bos-ui/toast/toastStore.svelte.js";
 
 /**
  * @typedef {'info' | 'success' | 'warning' | 'error'} NotificationSeverity
@@ -10,6 +11,7 @@
  * @property {NotificationTarget} target
  * @property {string} [title]
  * @property {string} message
+ * @property {string} [hint]
  * @property {string} [field]
  * @property {string} [code]
  * @property {string} [details]
@@ -18,6 +20,39 @@
  * @property {boolean} [read]
  * @property {Array<any>} [actions]
  */
+
+/** Map notification severity → bos-ui toast tone (Milestone 8 UX3 single viewport). */
+function severityToTone(severity) {
+  if (severity === "error") return "danger";
+  if (severity === "success" || severity === "warning" || severity === "info") return severity;
+  return "info";
+}
+
+/**
+ * Obtains a short-lived, single-use ticket for the notifications SSE stream
+ * (`POST /api/notifications/stream-ticket`), so the session token never appears in a URL.
+ * Returns "" when the node predates tickets (404/405): the same-origin EventSource then
+ * authenticates with the HttpOnly session cookie alone. Returns null when the stream
+ * must not be opened (no session, server error, network failure).
+ * @param {string} baseUrl
+ * @returns {Promise<string | null>}
+ */
+export async function fetchStreamTicket(baseUrl = "") {
+  try {
+    const res = await fetch(`${baseUrl}/api/notifications/stream-ticket`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      credentials: baseUrl ? "include" : "same-origin",
+    });
+    if (res.status === 404 || res.status === 405) return "";
+    if (!res.ok) return null;
+    const data = await res.json().catch(() => null);
+    const ticket = data?.ticket ?? data?.streamTicket ?? data?.stream_ticket;
+    return typeof ticket === "string" && ticket ? ticket : null;
+  } catch {
+    return null;
+  }
+}
 
 class NotificationStore {
   /** @type {NotificationItem[]} */
@@ -41,6 +76,11 @@ class NotificationStore {
   /** @type {any} */
   #reconnectTimer = null;
 
+  #sseGeneration = 0;
+
+  /** @type {Map<string, { timer: any, remaining: number, startTime: number }>} */
+  #toastTimers = new Map();
+
   get unreadCount() {
     return this.history.filter((n) => !n.read).length;
   }
@@ -56,6 +96,7 @@ class NotificationStore {
       target: notif.target || "toast",
       title: notif.title || "",
       message: notif.message,
+      hint: notif.hint,
       field: notif.field,
       code: notif.code,
       details: notif.details,
@@ -99,13 +140,59 @@ class NotificationStore {
    * @param {NotificationItem} item
    */
   #addToast(item) {
+    // Milestone 8 UX3: single toast surface via bos-ui toastStore (legacy ToastContainer demoted).
+    // Keep a thin mirror on `this.toasts` for any residual readers / pause helpers.
+    const msg = String(item.message || "").trim();
+    const now = Date.now();
+    const dup = this.toasts.find((t) => {
+      if (String(t.message || "").trim() !== msg) return false;
+      const ts = Date.parse(t.timestamp || "") || 0;
+      return now - ts < 2000;
+    });
+    if (dup) return;
+
     this.toasts = [...this.toasts, item];
+    toastStore.push({
+      tone: severityToTone(item.severity),
+      title: item.title || item.message || "",
+      description: item.title ? item.message || "" : item.hint || "",
+      timeout: item.duration_ms ?? 4000,
+    });
 
     if (item.duration_ms && item.duration_ms > 0) {
-      setTimeout(() => {
-        this.dismissToast(item.id);
-      }, item.duration_ms);
+      this.#scheduleDismiss(item.id, item.duration_ms);
     }
+  }
+
+  #scheduleDismiss(id, delay) {
+    const existing = this.#toastTimers.get(id);
+    if (existing?.timer) clearTimeout(existing.timer);
+
+    const timer = setTimeout(() => {
+      this.#toastTimers.delete(id);
+      this.dismissToast(id);
+    }, delay);
+
+    this.#toastTimers.set(id, {
+      timer,
+      remaining: delay,
+      startTime: Date.now()
+    });
+  }
+
+  pauseToast(id) {
+    const entry = this.#toastTimers.get(id);
+    if (!entry) return;
+    if (entry.timer) clearTimeout(entry.timer);
+    const elapsed = Date.now() - entry.startTime;
+    entry.remaining = Math.max(0, entry.remaining - elapsed);
+    entry.timer = null;
+  }
+
+  resumeToast(id) {
+    const entry = this.#toastTimers.get(id);
+    if (!entry || entry.timer || entry.remaining <= 0) return;
+    this.#scheduleDismiss(id, entry.remaining);
   }
 
   /**
@@ -145,6 +232,9 @@ class NotificationStore {
   }
 
   dismissToast(id) {
+    const entry = this.#toastTimers.get(id);
+    if (entry?.timer) clearTimeout(entry.timer);
+    this.#toastTimers.delete(id);
     this.toasts = this.toasts.filter((t) => t.id !== id);
   }
 
@@ -236,17 +326,31 @@ class NotificationStore {
    * Initializes real-time SSE notification stream
    * @param {string} [baseUrl]
    */
-  initSse(baseUrl = "") {
-    if (typeof window === "undefined") return;
+  async initSse(baseUrl = "") {
+    if (typeof window === "undefined" || typeof EventSource === "undefined") return;
+    if (window.__bos_shell && !window.__bos_shell.currentUser) return;
     if (this.#eventSource) {
       this.#eventSource.close();
       this.#eventSource = null;
     }
+    const generation = ++this.#sseGeneration;
 
-    const sseUrl = `${baseUrl}/api/notifications/stream`;
+    const ticket = await fetchStreamTicket(baseUrl);
+    // destroy() or a newer initSse() ran while the ticket was in flight.
+    if (generation !== this.#sseGeneration) return;
+    if (ticket === null) {
+      if (!this.#reconnectTimer) {
+        this.#reconnectTimer = setTimeout(() => {
+          this.#reconnectTimer = null;
+          if (generation === this.#sseGeneration) void this.initSse(baseUrl);
+        }, 5000);
+      }
+      return;
+    }
+    const sseUrl = `${baseUrl}/api/notifications/stream${ticket ? `?ticket=${encodeURIComponent(ticket)}` : ""}`;
 
     try {
-      const es = new EventSource(sseUrl);
+      const es = new EventSource(sseUrl, { withCredentials: Boolean(baseUrl) });
       this.#eventSource = es;
 
       es.onopen = () => {
@@ -286,6 +390,7 @@ class NotificationStore {
   }
 
   destroy() {
+    this.#sseGeneration += 1;
     if (this.#eventSource) {
       this.#eventSource.close();
       this.#eventSource = null;

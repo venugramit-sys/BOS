@@ -9,7 +9,7 @@
    * - Execution Logs, UI Toast/Message Inspector, and Clickable Error Stack Traces
    */
   import { Play, Terminal, Sparkles, AlertCircle, CheckCircle2, FileDiff, ListChecks } from "lucide-svelte";
-  import { Button, Input, Textarea, Banner, Spinner, Badge } from "$lib/bos-ui/index.js";
+  import { Button, Input, Textarea, Banner, Spinner, Badge, Tabs } from "$lib/bos-ui/index.js";
 
   let {
     codeunitName = "",
@@ -26,6 +26,21 @@
   let beforeSnapshot = $state(null);
   let durationMs = $state(0);
   let activeResultTab = $state("diff"); // 'diff' | 'json' | 'logs'
+
+  const resultTabs = $derived([
+    {
+      id: "diff",
+      label: `State Diff (${fieldDiffs.filter((d) => d.status !== "unchanged").length} mutated)`
+    },
+    {
+      id: "logs",
+      label: `Logs & Toasts (${(executionResult?.logs?.length || 0) + (executionResult?.messages?.length || 0) + (executionResult?.notifications?.length || 0)})`
+    },
+    {
+      id: "json",
+      label: "Raw JSON"
+    }
+  ]);
 
   // Auto-discover procedures and their typed parameters from sourceCode
   let discoveredProcedures = $derived.by(() => {
@@ -228,35 +243,12 @@
             <CheckCircle2 class="size-3.5" />
             <span>Completed in {durationMs}ms</span>
           </div>
-          <div class="flex items-center gap-1">
-            <button
-              type="button"
-              onclick={() => (activeResultTab = "diff")}
-              class="px-2 py-0.5 rounded text-[11px] font-medium {activeResultTab === 'diff'
-                ? 'bg-indigo-600 text-white'
-                : 'text-slate-600 dark:text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-800'}"
-            >
-              State Diff ({fieldDiffs.filter((d) => d.status !== "unchanged").length} mutated)
-            </button>
-            <button
-              type="button"
-              onclick={() => (activeResultTab = "logs")}
-              class="px-2 py-0.5 rounded text-[11px] font-medium {activeResultTab === 'logs'
-                ? 'bg-indigo-600 text-white'
-                : 'text-slate-600 dark:text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-800'}"
-            >
-              Logs & Toasts ({(executionResult.logs?.length || 0) + (executionResult.messages?.length || 0)})
-            </button>
-            <button
-              type="button"
-              onclick={() => (activeResultTab = "json")}
-              class="px-2 py-0.5 rounded text-[11px] font-medium {activeResultTab === 'json'
-                ? 'bg-indigo-600 text-white'
-                : 'text-slate-600 dark:text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-800'}"
-            >
-              Raw JSON
-            </button>
-          </div>
+          <Tabs
+            items={resultTabs}
+            bind:value={activeResultTab}
+            variant="pills"
+            size="xs"
+          />
         </div>
 
         {#if activeResultTab === "diff"}
@@ -281,6 +273,13 @@
           </div>
         {:else if activeResultTab === "logs"}
           <div class="p-3 max-h-44 overflow-y-auto space-y-1.5 text-xs font-mono">
+            {#if executionResult.notifications?.length}
+              {#each executionResult.notifications as notif}
+                <div class="px-2 py-1 rounded bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300">
+                  [{notif.severity?.toUpperCase() || "TOAST"}] <strong>{notif.title || "Notification"}:</strong> {notif.message}
+                </div>
+              {/each}
+            {/if}
             {#if executionResult.messages?.length}
               {#each executionResult.messages as msg}
                 <div class="px-2 py-1 rounded bg-sky-50 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300">
@@ -292,7 +291,7 @@
               {#each executionResult.logs as logLine}
                 <div class="text-slate-600 dark:text-slate-400">› {logLine}</div>
               {/each}
-            {:else if !executionResult.messages?.length}
+            {:else if !executionResult.messages?.length && !executionResult.notifications?.length}
               <div class="text-slate-400 italic">No logs or UI messages emitted.</div>
             {/if}
           </div>

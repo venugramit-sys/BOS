@@ -1,0 +1,524 @@
+// =============================================================================
+// BOS Fresh Supply Package: 03_order_intake_and_procurement.bos
+// Target: Night Order Ingestion, Normalization, Lifecycle & Mandi Aggregation
+// =============================================================================
+
+// -----------------------------------------------------------------------------
+// 1. Restaurant Order Header & Lines
+// -----------------------------------------------------------------------------
+
+table RestaurantOrderHeader {
+    caption = "Restaurant Produce Order";
+
+    orderNo: String(20) {
+        caption = "Order No.";
+    };
+    customerNo: String(20) {
+        caption = "Restaurant Code";
+        relation = RestaurantCustomer.customerNo;
+    };
+    orderDate: Date {
+        caption = "Order Booking Date";
+    };
+    deliveryDate: Date {
+        caption = "Scheduled Delivery Date";
+    };
+    status: Enum(FreshOrderStatus) {
+        caption = "Order State";
+        default = "Draft";
+    };
+    orderChannel: String(30) {
+        caption = "Intake Channel (WhatsApp, PhoneCall, WebApp)";
+        default = "WhatsApp";
+    };
+    chefInstructions: String(250) {
+        caption = "Kitchen Prep Instructions / Special Requests";
+    };
+    totalEstimatedAmount: Decimal {
+        caption = "Estimated Total Value (INR)";
+        default = 0.00;
+    };
+
+    totalEstimatedKg: Decimal {
+        caption = "Total Estimated Weight (KG)";
+        calcFormula = sum(RestaurantOrderLine.estimatedNetWeightKg where (orderNo == orderNo));
+    };
+    totalOrderedAmount: Decimal {
+        caption = "Total Calculated Line Amount (INR)";
+        calcFormula = sum(RestaurantOrderLine.lineAmount where (orderNo == orderNo));
+    };
+
+    primaryKey(orderNo);
+    fieldgroup DropDown(orderNo, customerNo, deliveryDate, status);
+    fieldgroup Brick(orderNo, customerNo, deliveryDate, totalEstimatedAmount);
+}
+
+table RestaurantOrderLine {
+    caption = "Restaurant Order Line";
+
+    orderNo: String(20) {
+        caption = "Order No.";
+        relation = RestaurantOrderHeader.orderNo;
+    };
+    lineNo: Integer {
+        caption = "Line No.";
+    };
+    itemNo: String(20) {
+        caption = "Produce Code";
+        relation = ProduceItem.itemNo;
+    };
+    itemDescription: String(100) {
+        caption = "Produce Description";
+    };
+    orderedUom: Enum(BaseUoM) {
+        caption = "Ordered UoM";
+        default = "KG";
+    };
+    orderedQuantity: Decimal {
+        caption = "Ordered Quantity";
+        default = 0.00;
+    };
+    estimatedNetWeightKg: Decimal {
+        caption = "Estimated Net Weight (KG)";
+        default = 0.00;
+    };
+    unitPrice: Decimal {
+        caption = "Indicative Rate (₹/UoM)";
+        default = 0.00;
+    };
+    lineAmount: Decimal {
+        caption = "Estimated Line Amount (INR)";
+        default = 0.00;
+    };
+    isDelivered: Boolean {
+        caption = "Dispatched and Delivered";
+        default = false;
+    };
+
+    primaryKey(orderNo, lineNo);
+    fieldgroup DropDown(orderNo, lineNo, itemNo, orderedQuantity);
+}
+
+tablelogic RestaurantOrderHeaderLogic for RestaurantOrderHeader {
+    validate customerNo(val) {
+        if (!val || val.trim().length === 0) {
+            throw new Error("Customer code is required.");
+        }
+    }
+
+    onInsert(rec, ctx) {
+        if (!rec.status) {
+            rec.status = "Draft";
+        }
+        if (!rec.orderChannel) {
+            rec.orderChannel = "WhatsApp";
+        }
+    }
+
+    onDelete(rec, ctx) {
+        RestaurantOrderLine.deleteAll({ orderNo: rec.orderNo });
+    }
+}
+
+tablelogic RestaurantOrderLineLogic for RestaurantOrderLine {
+    validate orderedQuantity(val) {
+        if (val !== undefined && val !== null && Number(val) <= 0) {
+            throw new Error("Ordered quantity must be greater than zero.");
+        }
+    }
+
+    onInsert(rec, ctx) {
+        if (!rec.lineNo) {
+            const topLines = RestaurantOrderLine.findMany({
+                where: { orderNo: rec.orderNo },
+                orderBy: { lineNo: "desc" },
+                take: 1,
+                select: ["lineNo"]
+            }) || [];
+            const maxLine = topLines.length > 0 ? (Number(topLines[0].lineNo) || 0) : 0;
+            rec.lineNo = maxLine + 1000;
+        }
+
+        if (rec.itemNo && (!rec.itemDescription || rec.itemDescription.trim().length === 0)) {
+            const item = ProduceItem.findFirst({ where: { itemNo: rec.itemNo } });
+            if (item) {
+                rec.itemDescription = item.commonName;
+            }
+        }
+
+        const qty = ctx.decimal(rec.orderedQuantity || 0);
+        let weightFactor = ctx.decimal(1);
+        if (rec.orderedUom === "Bunch") {
+            weightFactor = ctx.decimal(0.150); // standard 150g bunch
+        } else if (rec.orderedUom === "Piece") {
+            weightFactor = ctx.decimal(0.350); // average 350g vegetable head
+        } else if (rec.orderedUom === "Sack") {
+            weightFactor = ctx.decimal(50.0);  // 50kg wholesale sack
+        } else if (rec.orderedUom === "Crate") {
+            weightFactor = ctx.decimal(20.0);  // 20kg plastic crate
+        }
+
+        rec.estimatedNetWeightKg = qty.mul(weightFactor).round(3).toString();
+        rec.lineAmount = qty.mul(ctx.decimal(rec.unitPrice || 0)).round(2).toString();
+    }
+
+    onModify(rec, xRec, ctx) {
+        const qty = ctx.decimal(rec.orderedQuantity || 0);
+        let weightFactor = ctx.decimal(1);
+        if (rec.orderedUom === "Bunch") {
+            weightFactor = ctx.decimal(0.150);
+        } else if (rec.orderedUom === "Piece") {
+            weightFactor = ctx.decimal(0.350);
+        } else if (rec.orderedUom === "Sack") {
+            weightFactor = ctx.decimal(50.0);
+        } else if (rec.orderedUom === "Crate") {
+            weightFactor = ctx.decimal(20.0);
+        }
+
+        rec.estimatedNetWeightKg = qty.mul(weightFactor).round(3).toString();
+        rec.lineAmount = qty.mul(ctx.decimal(rec.unitPrice || 0)).round(2).toString();
+    }
+}
+
+// -----------------------------------------------------------------------------
+// 2. Formal Order State Machine
+// -----------------------------------------------------------------------------
+
+statemachine DailyOrderLifecycle for RestaurantOrderHeader {
+    initial: Draft;
+    states: [Draft, Confirmed, Aggregated, Packing, Dispatched, Delivered, Invoiced, Cancelled];
+
+    transition confirm from Draft to Confirmed;
+    transition aggregate from Confirmed to Aggregated;
+    transition startPacking from Aggregated to Packing;
+    transition dispatch from Packing to Dispatched;
+    transition deliver from Dispatched to Delivered;
+    transition invoice from Delivered to Invoiced;
+    transition cancel from Draft to Cancelled;
+    transition cancelConfirmed from Confirmed to Cancelled;
+}
+
+// -----------------------------------------------------------------------------
+// 3. Morning Mandi Procurement Indent Tables
+// -----------------------------------------------------------------------------
+
+table MandiIndentHeader {
+    caption = "Mandi Procurement Indent";
+
+    indentNo: String(20) {
+        caption = "Indent No.";
+    };
+    indentDate: Date {
+        caption = "Generation Date";
+    };
+    targetDeliveryDate: Date {
+        caption = "Target Restaurant Delivery Date";
+    };
+    status: String(30) {
+        caption = "Procurement Status";
+        default = "Draft";
+    };
+    totalProcureWeightKg: Decimal {
+        caption = "Total Recommended Procure Weight (KG)";
+        default = 0.00;
+    };
+    totalProcureCost: Decimal {
+        caption = "Total Actual Procurement Cost (INR)";
+        default = 0.00;
+    };
+
+    primaryKey(indentNo);
+    fieldgroup DropDown(indentNo, targetDeliveryDate, status);
+}
+
+table MandiIndentLine {
+    caption = "Mandi Procurement Line";
+
+    indentNo: String(20) {
+        caption = "Indent No.";
+        relation = MandiIndentHeader.indentNo;
+    };
+    lineNo: Integer {
+        caption = "Line No.";
+    };
+    itemNo: String(20) {
+        caption = "Produce Code";
+        relation = ProduceItem.itemNo;
+    };
+    itemDescription: String(100) {
+        caption = "Produce Name";
+    };
+    netOrderDemandKg: Decimal {
+        caption = "Net Night Order Demand (KG)";
+        default = 0.00;
+    };
+    spoilageBufferPct: Decimal {
+        caption = "Spoilage / Shrinkage Buffer %";
+        default = 5.00;
+    };
+    recommendedProcureKg: Decimal {
+        caption = "Recommended Purchase (KG)";
+        default = 0.00;
+    };
+    actualProcuredKg: Decimal {
+        caption = "Actual Mandi Purchased (KG)";
+        default = 0.00;
+    };
+    actualMandiCostPerKg: Decimal {
+        caption = "Actual Spot Cost (₹/KG)";
+        default = 0.00;
+    };
+
+    primaryKey(indentNo, lineNo);
+    fieldgroup DropDown(indentNo, lineNo, itemNo, recommendedProcureKg);
+}
+
+tablelogic MandiIndentLineLogic for MandiIndentLine {
+    onInsert(rec, ctx) {
+        if (!rec.lineNo) {
+            const topLines = MandiIndentLine.findMany({
+                where: { indentNo: rec.indentNo },
+                orderBy: { lineNo: "desc" },
+                take: 1,
+                select: ["lineNo"]
+            }) || [];
+            const maxLine = topLines.length > 0 ? (Number(topLines[0].lineNo) || 0) : 0;
+            rec.lineNo = maxLine + 1000;
+        }
+
+        const demand = ctx.decimal(rec.netOrderDemandKg || 0);
+        const buffer = ctx.decimal(rec.spoilageBufferPct || 0);
+        const multiplier = ctx.decimal(1).add(buffer.div(100));
+        rec.recommendedProcureKg = demand.mul(multiplier).round(2).toString();
+    }
+}
+
+// -----------------------------------------------------------------------------
+// 4. Codeunit: OrderAggregationEngine
+// -----------------------------------------------------------------------------
+
+codeunit OrderAggregationEngine {
+    AggregateNightOrders(targetDeliveryDate: string): any {
+        const setup = FreshSupplySetup.require("PRIMARY", "Platform setup missing.");
+        const bufferPct = ctx.decimal(setup.defaultWastageTolerancePct || 5.0);
+
+        const confirmedOrders = RestaurantOrderHeader.findMany({
+            where: {
+                deliveryDate: targetDeliveryDate,
+                status: "Confirmed"
+            }
+        }) || [];
+
+        if (confirmedOrders.length === 0) {
+            throw new Error(`No confirmed orders found for delivery date: ${targetDeliveryDate}`);
+        }
+
+        const orderNos = [];
+        for (let i = 0; i < confirmedOrders.length; i++) {
+            orderNos.push(confirmedOrders[i].orderNo);
+        }
+
+        const lines = RestaurantOrderLine.findMany({
+            where: {
+                orderNo: { in: orderNos }
+            }
+        }) || [];
+
+        // Sum demand per itemNo
+        const itemDemandMap = {};
+        for (let i = 0; i < lines.length; i++) {
+            const l = lines[i];
+            const cur = itemDemandMap[l.itemNo] || ctx.decimal(0);
+            itemDemandMap[l.itemNo] = cur.add(ctx.decimal(l.estimatedNetWeightKg || l.orderedQuantity || 0));
+        }
+
+        // Generate Indent No
+        const nextId = "IND-" + String(targetDeliveryDate).replace(/-/g, "") + "-01";
+        const indentHeader = MandiIndentHeader.insert({
+            indentNo: nextId,
+            indentDate: targetDeliveryDate,
+            targetDeliveryDate: targetDeliveryDate,
+            status: "Aggregated",
+            totalProcureWeightKg: 0,
+            totalProcureCost: 0
+        });
+
+        let lineSeq = 1000;
+        let totalWeight = ctx.decimal(0);
+        const itemKeys = Object.keys(itemDemandMap);
+        for (let i = 0; i < itemKeys.length; i++) {
+            const itemNo = itemKeys[i];
+            const demand = itemDemandMap[itemNo];
+            const item = ProduceItem.findFirst({ where: { itemNo: itemNo } });
+            const itemBuffer = item && item.spoilageAllowancePct ? ctx.decimal(item.spoilageAllowancePct) : bufferPct;
+            const multiplier = ctx.decimal(1).add(itemBuffer.div(100));
+            const recommendKg = demand.mul(multiplier).round(2);
+            totalWeight = totalWeight.add(recommendKg);
+
+            MandiIndentLine.insert({
+                indentNo: indentHeader.indentNo,
+                lineNo: lineSeq,
+                itemNo: itemNo,
+                itemDescription: item ? item.commonName : itemNo,
+                netOrderDemandKg: demand.round(2).toString(),
+                spoilageBufferPct: itemBuffer.toString(),
+                recommendedProcureKg: recommendKg.toString(),
+                actualProcuredKg: recommendKg.toString(),
+                actualMandiCostPerKg: 0
+            });
+            lineSeq += 1000;
+        }
+
+        indentHeader.totalProcureWeightKg = totalWeight.toString();
+        MandiIndentHeader.modify(indentHeader);
+
+        // Mark all confirmed orders as Aggregated
+        for (let i = 0; i < confirmedOrders.length; i++) {
+            const o = confirmedOrders[i];
+            o.status = "Aggregated";
+            RestaurantOrderHeader.modify(o);
+        }
+
+        ctx.ui.message("Mandi procurement indent " + nextId + " created for " + itemKeys.length + " items.");
+        return indentHeader;
+    }
+
+    ConfirmOrder(orderNo: string): any {
+        const order = RestaurantOrderHeader.require(orderNo, "Order not found: " + orderNo);
+        order.status = "Confirmed";
+        RestaurantOrderHeader.modify(order);
+        ctx.ui.message(`Order ${orderNo} confirmed for delivery.`);
+        return order;
+    }
+}
+
+// -----------------------------------------------------------------------------
+// 5. UI Pages: Order Document & Procurement Worksheet
+// -----------------------------------------------------------------------------
+
+page RestaurantOrderLineSubform for RestaurantOrderLine {
+    pageType = ListPart;
+    caption = "Order Items";
+
+    layout {
+        area(Content) {
+            repeater(Lines) {
+                field(lineNo) { editable = false; }
+                field(itemNo) { required = true; }
+                field(itemDescription) { editable = false; }
+                field(orderedUom);
+                field(orderedQuantity) { required = true; }
+                field(estimatedNetWeightKg) { editable = false; }
+                field(unitPrice);
+                field(lineAmount) { editable = false; }
+            }
+        }
+    }
+}
+
+page RestaurantOrderDocument for RestaurantOrderHeader {
+    pageType = Document;
+    caption = "Restaurant Order";
+
+    layout {
+        area(Content) {
+            group(General) {
+                caption = "Order Information";
+                field(orderNo) { required = true; }
+                field(customerNo) { required = true; }
+                field(orderDate);
+                field(deliveryDate) { required = true; }
+                field(status) { editable = false; }
+                field(orderChannel);
+                field(chefInstructions);
+            }
+            group(Lines) {
+                caption = "Produce Lines";
+                part(OrderLines; RestaurantOrderLineSubform) {
+                    link { orderNo = rec.orderNo; }
+                }
+            }
+        }
+    }
+
+    actions {
+        area(Processing) {
+            action(ConfirmOrder) {
+                caption = "Confirm Order";
+                icon = "CheckCircle";
+                primary = true;
+                onAction(rec, ctx) {
+                    ctx.call("OrderAggregationEngine", "ConfirmOrder", { orderNo: rec.orderNo });
+                }
+            }
+        }
+    }
+}
+
+page RestaurantOrderList for RestaurantOrderHeader {
+    pageType = Worksheet;
+    cardPage = RestaurantOrderDocument;
+    caption = "Night Order Management";
+    insertAllowed = true;
+    modifyAllowed = true;
+    deleteAllowed = true;
+
+    layout {
+        area(Content) {
+            repeater(OrderGrid) {
+                field(orderNo);
+                field(customerNo);
+                field(deliveryDate);
+                field(status);
+                field(orderChannel);
+                field(totalEstimatedKg);
+                field(totalOrderedAmount);
+            }
+        }
+    }
+}
+
+page MandiIndentSubform for MandiIndentLine {
+    pageType = ListPart;
+    caption = "Procurement Lines";
+
+    layout {
+        area(Content) {
+            repeater(Lines) {
+                field(lineNo) { editable = false; }
+                field(itemNo) { editable = false; }
+                field(itemDescription) { editable = false; }
+                field(netOrderDemandKg) { caption = "Order Demand (KG)"; editable = false; }
+                field(spoilageBufferPct) { caption = "Buffer %"; }
+                field(recommendedProcureKg) { caption = "Recommended (KG)"; }
+                field(actualProcuredKg) { caption = "Actual Bought (KG)"; }
+                field(actualMandiCostPerKg) { caption = "Spot Cost (₹/KG)"; }
+            }
+        }
+    }
+}
+
+page MandiIndentDocument for MandiIndentHeader {
+    pageType = Document;
+    caption = "Morning Mandi Purchase Indent";
+
+    layout {
+        area(Content) {
+            group(Header) {
+                caption = "Indent Header";
+                field(indentNo) { required = true; }
+                field(indentDate);
+                field(targetDeliveryDate);
+                field(status) { editable = false; }
+                field(totalProcureWeightKg) { editable = false; }
+                field(totalProcureCost);
+            }
+            group(Lines) {
+                caption = "Procurement Requirements";
+                part(IndentLines; MandiIndentSubform) {
+                    link { indentNo = rec.indentNo; }
+                }
+            }
+        }
+    }
+}

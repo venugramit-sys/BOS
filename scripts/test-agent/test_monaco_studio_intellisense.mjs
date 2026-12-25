@@ -13,7 +13,9 @@ import {
 import {
     setupMonacoEnvironment,
     transpileBosToShadowTypeScript,
-    parseCompilerErrorPosition
+    parseCompilerErrorPosition,
+    syncAmbientDts,
+    getLastAmbientDts
 } from "../../ui/src/lib/components/studio/code-editor/monacoLspProvider.js";
 
 function createMockMonaco() {
@@ -160,6 +162,19 @@ function createMockModel(text) {
         getLineCount: () => lines.length,
         getLineContent: (lineNumber) => lines[lineNumber - 1] || "",
         getLineMaxColumn: (lineNumber) => (lines[lineNumber - 1] || "").length + 1,
+        getValueInRange: (range) => {
+            if (!range) return "";
+            const startLine = Math.max(1, range.startLineNumber || 1);
+            const endLine = Math.min(lines.length, range.endLineNumber || startLine);
+            const out = [];
+            for (let ln = startLine; ln <= endLine; ln++) {
+                const line = lines[ln - 1] || "";
+                const startCol = ln === startLine ? Math.max(0, (range.startColumn || 1) - 1) : 0;
+                const endCol = ln === endLine ? Math.min(line.length, (range.endColumn || line.length + 1) - 1) : line.length;
+                out.push(line.slice(startCol, endCol));
+            }
+            return out.join("\n");
+        },
         getFullModelRange: () => ({
             startLineNumber: 1,
             startColumn: 1,
@@ -708,4 +723,55 @@ declare interface NoteRecord {
     assert.ok(testNoteDotLabels.includes("code"), "`testNote.` (`: Note`) must suggest `code` field");
     assert.ok(testNoteDotLabels.includes("content"), "`testNote.` (`: Note`) must suggest `content` field");
     assert.ok(testNoteDotLabels.includes("save"), "`testNote.` (`: Note`) must suggest `.save()` record helper");
+});
+
+test("syncAmbientDts loads /api/meta/ambient.d.ts via Monaco 0.57+ top-level monaco.typescript API", async () => {
+    let extraLibs = [];
+    let compilerOpts = null;
+    let diagOpts = null;
+    const sampleDts = "declare module 'bos' { export interface Company { name: string; } }";
+
+    const mockMonaco57 = {
+        languages: {},
+        typescript: {
+            ScriptTarget: { ES2020: 7 },
+            ModuleResolutionKind: { NodeJs: 2 },
+            ModuleKind: { CommonJS: 1 },
+            typescriptDefaults: {
+                setCompilerOptions(opts) {
+                    compilerOpts = opts;
+                },
+                setDiagnosticsOptions(opts) {
+                    diagOpts = opts;
+                },
+                setExtraLibs(libs) {
+                    extraLibs = libs;
+                }
+            }
+        }
+    };
+
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async (url) => {
+        assert.equal(url, "/api/meta/ambient.d.ts");
+        return {
+            ok: true,
+            status: 200,
+            text: async () => sampleDts
+        };
+    };
+
+    try {
+        const res = await syncAmbientDts(mockMonaco57, true);
+        assert.equal(res, true);
+        assert.ok(compilerOpts, "typescriptDefaults.setCompilerOptions must be called");
+        assert.ok(diagOpts, "typescriptDefaults.setDiagnosticsOptions must be called");
+        assert.ok(
+            extraLibs.some((lib) => lib.filePath && lib.filePath.includes("bos-ambient.d.ts") && lib.content === sampleDts),
+            "bos-ambient.d.ts extraLib must be registered via monaco.typescript"
+        );
+        assert.equal(getLastAmbientDts(), sampleDts);
+    } finally {
+        globalThis.fetch = originalFetch;
+    }
 });

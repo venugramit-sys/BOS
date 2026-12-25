@@ -11,7 +11,10 @@
     showClose = true,
     onClose = null,
     class: className = "",
+    bodyClass = "",
+    footerClass = "",
     children,
+    body,
     footer
   } = $props();
 
@@ -19,13 +22,16 @@
     sm: "max-w-sm",
     md: "max-w-lg",
     lg: "max-w-2xl",
-    xl: "max-w-4xl"
+    xl: "max-w-4xl",
+    "2xl": "max-w-6xl",
+    full: "max-w-[calc(100vw-3rem)] w-full"
   };
 </script>
 
 <DialogPrimitive.Root
   bind:open
   onOpenChange={(next) => {
+    open = next;
     if (!next) onClose?.();
   }}
 >
@@ -40,13 +46,16 @@
         className
       )}
     >
-      <div class="flex items-start justify-between gap-3 px-5 py-4 border-b border-slate-200 dark:border-slate-800">
+      <div class={cn(
+        "flex justify-between gap-3 px-4 py-2.5 border-b border-slate-200 dark:border-slate-800",
+        description ? "items-start" : "items-center"
+      )}>
         <div class="min-w-0">
           <DialogPrimitive.Title class="text-sm font-semibold text-slate-900 dark:text-slate-100">
             {title}
           </DialogPrimitive.Title>
           {#if description}
-            <DialogPrimitive.Description class="mt-1 text-xs text-slate-500 dark:text-slate-400">
+            <DialogPrimitive.Description class="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
               {description}
             </DialogPrimitive.Description>
           {/if}
@@ -60,11 +69,15 @@
           </DialogPrimitive.Close>
         {/if}
       </div>
-      <div class="px-5 py-4 overflow-y-auto">
-        {@render children?.()}
+      <div class={cn("px-4 py-3 overflow-y-auto", bodyClass)}>
+        {#if body}
+          {@render body()}
+        {:else if children}
+          {@render children()}
+        {/if}
       </div>
       {#if footer}
-        <div class="px-5 py-3 border-t border-slate-200 bg-slate-50 dark:border-slate-800 dark:bg-slate-950/60 flex items-center justify-end gap-2">
+        <div class={cn("px-4 py-2 border-t border-slate-200 bg-slate-50 dark:border-slate-800 dark:bg-slate-950/60 flex items-center justify-end gap-2", footerClass)}>
           {@render footer()}
         </div>
       {/if}

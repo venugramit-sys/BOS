@@ -1,0 +1,50 @@
+[package]
+name = "bosc-server"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[features]
+# Slim daemon by default (lighter RSS). Compute/full: `--features wasm` or `--features full`.
+default = []
+wasm = ["bosc-runtime/wasm"]
+full = ["wasm"]
+# OTLP/HTTP trace export, enabled when OTEL_EXPORTER_OTLP_ENDPOINT is set at runtime.
+otel = [
+    "dep:opentelemetry",
+    "dep:opentelemetry_sdk",
+    "dep:opentelemetry-otlp",
+    "dep:tracing-opentelemetry",
+]
+# Crash reporting to Sentry, enabled when SENTRY_DSN is set at runtime.
+sentry = ["dep:sentry"]
+
+[dependencies]
+bosc-ir = { path = "../bosc-ir" }
+bosc-runtime = { path = "../bosc-runtime", default-features = false }
+axum.workspace = true
+clap.workspace = true
+tokio.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+mimalloc.workspace = true
+toml.workspace = true
+sha2.workspace = true
+uuid.workspace = true
+opentelemetry = { version = "0.33", default-features = false, features = ["trace"], optional = true }
+opentelemetry_sdk = { version = "0.33", default-features = false, features = ["trace"], optional = true }
+opentelemetry-otlp = { version = "0.33", default-features = false, features = ["trace", "http-proto", "reqwest-blocking-client", "reqwest-rustls"], optional = true }
+tracing-opentelemetry = { version = "0.34", default-features = false, optional = true }
+sentry = { version = "0.49", default-features = false, features = ["backtrace", "contexts", "panic", "reqwest", "rustls"], optional = true }
+
+[dev-dependencies]
+tempfile = "3"
+
+[[bin]]
+name = "bosd"
+path = "src/main.rs"

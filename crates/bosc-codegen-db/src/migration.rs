@@ -6,6 +6,8 @@
 use bosc_ir::{ColumnIR, TableIR};
 use serde::{Deserialize, Serialize};
 
+use crate::sanitize::{validate_column_expression, validate_sql_type};
+
 /// A physical column as PostgreSQL reports it (`format_type`, `pg_get_expr`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LiveColumn {
@@ -198,6 +200,19 @@ pub fn normalize_expr(raw: &str) -> String {
                         break;
                     }
                 }
+                if chars.peek() == Some(&'(') {
+                    let mut depth = 0i32;
+                    while let Some(n) = chars.next() {
+                        if n == '(' {
+                            depth += 1;
+                        } else if n == ')' {
+                            depth -= 1;
+                            if depth <= 0 {
+                                break;
+                            }
+                        }
+                    }
+                }
             }
             '"' | '(' | ')' => {}
             c if c.is_whitespace() => {}
@@ -215,30 +230,92 @@ fn defaults_match(declared: Option<&str>, live: Option<&str>) -> bool {
     }
 }
 
-/// Column definition used for `ADD COLUMN`.
-pub fn column_definition(col: &ColumnIR) -> String {
-    let mut def = format!("{} {}", quote_ident(&col.sql_name), col.sql_type);
+/// Column definition used for `ADD COLUMN`. Fails when the type, default, CHECK or formula is
+/// not an expression the analyzer could have produced.
+pub fn column_definition(col: &ColumnIR) -> Result<String, String> {
+    column_definition_opt(col, true)
+}
+
+fn column_definition_opt(col: &ColumnIR, include_inline_unique: bool) -> Result<String, String> {
+    let sql_type = validate_sql_type(&col.sql_type)
+        .map_err(|e| format!("field '{}': {e}", col.sql_name))?;
+    let mut def = format!("{} {}", quote_ident(&col.sql_name), sql_type);
     if let Some(expr) = &col.formula {
+        let expr = validate_column_expression(expr)
+            .map_err(|e| format!("formula of '{}': {e}", col.sql_name))?;
         def.push_str(&format!(" GENERATED ALWAYS AS ({}) STORED", expr));
-        return def;
+        return Ok(def);
     }
     if let Some(d) = &col.default_val {
+        let d = validate_column_expression(d)
+            .map_err(|e| format!("default of '{}': {e}", col.sql_name))?;
         def.push_str(&format!(" DEFAULT {}", d));
     }
     if !col.is_nullable {
         def.push_str(" NOT NULL");
     }
-    def
+    if col.is_unique && include_inline_unique {
+        def.push_str(" UNIQUE");
+    }
+    if let Some(chk) = col.check_constraint.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
+        let chk = validate_column_expression(chk)
+            .map_err(|e| format!("check constraint of '{}': {e}", col.sql_name))?;
+        def.push_str(&format!(" CHECK ({})", chk));
+    }
+    Ok(def)
+}
+
+/// Planner switches that depend on the deployment and the server.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PlanOptions {
+    /// `server_version_num` of the target PostgreSQL (0 when unknown). From 170000 a changed
+    /// formula is rewritten with `ALTER COLUMN ... SET EXPRESSION` instead of drop and re-add.
+    pub server_version_num: i32,
+    /// Expand/contract mode: dropped fields are planned as `drop_column` contract steps and a
+    /// required field that is about to be dropped first loses `NOT NULL`, so the expanded
+    /// schema still accepts writes from code that no longer sets it.
+    pub defer_drops: bool,
 }
 
 /// Plan every change needed to bring `live` to the declared `columns` of `table`.
 ///
 /// `columns` is the full declared column set (table fields plus table-extension fields); live
 /// columns outside it and outside the runtime-owned `_` columns are dropped (destructive).
-pub fn plan_table_changes(live: &LiveTable, table: &TableIR, columns: &[ColumnIR]) -> Vec<MigrationStep> {
+pub fn plan_table_changes(
+    live: &LiveTable,
+    table: &TableIR,
+    columns: &[ColumnIR],
+) -> Result<Vec<MigrationStep>, String> {
+    plan_table_changes_with(live, table, columns, &PlanOptions::default())
+}
+
+pub fn plan_table_changes_with(
+    live: &LiveTable,
+    table: &TableIR,
+    columns: &[ColumnIR],
+    options: &PlanOptions,
+) -> Result<Vec<MigrationStep>, String> {
     let target = live.qualified();
     let mut steps = Vec::new();
     let mut present: Vec<String> = live.columns.iter().map(|c| c.name.clone()).collect();
+
+    if !table.data_per_company {
+        if let Some(comp_col) = live.column("_company_id") {
+            if !comp_col.is_nullable {
+                steps.push(MigrationStep::new(
+                    live,
+                    "drop_not_null",
+                    "Drop NOT NULL from '_company_id' after dataPerCompany changed to false".to_string(),
+                    format!(
+                        "ALTER TABLE {} ALTER COLUMN {} DROP NOT NULL;",
+                        target,
+                        quote_ident("_company_id")
+                    ),
+                    StepRisk::Safe,
+                ));
+            }
+        }
+    }
 
     for col in columns {
         let Some(old) = &col.renamed_from else { continue };
@@ -264,7 +341,11 @@ pub fn plan_table_changes(live: &LiveTable, table: &TableIR, columns: &[ColumnIR
         })
     };
 
-    let pk_columns: Vec<&str> = table.primary_key.iter().map(String::as_str).collect();
+    let is_pk_col = |col: &ColumnIR| -> bool {
+        table.primary_key.iter().any(|pk| {
+            pk.eq_ignore_ascii_case(&col.sql_name) || pk.eq_ignore_ascii_case(&col.name)
+        })
+    };
 
     for col in columns {
         if is_system_column(&col.sql_name) {
@@ -272,33 +353,65 @@ pub fn plan_table_changes(live: &LiveTable, table: &TableIR, columns: &[ColumnIR
         }
         let ident = quote_ident(&col.sql_name);
         let Some(existing) = live_column(col) else {
+            let risk = if !col.is_nullable && col.default_val.is_none() && col.formula.is_none() {
+                StepRisk::Destructive
+            } else {
+                StepRisk::Safe
+            };
+            let desc = if risk == StepRisk::Destructive {
+                format!(
+                    "Add required field '{}' ({}) without a default (fails on non-empty tables)",
+                    col.sql_name, col.sql_type
+                )
+            } else {
+                format!("Add field '{}' ({})", col.sql_name, col.sql_type)
+            };
             steps.push(MigrationStep::new(
                 live,
                 "add_column",
-                format!("Add field '{}' ({})", col.sql_name, col.sql_type),
-                format!("ALTER TABLE {} ADD COLUMN {};", target, column_definition(col)),
-                StepRisk::Safe,
+                desc,
+                format!("ALTER TABLE {} ADD COLUMN {};", target, column_definition_opt(col, !live.is_partitioned)?),
+                risk,
             ));
             continue;
         };
 
         match (&col.formula, &existing.generated_expr) {
             (Some(expr), Some(live_expr)) => {
-                if normalize_expr(expr) != normalize_expr(live_expr)
-                    || normalize_sql_type(&col.sql_type) != normalize_sql_type(&existing.sql_type)
-                {
-                    steps.push(MigrationStep::new(
-                        live,
-                        "replace_formula",
-                        format!("Recompute formula field '{}' as {}", col.sql_name, expr),
-                        format!(
-                            "ALTER TABLE {t} DROP COLUMN {c};\nALTER TABLE {t} ADD COLUMN {def};",
-                            t = target,
-                            c = ident,
-                            def = column_definition(col)
-                        ),
-                        StepRisk::Safe,
-                    ));
+                let same_type = normalize_sql_type(&col.sql_type) == normalize_sql_type(&existing.sql_type);
+                if normalize_expr(expr) != normalize_expr(live_expr) || !same_type {
+                    if same_type && options.server_version_num >= 170000 {
+                        let safe_expr = validate_column_expression(expr)
+                            .map_err(|e| format!("formula of '{}': {e}", col.sql_name))?;
+                        steps.push(MigrationStep::new(
+                            live,
+                            "replace_formula",
+                            format!("Recompute formula field '{}' as {}", col.sql_name, expr),
+                            format!(
+                                "ALTER TABLE {} ALTER COLUMN {} SET EXPRESSION AS ({});",
+                                target, ident, safe_expr
+                            ),
+                            StepRisk::Safe,
+                        ));
+                    } else {
+                        // Dropping the column also drops every index, view and constraint that
+                        // references it, so a drop-and-re-add rewrite is never classified safe.
+                        steps.push(MigrationStep::new(
+                            live,
+                            "replace_formula",
+                            format!(
+                                "Drop and re-create formula field '{}' as {} (indexes and constraints on it are dropped)",
+                                col.sql_name, expr
+                            ),
+                            format!(
+                                "ALTER TABLE {t} DROP COLUMN {c};\nALTER TABLE {t} ADD COLUMN {def};",
+                                t = target,
+                                c = ident,
+                                def = column_definition_opt(col, !live.is_partitioned)?
+                            ),
+                            StepRisk::Destructive,
+                        ));
+                    }
                 }
                 continue;
             }
@@ -311,7 +424,7 @@ pub fn plan_table_changes(live: &LiveTable, table: &TableIR, columns: &[ColumnIR
                         "ALTER TABLE {t} DROP COLUMN {c};\nALTER TABLE {t} ADD COLUMN {def};",
                         t = target,
                         c = ident,
-                        def = column_definition(col)
+                        def = column_definition_opt(col, !live.is_partitioned)?
                     ),
                     StepRisk::Destructive,
                 ));
@@ -337,6 +450,8 @@ pub fn plan_table_changes(live: &LiveTable, table: &TableIR, columns: &[ColumnIR
             } else {
                 StepRisk::Destructive
             };
+            let ty = validate_sql_type(&col.sql_type)
+                .map_err(|e| format!("field '{}': {e}", col.sql_name))?;
             steps.push(MigrationStep::new(
                 live,
                 "change_type",
@@ -345,7 +460,7 @@ pub fn plan_table_changes(live: &LiveTable, table: &TableIR, columns: &[ColumnIR
                     "ALTER TABLE {t} ALTER COLUMN {c} TYPE {ty} USING {c}::{ty};",
                     t = target,
                     c = ident,
-                    ty = col.sql_type
+                    ty = ty
                 ),
                 risk,
             ));
@@ -353,7 +468,11 @@ pub fn plan_table_changes(live: &LiveTable, table: &TableIR, columns: &[ColumnIR
 
         if !defaults_match(col.default_val.as_deref(), existing.default_expr.as_deref()) {
             let sql = match &col.default_val {
-                Some(d) => format!("ALTER TABLE {} ALTER COLUMN {} SET DEFAULT {};", target, ident, d),
+                Some(d) => {
+                    let d = validate_column_expression(d)
+                        .map_err(|e| format!("default of '{}': {e}", col.sql_name))?;
+                    format!("ALTER TABLE {} ALTER COLUMN {} SET DEFAULT {};", target, ident, d)
+                }
                 None => format!("ALTER TABLE {} ALTER COLUMN {} DROP DEFAULT;", target, ident),
             };
             steps.push(MigrationStep::new(
@@ -365,7 +484,7 @@ pub fn plan_table_changes(live: &LiveTable, table: &TableIR, columns: &[ColumnIR
             ));
         }
 
-        if col.is_nullable && !existing.is_nullable && !pk_columns.contains(&col.sql_name.as_str()) {
+        if col.is_nullable && !existing.is_nullable && !is_pk_col(col) {
             steps.push(MigrationStep::new(
                 live,
                 "drop_not_null",
@@ -375,9 +494,12 @@ pub fn plan_table_changes(live: &LiveTable, table: &TableIR, columns: &[ColumnIR
             ));
         } else if !col.is_nullable && existing.is_nullable {
             let mut sql = String::new();
-            if col.default_val.is_some() {
+            let risk = if col.default_val.is_some() {
                 sql.push_str(&format!("UPDATE {t} SET {c} = DEFAULT WHERE {c} IS NULL;\n", t = target, c = ident));
-            }
+                StepRisk::Safe
+            } else {
+                StepRisk::Destructive
+            };
             sql.push_str(&format!("ALTER TABLE {} ALTER COLUMN {} SET NOT NULL;", target, ident));
             steps.push(MigrationStep::new(
                 live,
@@ -385,10 +507,10 @@ pub fn plan_table_changes(live: &LiveTable, table: &TableIR, columns: &[ColumnIR
                 format!(
                     "Require '{}'{}",
                     col.sql_name,
-                    if col.default_val.is_some() { " (empty rows get the default)" } else { "" }
+                    if col.default_val.is_some() { " (empty rows get the default)" } else { " (existing NULL rows will fail unless backfilled)" }
                 ),
                 sql,
-                StepRisk::Safe,
+                risk,
             ));
         }
 
@@ -401,7 +523,7 @@ pub fn plan_table_changes(live: &LiveTable, table: &TableIR, columns: &[ColumnIR
                 format!("ALTER TABLE {} ADD CONSTRAINT {} UNIQUE ({});", target, quote_ident(&name), ident),
                 StepRisk::Safe,
             ));
-        } else if !col.is_unique && !pk_columns.contains(&col.sql_name.as_str()) {
+        } else if !col.is_unique && !is_pk_col(col) {
             let default_name = constraint_name(&format!("{}_{}_key", live.name, existing.name));
             if existing.unique_constraint.as_deref() == Some(default_name.as_str()) {
                 steps.push(MigrationStep::new(
@@ -419,6 +541,18 @@ pub fn plan_table_changes(live: &LiveTable, table: &TableIR, columns: &[ColumnIR
         if is_system_column(name) || columns.iter().any(|c| &c.sql_name == name) {
             continue;
         }
+        if options.defer_drops
+            && live.column(name).is_some_and(|c| !c.is_nullable)
+            && !table.primary_key.iter().any(|pk| pk.eq_ignore_ascii_case(name))
+        {
+            steps.push(MigrationStep::new(
+                live,
+                "relax_not_null",
+                format!("Allow '{}' to be empty until it is dropped", name),
+                format!("ALTER TABLE {} ALTER COLUMN {} DROP NOT NULL;", target, quote_ident(name)),
+                StepRisk::Safe,
+            ));
+        }
         steps.push(MigrationStep::new(
             live,
             "drop_column",
@@ -428,15 +562,11 @@ pub fn plan_table_changes(live: &LiveTable, table: &TableIR, columns: &[ColumnIR
         ));
     }
 
-    steps
+    Ok(steps)
 }
 
 fn constraint_name(full: &str) -> String {
-    let mut end = full.len().min(63);
-    while !full.is_char_boundary(end) {
-        end -= 1;
-    }
-    full[..end].to_string()
+    crate::sanitize::truncate_pg_ident(full)
 }
 
 #[cfg(test)]
@@ -455,9 +585,11 @@ mod tests {
             default_val: None,
             caption: name.to_string(),
             foreign_key: None,
+            conditional_relation: Vec::new(),
             check_constraint: None,
             formula: None,
             renamed_from: None,
+            data_classification: None,
         }
     }
 
@@ -488,6 +620,7 @@ mod tests {
             check_constraints: vec![],
             on_delete: None,
             renamed_from: None,
+            data_classification: None,
             field_groups: vec![],
         }
     }
@@ -539,7 +672,7 @@ mod tests {
         live_name.default_expr = Some("'New'::character varying".to_string());
         let t = table(vec![col("no", "VARCHAR(20)", false), name]);
         let l = live(vec![live_col("no", "character varying(20)", false), live_name]);
-        assert!(plan_table_changes(&l, &t, &t.columns).is_empty());
+        assert!(plan_table_changes(&l, &t, &t.columns).expect("plan").is_empty());
     }
 
     #[test]
@@ -550,7 +683,7 @@ mod tests {
             live_col("name", "character varying(100)", true),
             live_col("fax", "text", true),
         ]);
-        let steps = plan_table_changes(&l, &t, &t.columns);
+        let steps = plan_table_changes(&l, &t, &t.columns).expect("plan");
         let find = |action: &str| steps.iter().find(|s| s.action == action).cloned();
         let widen = find("change_type").expect("type change planned");
         assert_eq!(widen.risk, StepRisk::Safe);
@@ -567,7 +700,7 @@ mod tests {
     fn narrowing_is_destructive() {
         let t = table(vec![col("no", "VARCHAR(10)", false)]);
         let l = live(vec![live_col("no", "character varying(20)", false)]);
-        let steps = plan_table_changes(&l, &t, &t.columns);
+        let steps = plan_table_changes(&l, &t, &t.columns).expect("plan");
         assert_eq!(steps.len(), 1);
         assert_eq!(steps[0].risk, StepRisk::Destructive);
     }
@@ -578,7 +711,7 @@ mod tests {
         renamed.renamed_from = Some("name".to_string());
         let t = table(vec![col("no", "VARCHAR(20)", false), renamed]);
         let l = live(vec![live_col("no", "character varying(20)", false), live_col("name", "character varying(100)", true)]);
-        let steps = plan_table_changes(&l, &t, &t.columns);
+        let steps = plan_table_changes(&l, &t, &t.columns).expect("plan");
         assert_eq!(steps.len(), 1, "{steps:?}");
         assert_eq!(steps[0].action, "rename_column");
         assert_eq!(steps[0].risk, StepRisk::Safe);
@@ -593,7 +726,7 @@ mod tests {
         let mut live_status = live_col("status", "character varying(20)", true);
         live_status.default_expr = Some("'Open'::character varying".to_string());
         let l = live(vec![live_col("no", "character varying(20)", false), live_status]);
-        let steps = plan_table_changes(&l, &t, &t.columns);
+        let steps = plan_table_changes(&l, &t, &t.columns).expect("plan");
         assert_eq!(steps.len(), 1, "{steps:?}");
         assert!(steps[0].sql.starts_with("UPDATE \"public\".\"customer\" SET \"status\" = DEFAULT WHERE \"status\" IS NULL;"));
         assert!(steps[0].sql.ends_with("SET NOT NULL;"));
@@ -604,7 +737,7 @@ mod tests {
         let t = table(vec![col("no", "VARCHAR(20)", false)]);
         let mut l = live(vec![live_col("no", "character varying(20)", false)]);
         l.columns.push(live_col("_system_version", "bigint", false));
-        assert!(plan_table_changes(&l, &t, &t.columns).is_empty());
+        assert!(plan_table_changes(&l, &t, &t.columns).expect("plan").is_empty());
     }
 
     #[test]
@@ -617,8 +750,139 @@ mod tests {
         });
         let t = table(vec![col("no", "VARCHAR(20)", false), customer_no]);
         let l = live(vec![live_col("no", "character varying(20)", false)]);
-        let steps = plan_table_changes(&l, &t, &t.columns);
+        let steps = plan_table_changes(&l, &t, &t.columns).expect("plan");
         assert_eq!(steps.len(), 1);
         assert_eq!(steps[0].action, "add_column");
+    }
+
+    #[test]
+    fn set_not_null_without_default_is_destructive_and_add_column_keeps_constraints() {
+        let mut email = col("email", "VARCHAR(120)", true);
+        email.is_unique = true;
+        email.check_constraint = Some("position('@' in email) > 1".to_string());
+        let status_required = col("status", "VARCHAR(20)", false);
+        let t = table(vec![col("no", "VARCHAR(20)", false), email, status_required]);
+        let l = live(vec![
+            live_col("no", "character varying(20)", false),
+            live_col("status", "character varying(20)", true),
+        ]);
+        let steps = plan_table_changes(&l, &t, &t.columns).expect("plan");
+        let add = steps.iter().find(|s| s.action == "add_column").expect("add_column");
+        assert!(add.sql.contains("UNIQUE"), "{}", add.sql);
+        assert!(add.sql.contains("CHECK (position('@' in email) > 1)"), "{}", add.sql);
+
+        let not_null = steps.iter().find(|s| s.action == "set_not_null").expect("set_not_null");
+        assert_eq!(not_null.risk, StepRisk::Destructive);
+    }
+
+    #[test]
+    fn required_add_column_without_default_is_destructive_and_type_cast_args_normalize() {
+        assert_eq!(
+            normalize_expr("'Open'::character varying(50)"),
+            normalize_expr("'Open'")
+        );
+        assert_eq!(
+            normalize_expr("0::numeric(18, 2)"),
+            normalize_expr("0")
+        );
+
+        let t = table(vec![col("no", "VARCHAR(20)", false), col("req_no_def", "TEXT", false)]);
+        let l = live(vec![live_col("no", "character varying(20)", false)]);
+        let steps = plan_table_changes(&l, &t, &t.columns).expect("plan");
+        let add = steps.iter().find(|s| s.action == "add_column").expect("add_column");
+        assert_eq!(add.risk, StepRisk::Destructive);
+    }
+
+    #[test]
+    fn suspicious_default_check_and_type_are_refused() {
+        let mut bad_default = col("status", "VARCHAR(20)", true);
+        bad_default.default_val = Some("'x'); DROP TABLE customer; --".to_string());
+        let t = table(vec![col("no", "VARCHAR(20)", false), bad_default]);
+        let l = live(vec![live_col("no", "character varying(20)", false)]);
+        assert!(plan_table_changes(&l, &t, &t.columns).is_err());
+
+        let mut sleepy = col("amount", "NUMERIC(18,2)", true);
+        sleepy.check_constraint = Some("pg_sleep(10) IS NOT NULL".to_string());
+        let t = table(vec![col("no", "VARCHAR(20)", false), sleepy]);
+        let err = plan_table_changes(&l, &t, &t.columns).expect_err("pg_sleep refused");
+        assert!(err.contains("pg_sleep"), "{err}");
+
+        let mut subquery = col("amount", "NUMERIC(18,2)", true);
+        subquery.default_val = Some("(SELECT max(amount) FROM customer)".to_string());
+        let t = table(vec![col("no", "VARCHAR(20)", false), subquery]);
+        assert!(plan_table_changes(&l, &t, &t.columns).is_err());
+
+        let t = table(vec![col("no", "VARCHAR(20)", false), col("x", "TEXT; DROP TABLE y", true)]);
+        assert!(plan_table_changes(&l, &t, &t.columns).is_err());
+
+        let mut ok = col("amount", "NUMERIC(18, 2)", false);
+        ok.default_val = Some("0::numeric(18, 2)".to_string());
+        ok.check_constraint = Some("round(\"amount\", 2) >= 0 AND amount <> 'x'".to_string());
+        let mut created = col("created", "TIMESTAMPTZ", true);
+        created.default_val = Some("NOW()".to_string());
+        let t = table(vec![col("no", "VARCHAR(20)", false), ok, created]);
+        let steps = plan_table_changes(&l, &t, &t.columns).expect("analyzer shapes accepted");
+        assert_eq!(steps.iter().filter(|s| s.action == "add_column").count(), 2);
+    }
+
+    #[test]
+    fn formula_rewrite_is_destructive_unless_set_expression_is_available() {
+        let mut total = col("total", "NUMERIC(18,2)", true);
+        total.formula = Some("(\"qty\" * \"price\") + 1".to_string());
+        let t = table(vec![col("no", "VARCHAR(20)", false), total]);
+        let mut live_total = live_col("total", "numeric(18,2)", true);
+        live_total.generated_expr = Some("(qty * price)".to_string());
+        let l = live(vec![live_col("no", "character varying(20)", false), live_total]);
+
+        let old = plan_table_changes(&l, &t, &t.columns).expect("plan");
+        assert_eq!(old.len(), 1);
+        assert_eq!(old[0].action, "replace_formula");
+        assert_eq!(old[0].risk, StepRisk::Destructive);
+        assert!(old[0].sql.contains("DROP COLUMN"));
+
+        let pg17 = plan_table_changes_with(
+            &l,
+            &t,
+            &t.columns,
+            &PlanOptions { server_version_num: 170000, defer_drops: false },
+        )
+        .expect("plan");
+        assert_eq!(pg17[0].risk, StepRisk::Safe);
+        assert!(pg17[0].sql.contains("SET EXPRESSION AS"), "{}", pg17[0].sql);
+    }
+
+    #[test]
+    fn deferred_drop_relaxes_not_null_first() {
+        let t = table(vec![col("no", "VARCHAR(20)", false)]);
+        let l = live(vec![
+            live_col("no", "character varying(20)", false),
+            live_col("legacy_code", "text", false),
+        ]);
+        let steps = plan_table_changes_with(
+            &l,
+            &t,
+            &t.columns,
+            &PlanOptions { server_version_num: 0, defer_drops: true },
+        )
+        .expect("plan");
+        assert_eq!(steps[0].action, "relax_not_null");
+        assert_eq!(steps[0].risk, StepRisk::Safe);
+        assert_eq!(steps[1].action, "drop_column");
+        assert_eq!(steps[1].risk, StepRisk::Destructive);
+    }
+
+    #[test]
+    fn data_per_company_false_drops_company_id_not_null() {
+        let mut t = table(vec![col("no", "VARCHAR(20)", false)]);
+        t.data_per_company = false;
+        let l = live(vec![
+            live_col("_company_id", "uuid", false),
+            live_col("no", "character varying(20)", false),
+        ]);
+        let steps = plan_table_changes(&l, &t, &t.columns).expect("plan");
+        assert_eq!(steps.len(), 1, "{steps:?}");
+        assert_eq!(steps[0].action, "drop_not_null");
+        assert_eq!(steps[0].risk, StepRisk::Safe);
+        assert!(steps[0].sql.contains("ALTER COLUMN \"_company_id\" DROP NOT NULL"));
     }
 }

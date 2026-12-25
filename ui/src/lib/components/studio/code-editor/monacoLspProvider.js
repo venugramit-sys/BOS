@@ -7,11 +7,22 @@
  */
 
 import { registerBosScriptLanguage, hydrateCatalogFromAmbientDts } from "./monacoBosScript.js";
+import { updateDslSchema } from "./bosDslSchema.js";
 
 let ambientLoaded = false;
+let dslSchemaLoaded = false;
 let lastAmbientDts = "";
 let shadowModelCounter = 0;
 const themedInstances = new WeakSet();
+
+function getTsApi(monaco) {
+    return monaco?.typescript || monaco?.languages?.typescript || null;
+}
+
+// Auth rides on the HttpOnly `bos_session` cookie; script never sees or sends the token.
+function getAuthHeaders(custom = {}) {
+    return { ...custom };
+}
 
 /**
  * Configure BOS custom themes (`bos-dark` and `bos-light`), register the `bos-script` language,
@@ -19,6 +30,10 @@ const themedInstances = new WeakSet();
  */
 export function setupMonacoEnvironment(monaco) {
     if (!monaco) return null;
+
+    if (monaco.languages && monaco.typescript && !monaco.languages.typescript) {
+        monaco.languages.typescript = monaco.typescript;
+    }
 
     registerBosScriptLanguage(monaco);
 
@@ -72,49 +87,83 @@ export function setupMonacoEnvironment(monaco) {
     }
 
     syncAmbientDts(monaco);
+    syncDslSchema();
     return monaco;
+}
+
+/**
+ * Fetch and hydrate the compiler-backed BOS DSL schema from `GET /api/meta/dsl-schema`.
+ * Falls back transparently to the offline schema mirror when backend metadata is unavailable.
+ */
+export async function syncDslSchema(forceRefresh = false) {
+    if (typeof fetch === "undefined" || typeof window === "undefined") return false;
+    if (dslSchemaLoaded && !forceRefresh) return true;
+    try {
+        const res = await fetch("/api/meta/dsl-schema", {
+            headers: getAuthHeaders(),
+            credentials: "same-origin"
+        });
+        if (res.ok) {
+            const schemaJson = await res.json();
+            updateDslSchema(schemaJson);
+            dslSchemaLoaded = true;
+            return true;
+        }
+    } catch (e) {
+        console.debug("DSL schema endpoint unavailable, using offline schema mirror:", e);
+    }
+    return false;
 }
 
 /**
  * Fetch and inject live catalog-aware ambient TypeScript declarations from `/api/meta/ambient.d.ts`
  */
 export async function syncAmbientDts(monaco, forceRefresh = false) {
-    if (!monaco || !monaco.languages || !monaco.languages.typescript) return false;
-    if (ambientLoaded && !forceRefresh) return true;
+    const tsApi = getTsApi(monaco);
+    if (!monaco || (!tsApi && typeof window === "undefined")) return false;
+    if (ambientLoaded && !forceRefresh && lastAmbientDts) return true;
 
+    const tsDefaults = tsApi?.typescriptDefaults || null;
     try {
-        const tsDefaults = monaco.languages.typescript.typescriptDefaults;
+        if (tsDefaults && tsApi) {
+            tsDefaults.setCompilerOptions({
+                target: tsApi.ScriptTarget.ES2020,
+                allowNonTsExtensions: true,
+                moduleResolution: tsApi.ModuleResolutionKind.NodeJs,
+                module: tsApi.ModuleKind.CommonJS,
+                noEmit: true,
+                strict: false,
+                noImplicitAny: false,
+                strictNullChecks: false,
+                allowJs: true
+            });
 
-        tsDefaults.setCompilerOptions({
-            target: monaco.languages.typescript.ScriptTarget.ES2020,
-            allowNonTsExtensions: true,
-            moduleResolution: monaco.languages.typescript.ModuleResolutionKind.NodeJs,
-            module: monaco.languages.typescript.ModuleKind.CommonJS,
-            noEmit: true,
-            strict: false,
-            noImplicitAny: false,
-            strictNullChecks: false,
-            allowJs: true
+            tsDefaults.setDiagnosticsOptions({
+                noSemanticValidation: false,
+                noSyntaxValidation: false
+            });
+        }
+
+        const res = await fetch("/api/meta/ambient.d.ts", {
+            headers: getAuthHeaders(),
+            credentials: "same-origin"
         });
-
-        tsDefaults.setDiagnosticsOptions({
-            noSemanticValidation: false,
-            noSyntaxValidation: false
-        });
-
-        const res = await fetch("/api/meta/ambient.d.ts");
         if (res.ok) {
             const dtsText = await res.text();
-            lastAmbientDts = dtsText;
-            hydrateCatalogFromAmbientDts(dtsText);
-            tsDefaults.setExtraLibs([
-                {
-                    content: dtsText,
-                    filePath: "ts:filename/bos-ambient.d.ts"
+            if (dtsText && dtsText.trim()) {
+                lastAmbientDts = dtsText;
+                hydrateCatalogFromAmbientDts(dtsText);
+                if (tsDefaults) {
+                    tsDefaults.setExtraLibs([
+                        {
+                            content: dtsText,
+                            filePath: "ts:filename/bos-ambient.d.ts"
+                        }
+                    ]);
                 }
-            ]);
-            ambientLoaded = true;
-            return true;
+                ambientLoaded = true;
+                return true;
+            }
         }
     } catch (e) {
         console.error("Failed to load ambient.d.ts from backend, using fallback declarations:", e);
@@ -135,13 +184,22 @@ declare const xRec: Record<string, any>;
 declare const Rec: Record<string, any>;
 declare function error(message: string): never;
 declare function calcFields(...fields: string[]): void;
+declare type UserRecord = Record<string, any>;
+declare type CustomerRecord = Record<string, any>;
+declare type VendorRecord = Record<string, any>;
+declare type ItemRecord = Record<string, any>;
+declare type SalesHeaderRecord = Record<string, any>;
+declare type SalesLineRecord = Record<string, any>;
 `;
-        monaco.languages.typescript.typescriptDefaults.setExtraLibs([
-            {
-                content: fallbackDts,
-                filePath: "ts:filename/bos-ambient.d.ts"
-            }
-        ]);
+        lastAmbientDts = fallbackDts;
+        if (tsDefaults) {
+            tsDefaults.setExtraLibs([
+                {
+                    content: fallbackDts,
+                    filePath: "ts:filename/bos-ambient.d.ts"
+                }
+            ]);
+        }
     }
     return false;
 }
@@ -256,7 +314,7 @@ export function transpileBosToShadowTypeScript(source = "") {
         // 0. If the buffer contains a declarative `table`, `tableextension`, `statemachine`, `enum`, or `page` block
         // above or alongside `tablelogic` / `codeunit`, comment out its lines 1-for-1 so line numbers stay 100% identical!
         const declHeader = line.match(
-            /^\s*(table|tableextension|statemachine|statemachineextension|enum|enumextension|page|pageextension|query|view|report|permissionset|custommetadata)\s+[A-Za-z_][A-Za-z0-9_]*\b/
+            /^\s*(table|tableextension|statemachine|statemachineextension|enum|enumextension|interface|page|pageextension|navmenu|menu|query|view|report|reportextension|permissionset|custommetadata|job|wasmplugin)\s+[A-Za-z_][A-Za-z0-9_]*\b/
         );
         if (declHeader && !inDeclarativeBlock) {
             inDeclarativeBlock = true;
@@ -309,15 +367,15 @@ export function transpileBosToShadowTypeScript(source = "") {
                     /\b(onInsert|onDelete|onRename)\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)(?:\s*,\s*([A-Za-z_][A-Za-z0-9_]*))?\s*\)/,
                     (_, trig, recParam, ctxParam) =>
                         ctxParam
-                            ? `${trig}(${recParam}: ${targetRecordType}, ${ctxParam}: any)`
-                            : `${trig}(${recParam}: ${targetRecordType})`
+                            ? `${trig}(${recParam}: any, ${ctxParam}: any)`
+                            : `${trig}(${recParam}: any)`
                 )
                 .replace(
                     /\bonModify\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*,\s*([A-Za-z_][A-Za-z0-9_]*)(?:\s*,\s*([A-Za-z_][A-Za-z0-9_]*))?\s*\)/,
                     (_, recParam, xRecParam, ctxParam) =>
                         ctxParam
-                            ? `onModify(${recParam}: ${targetRecordType}, ${xRecParam}: ${targetRecordType}, ${ctxParam}: any)`
-                            : `onModify(${recParam}: ${targetRecordType}, ${xRecParam}: ${targetRecordType})`
+                            ? `onModify(${recParam}: any, ${xRecParam}: any, ${ctxParam}: any)`
+                            : `onModify(${recParam}: any, ${xRecParam}: any)`
                 );
         }
 
@@ -327,13 +385,38 @@ export function transpileBosToShadowTypeScript(source = "") {
     return tsLines.join("\n");
 }
 
+const declaredRecordTypes = new Set();
+
+function ensureRecordTypeDeclared(monaco, recordTypeName) {
+    if (!monaco || !recordTypeName || recordTypeName === "any" || declaredRecordTypes.has(recordTypeName)) return;
+    const tsApi = getTsApi(monaco);
+    const tsDefaults = tsApi?.typescriptDefaults;
+    if (!tsDefaults) return;
+    declaredRecordTypes.add(recordTypeName);
+    try {
+        tsDefaults.addExtraLib(
+            `declare type ${recordTypeName} = Record<string, any>;\n`,
+            `ts:filename/bos-record-${recordTypeName}.d.ts`
+        );
+    } catch {}
+}
+
 /**
  * Run Monaco's TypeScript worker on the shadow `.ts` model to collect embedded TypeScript diagnostics.
  */
 async function collectShadowTypeScriptDiagnostics(monaco, shadowTsCode, shadowModelRef) {
-    if (!shadowTsCode || !monaco?.languages?.typescript) return [];
+    const tsApi = getTsApi(monaco);
+    if (!shadowTsCode || !tsApi?.getTypeScriptWorker) return [];
 
     try {
+        // Pre-register any referenced Record types in Monaco TS environment
+        const recordMatches = shadowTsCode.match(/\b([A-Za-z_][A-Za-z0-9_]*Record)\b/g);
+        if (recordMatches) {
+            for (const rType of new Set(recordMatches)) {
+                ensureRecordTypeDeclared(monaco, rType);
+            }
+        }
+
         if (!shadowModelRef.model || shadowModelRef.model.isDisposed()) {
             const uri = monaco.Uri.parse(`inmemory://bos-shadow/unit_${++shadowModelCounter}.ts`);
             shadowModelRef.model = monaco.editor.createModel(shadowTsCode, "typescript", uri);
@@ -341,7 +424,7 @@ async function collectShadowTypeScriptDiagnostics(monaco, shadowTsCode, shadowMo
             shadowModelRef.model.setValue(shadowTsCode);
         }
 
-        const getWorker = await monaco.languages.typescript.getTypeScriptWorker();
+        const getWorker = await tsApi.getTypeScriptWorker();
         const worker = await getWorker(shadowModelRef.model.uri);
         const uriStr = shadowModelRef.model.uri.toString();
 
@@ -357,13 +440,17 @@ async function collectShadowTypeScriptDiagnostics(monaco, shadowTsCode, shadowMo
             if (typeof d.start !== "number") continue;
             // Ignore benign TS complaints about unused declarations or missing return statements in stubs
             if ([6133, 2355, 7006, 2564].includes(d.code)) continue;
-
-            const startPos = shadowModelRef.model.getPositionAt(d.start);
-            const endPos = shadowModelRef.model.getPositionAt(d.start + (d.length || 1));
+            
             const msgText =
                 typeof d.messageText === "string"
                     ? d.messageText
                     : d.messageText?.messageText || "TypeScript error";
+
+            // Suppress unresolved Record type names (table records) to avoid false-positive TS2304
+            if (Number(d.code) === 2304 && (msgText.includes("Record") || /Cannot find name/i.test(msgText))) continue;
+
+            const startPos = shadowModelRef.model.getPositionAt(d.start);
+            const endPos = shadowModelRef.model.getPositionAt(d.start + Math.max(1, d.length || 1));
 
             converted.push({
                 severity: d.category === 0 ? "warning" : "error",
@@ -432,7 +519,8 @@ export function setupLiveDiagnosticMarkers(monaco, editor, packageName = "custom
             const [res, shadowTsDiags] = await Promise.all([
                 fetch("/api/script/compile", {
                     method: "POST",
-                    headers: { "Content-Type": "application/json" },
+                    headers: getAuthHeaders({ "Content-Type": "application/json" }),
+                    credentials: "same-origin",
                     body: JSON.stringify({
                         script,
                         package_name: packageName,
@@ -443,11 +531,13 @@ export function setupLiveDiagnosticMarkers(monaco, editor, packageName = "custom
                 collectShadowTypeScriptDiagnostics(monaco, shadowTs, shadowModelRef)
             ]);
 
-            const data = await res.json();
+            const data = await res.json().catch(() => ({}));
             const rawDiagnostics = Array.isArray(data.diagnostics) ? [...data.diagnostics] : [];
 
-            // Fallback if backend returned an error string without structured diagnostics
-            if ((data.status === "error" || !res.ok) && rawDiagnostics.length === 0) {
+            // Never treat 401/403 network auth failures as source code errors in the user's code
+            if (res.status === 401 || res.status === 403) {
+                console.warn("[BOS Monaco LSP] Compiler check requires active session or token.");
+            } else if ((data.status === "error" || !res.ok) && rawDiagnostics.length === 0) {
                 const errText = data.error || data.message || "Compilation error";
                 const parsedPos = parseCompilerErrorPosition(errText, model);
                 rawDiagnostics.push({
@@ -514,7 +604,9 @@ export function setupLiveDiagnosticMarkers(monaco, editor, packageName = "custom
                     isValid: !hasErrors,
                     error: primaryError,
                     ddl: data.compiled_ddl || "",
-                    ir: data.ir || null,
+                    schemaSync: data.schema_sync || null,
+                    // API returns `compiled_ir`; older clients used `ir`.
+                    ir: data.compiled_ir || data.ir || null,
                     diagnostics: rawDiagnostics
                 });
             }

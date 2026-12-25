@@ -20,7 +20,7 @@
 //! - BOS3012 unknown enum on an option field
 
 use bosc_ir::*;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::page_expr::{self, RefTarget};
 use crate::page_merger::{merge_page_detailed, MergeOutcome};
@@ -43,15 +43,73 @@ pub trait PageCatalog {
     fn is_closed(&self) -> bool;
 }
 
-/// Catalog over one or more compiled models.
+/// Pre-indexed O(1) catalog over one or more compiled models.
 pub struct ModelCatalog<'a> {
-    models: Vec<&'a ModelIR>,
+    tables: HashMap<String, &'a TableIR>,
+    enums: HashMap<String, Vec<String>>,
+    pages: HashMap<String, &'a PageIR>,
+    all_pages: Vec<&'a PageIR>,
+    codeunits: HashSet<String>,
     closed: bool,
 }
 
 impl<'a> ModelCatalog<'a> {
     pub fn new(models: Vec<&'a ModelIR>) -> Self {
-        ModelCatalog { models, closed: false }
+        let mut tables = HashMap::new();
+        let mut enums: HashMap<String, Vec<String>> = HashMap::new();
+        let mut enum_seen: HashMap<String, HashSet<String>> = HashMap::new();
+        let mut pages = HashMap::new();
+        let mut all_pages = Vec::new();
+        let mut codeunits = HashSet::new();
+
+        for model in &models {
+            for t in &model.tables {
+                tables.entry(t.name.to_ascii_lowercase()).or_insert(t);
+                tables.entry(t.sql_table_name.to_ascii_lowercase()).or_insert(t);
+            }
+            for e in &model.enums {
+                let key = e.name.to_ascii_lowercase();
+                enums.entry(key.clone()).or_insert_with(|| {
+                    let mut seen = HashSet::with_capacity(e.members.len());
+                    let mut members = Vec::with_capacity(e.members.len());
+                    for m in &e.members {
+                        seen.insert(m.name.to_ascii_lowercase());
+                        members.push(m.name.clone());
+                    }
+                    enum_seen.insert(key, seen);
+                    members
+                });
+            }
+            for p in &model.pages {
+                pages.entry(p.name.to_ascii_lowercase()).or_insert(p);
+                all_pages.push(p);
+            }
+            for c in &model.codeunits {
+                codeunits.insert(c.name.to_ascii_lowercase());
+            }
+        }
+
+        for model in &models {
+            for ext in &model.enum_extensions {
+                let key = ext.target_enum.to_ascii_lowercase();
+                if let (Some(members), Some(seen)) = (enums.get_mut(&key), enum_seen.get_mut(&key)) {
+                    for m in &ext.members {
+                        if seen.insert(m.name.to_ascii_lowercase()) {
+                            members.push(m.name.clone());
+                        }
+                    }
+                }
+            }
+        }
+
+        ModelCatalog {
+            tables,
+            enums,
+            pages,
+            all_pages,
+            codeunits,
+            closed: false,
+        }
     }
 
     /// Marks the catalog as complete (all packages of the database are present).
@@ -63,37 +121,23 @@ impl<'a> ModelCatalog<'a> {
 
 impl PageCatalog for ModelCatalog<'_> {
     fn table(&self, name: &str) -> Option<&TableIR> {
-        self.models
-            .iter()
-            .flat_map(|m| m.tables.iter())
-            .find(|t| t.name.eq_ignore_ascii_case(name) || t.sql_table_name.eq_ignore_ascii_case(name))
+        self.tables.get(&name.to_ascii_lowercase()).copied()
     }
 
     fn enum_members(&self, name: &str) -> Option<Vec<String>> {
-        let base = self.models.iter().flat_map(|m| m.enums.iter()).find(|e| e.name.eq_ignore_ascii_case(name))?;
-        let mut members: Vec<String> = base.members.iter().map(|m| m.name.clone()).collect();
-        for ext in self.models.iter().flat_map(|m| m.enum_extensions.iter()) {
-            if ext.target_enum.eq_ignore_ascii_case(name) {
-                for m in &ext.members {
-                    if !members.iter().any(|x| x.eq_ignore_ascii_case(&m.name)) {
-                        members.push(m.name.clone());
-                    }
-                }
-            }
-        }
-        Some(members)
+        self.enums.get(&name.to_ascii_lowercase()).cloned()
     }
 
     fn page(&self, name: &str) -> Option<&PageIR> {
-        self.models.iter().flat_map(|m| m.pages.iter()).find(|p| p.name.eq_ignore_ascii_case(name))
+        self.pages.get(&name.to_ascii_lowercase()).copied()
     }
 
     fn pages(&self) -> Vec<&PageIR> {
-        self.models.iter().flat_map(|m| m.pages.iter()).collect()
+        self.all_pages.clone()
     }
 
     fn has_codeunit(&self, name: &str) -> bool {
-        self.models.iter().flat_map(|m| m.codeunits.iter()).any(|c| c.name.eq_ignore_ascii_case(name))
+        self.codeunits.contains(&name.to_ascii_lowercase())
     }
 
     fn is_closed(&self) -> bool {
@@ -274,13 +318,13 @@ impl<'a> Ctx<'a> {
         self.catalog.page(name).is_some()
     }
 
-    /// Default list page of a table (first `List` page whose source is that table).
+    /// Default list/worksheet page of a table (first `Worksheet` or `List` page whose source is that table).
     fn list_page_for(&self, table: &TableIR) -> Option<String> {
         self.catalog
             .pages()
             .into_iter()
             .find(|p| {
-                p.page_type_kind() == Some(PageType::List)
+                matches!(p.page_type_kind(), Some(PageType::Worksheet | PageType::List))
                     && p.source_table.as_deref().is_some_and(|t| {
                         t.eq_ignore_ascii_case(&table.name) || t.eq_ignore_ascii_case(&table.sql_table_name)
                     })
@@ -674,7 +718,8 @@ fn resolve_field(ctx: &mut Ctx<'_>, ctrl: &PageControlIR, path: &str) -> (Option
         if explicit.is_none() {
             auto.push("drillDown".to_string());
         }
-        Some(DrillDownIR { table: f.target_table.clone(), page })
+        let filter_dsl = (!f.filter_dsl.is_empty()).then(|| f.filter_dsl.clone());
+        Some(DrillDownIR { table: f.target_table.clone(), page, filter_dsl })
     });
     if let Some(p) = prop(props, &["drillDownPageId", "drillDownPage"])
         && !ctx.page_exists(p)
@@ -686,6 +731,24 @@ fn resolve_field(ctx: &mut Ctx<'_>, ctrl: &PageControlIR, path: &str) -> (Option
         .column
         .and_then(|c| c.default_val.as_deref().and_then(clean_default))
         .or_else(|| src.variable.as_ref().and_then(|v| v.default_value.clone()));
+
+    let check_constraint = src.column.and_then(|c| c.check_constraint.clone());
+
+    let (calculation, flow_column) = match src.flow {
+        Some(f) => {
+            let func_str = match f.func {
+                bosc_ir::FlowFieldFuncIR::Sum => "sum",
+                bosc_ir::FlowFieldFuncIR::Average => "average",
+                bosc_ir::FlowFieldFuncIR::Count => "count",
+                bosc_ir::FlowFieldFuncIR::Min => "min",
+                bosc_ir::FlowFieldFuncIR::Max => "max",
+                bosc_ir::FlowFieldFuncIR::Lookup => "lookup",
+                bosc_ir::FlowFieldFuncIR::Exist => "exist",
+            };
+            (Some(func_str.to_string()), f.target_column.clone())
+        }
+        None => (None, None),
+    };
 
     let field = ResolvedFieldIR {
         source,
@@ -708,6 +771,9 @@ fn resolve_field(ctx: &mut Ctx<'_>, ctrl: &PageControlIR, path: &str) -> (Option
         assist_edit: prop_bool(props, &["assistEdit"]).unwrap_or(false),
         quick_entry: prop_bool(props, &["quickEntry"]).unwrap_or(false),
         placeholder: prop(props, &["placeholder"]).map(str::to_string),
+        check_constraint,
+        calculation,
+        flow_column,
         auto_filled: auto,
     };
     (Some(field), Some(caption))
@@ -922,14 +988,30 @@ fn resolve_actions(ctx: &mut Ctx<'_>, page: &PageIR) -> Vec<ResolvedActionIR> {
             tooltip: a.tooltip.clone(),
             area: a.area.unwrap_or(ActionArea::Processing),
             group: a.group.clone(),
-            primary: a.primary,
+            // Authored `promotes = true` / `promoted = true` free properties map to primary.
+            primary: a.primary
+                || a.properties
+                    .get("promotes")
+                    .or_else(|| a.properties.get("promoted"))
+                    .map(|v| matches!(v.to_ascii_lowercase().as_str(), "true" | "yes" | "1"))
+                    .unwrap_or(false),
             promoted_only: a.promoted_only,
             promoted_category: a.promoted_category.clone(),
             is_default: a.is_default,
             in_footer_bar: {
                 let is_dialog = ctx.page_type.is_dialog();
-                let promoted = a.in_footer_bar || (is_dialog && (a.area.is_none() || a.primary));
-                if is_dialog && !promoted && a.visible {
+                // Unset dialog actions land in the footer. An authored `inFooterBar = false`
+                // stays off the footer so a layout `action(SameName)` can draw the button.
+                let explicit = a.properties.get("inFooterBar").and_then(|v| match v.to_ascii_lowercase().as_str() {
+                    "true" | "yes" | "1" => Some(true),
+                    "false" | "no" | "0" => Some(false),
+                    _ => None,
+                });
+                let promoted = match explicit {
+                    Some(value) => value,
+                    None => a.in_footer_bar || (is_dialog && (a.area.is_none() || a.primary)),
+                };
+                if is_dialog && !promoted && a.visible && explicit != Some(false) {
                     ctx.warning(
                         "BOS3015",
                         Some(&path),
@@ -1123,8 +1205,8 @@ pub fn compile_page(base: &PageIR, extensions: &[PageExtensionIR], catalog: &dyn
             }
             Some(p.clone())
         }
-        // NAV-style convenience: a list opens the card/document page of the same table.
-        None if page_type == PageType::List => table.and_then(|t| {
+        // NAV-style convenience: a list/worksheet opens the card/document page of the same table.
+        None if matches!(page_type, PageType::Worksheet | PageType::List) => table.and_then(|t| {
             catalog
                 .pages()
                 .into_iter()
@@ -1171,6 +1253,7 @@ pub fn compile_page(base: &PageIR, extensions: &[PageExtensionIR], catalog: &dyn
         card_page,
         data_caption_fields,
         refresh_on_activate: page.refresh_on_activate,
+        public_access: page.public_access,
         delayed_insert: page.delayed_insert,
         multiple_new_lines: page.multiple_new_lines,
         auto_split_key: page.auto_split_key,

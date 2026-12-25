@@ -1,0 +1,45 @@
+# HA-oriented compose: Patroni placeholders + migrate-before-rollout job + dual bosd.
+# For local simulation prefer ../docker-compose.sim-multinode.yml; this file documents the
+# production rolling-deploy contract (migrate job must exit 0 before app replicas start).
+services:
+  migrate:
+    image: bos/business-operating-system:latest
+    restart: "no"
+    environment:
+      BOS_ENV: production
+      DATABASE_OWNER_URL: ${DATABASE_OWNER_URL}
+    command: ["bosd", "migrate", "-c", "/etc/bos/bos-node.toml"]
+    volumes:
+      - ./bos-node.toml:/etc/bos/bos-node.toml:ro
+      - ../packages:/packages:ro
+
+  bos-a:
+    image: bos/business-operating-system:latest
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    environment:
+      BOS_ENV: production
+      BOS_NODE_NAME: bos-a
+      DATABASE_URL: ${DATABASE_URL}
+      DATABASE_OWNER_URL: ${DATABASE_OWNER_URL}
+      DATABASE_REPLICA_URL: ${DATABASE_REPLICA_URL:-}
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3000/api/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  bos-b:
+    image: bos/business-operating-system:latest
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      bos-a:
+        condition: service_healthy
+    environment:
+      BOS_ENV: production
+      BOS_NODE_NAME: bos-b
+      DATABASE_URL: ${DATABASE_URL}
+      DATABASE_OWNER_URL: ${DATABASE_OWNER_URL}
+      DATABASE_REPLICA_URL: ${DATABASE_REPLICA_URL:-}

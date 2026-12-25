@@ -38,9 +38,9 @@ cd "$ROOT_DIR"
 echo "  ✓ Frontend compiled into ui/dist/"
 
 # 3. Compile Production Rust Binaries
-echo -e "\n[3/5] Building release binary for bosc-cli..."
-cargo build --release -p bosc-cli
-echo "  ✓ Release binary built successfully"
+echo -e "\n[3/5] Building release binaries for bosc-server (bosd) and bosc-cli (bosc) with --features full (Wasmtime)..."
+cargo build --release -p bosc-server -p bosc-cli --features full
+echo "  ✓ Release binaries built successfully"
 
 # 4. Assemble Distribution Layout
 echo -e "\n[4/5] Assembling distribution package layout at $DIST_PATH..."
@@ -50,13 +50,30 @@ mkdir -p "$DIST_PATH/config"
 mkdir -p "$DIST_PATH/ui/dist"
 mkdir -p "$DIST_PATH/scripts"
 
-# Copy binary
+# Copy binaries (hard-fail if missing — start docs require both bosc and bosd)
 if [ -f "$ROOT_DIR/target/release/bosc" ]; then
     cp "$ROOT_DIR/target/release/bosc" "$DIST_PATH/bin/bosc"
+elif [ -f "$ROOT_DIR/target/release/bosc-cli" ]; then
+    cp "$ROOT_DIR/target/release/bosc-cli" "$DIST_PATH/bin/bosc"
 elif [ -f "$ROOT_DIR/target/release/bosc.exe" ]; then
     cp "$ROOT_DIR/target/release/bosc.exe" "$DIST_PATH/bin/bosc.exe"
+else
+    echo "ERROR: release binary bosc not found under target/release/" >&2
+    exit 1
 fi
 chmod +x "$DIST_PATH/bin/bosc" 2>/dev/null || true
+
+if [ -f "$ROOT_DIR/target/release/bosd" ]; then
+    cp "$ROOT_DIR/target/release/bosd" "$DIST_PATH/bin/bosd"
+elif [ -f "$ROOT_DIR/target/release/bosc-server" ]; then
+    cp "$ROOT_DIR/target/release/bosc-server" "$DIST_PATH/bin/bosd"
+elif [ -f "$ROOT_DIR/target/release/bosd.exe" ]; then
+    cp "$ROOT_DIR/target/release/bosd.exe" "$DIST_PATH/bin/bosd.exe"
+else
+    echo "ERROR: release daemon bosd not found under target/release/" >&2
+    exit 1
+fi
+chmod +x "$DIST_PATH/bin/bosd" 2>/dev/null || true
 
 # Copy UI
 cp -r "$ROOT_DIR/ui/dist/"* "$DIST_PATH/ui/dist/"

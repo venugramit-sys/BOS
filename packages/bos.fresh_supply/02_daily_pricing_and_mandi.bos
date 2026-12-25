@@ -1,0 +1,263 @@
+// =============================================================================
+// BOS Fresh Supply Package: 02_daily_pricing_and_mandi.bos
+// Target: Morning APMC Mandi Spot Rate Capture & Customer Dynamic Pricing Engine
+// =============================================================================
+
+// -----------------------------------------------------------------------------
+// 1. Daily Mandi Rate Header & Lines
+// -----------------------------------------------------------------------------
+
+table DailyMandiRateHeader {
+    caption = "Daily Mandi Rate Sheet";
+
+    rateDate: Date {
+        caption = "Rate Effective Date";
+    };
+    marketLocation: String(100) {
+        caption = "APMC Mandi / Wholesale Yard Location";
+        default = "APMC Wholesale Yard";
+    };
+    recordedBy: String(50) {
+        caption = "Procurement Executive Name";
+    };
+    isFinalized: Boolean {
+        caption = "Rate Sheet Finalized & Locked";
+        default = false;
+    };
+    notes: String(250) {
+        caption = "Market Arrival Notes (Supply Shortage, Quality Fluctuations)";
+    };
+
+    primaryKey(rateDate);
+}
+
+table DailyMandiRateLine {
+    caption = "Daily Mandi Rate Line";
+
+    rateDate: Date {
+        caption = "Rate Date";
+        relation = DailyMandiRateHeader.rateDate;
+    };
+    lineNo: Integer {
+        caption = "Line Sequence";
+    };
+    itemNo: String(20) {
+        caption = "Produce Code";
+        relation = ProduceItem.itemNo;
+    };
+    itemDescription: String(100) {
+        caption = "Produce Description";
+    };
+    qualityGrade: Enum(QualityGrade) {
+        caption = "Arrival Quality Grade";
+        default = "GradeA";
+    };
+    mandiCostPerKg: Decimal {
+        caption = "Mandi Spot Procurement Cost (INR/KG)";
+        default = 0.00;
+    };
+    tierAPricePerKg: Decimal {
+        caption = "Tier A (Fine Dine) Selling Price";
+        default = 0.00;
+    };
+    tierBPricePerKg: Decimal {
+        caption = "Tier B (Casual Dining) Selling Price";
+        default = 0.00;
+    };
+    tierCPricePerKg: Decimal {
+        caption = "Tier C (Quick Service) Selling Price";
+        default = 0.00;
+    };
+
+    primaryKey(rateDate, lineNo);
+    fieldgroup DropDown(rateDate, lineNo, itemNo, mandiCostPerKg);
+}
+
+tablelogic DailyMandiRateLineLogic for DailyMandiRateLine {
+    validate mandiCostPerKg(val) {
+        if (val !== undefined && val !== null && Number(val) < 0) {
+            throw new Error("Mandi cost per KG cannot be negative.");
+        }
+    }
+
+    onInsert(rec, ctx) {
+        if (!rec.lineNo) {
+            const topLines = DailyMandiRateLine.findMany({
+                where: { rateDate: rec.rateDate },
+                orderBy: { lineNo: "desc" },
+                take: 1,
+                select: ["lineNo"]
+            }) || [];
+            const maxLine = topLines.length > 0 ? (Number(topLines[0].lineNo) || 0) : 0;
+            rec.lineNo = maxLine + 1000;
+        }
+
+        if (rec.itemNo && (!rec.itemDescription || rec.itemDescription.trim().length === 0)) {
+            const item = ProduceItem.findFirst({ where: { itemNo: rec.itemNo } });
+            if (item) {
+                rec.itemDescription = item.commonName;
+            }
+        }
+
+        const cost = ctx.decimal(rec.mandiCostPerKg || 0);
+        if (cost.gt(0)) {
+            // Tier A: 25% margin, Tier B: 15% margin, Tier C: 8% margin
+            rec.tierAPricePerKg = cost.mul(1.25).round(2).toString();
+            rec.tierBPricePerKg = cost.mul(1.15).round(2).toString();
+            rec.tierCPricePerKg = cost.mul(1.08).round(2).toString();
+        }
+    }
+
+    onModify(rec, xRec, ctx) {
+        const cost = ctx.decimal(rec.mandiCostPerKg || 0);
+        if (cost.gt(0)) {
+            rec.tierAPricePerKg = cost.mul(1.25).round(2).toString();
+            rec.tierBPricePerKg = cost.mul(1.15).round(2).toString();
+            rec.tierCPricePerKg = cost.mul(1.08).round(2).toString();
+        }
+    }
+}
+
+// -----------------------------------------------------------------------------
+// 2. Codeunit: DailyPricingEngine
+// -----------------------------------------------------------------------------
+
+codeunit DailyPricingEngine {
+    CalculatePrice(itemNo: string, customerNo: string, targetDate: string): any {
+        const setup = FreshSupplySetup.require("PRIMARY", "Fresh produce platform setup is missing.");
+        const customer = RestaurantCustomer.require(customerNo, "Customer not found: " + customerNo);
+        const produce = ProduceItem.require(itemNo, "Produce item not found: " + itemNo);
+
+        const rateLine = DailyMandiRateLine.findFirst({
+            where: {
+                itemNo: itemNo,
+                rateDate: targetDate
+            }
+        });
+
+        if (!rateLine || ctx.decimal(rateLine.mandiCostPerKg || 0).lte(0)) {
+            throw new Error(`Morning Mandi spot price not recorded for item ${itemNo} (${produce.commonName}) on date ${targetDate}`);
+        }
+
+        const baseCost = ctx.decimal(rateLine.mandiCostPerKg);
+        let finalPrice = ctx.decimal(0);
+
+        if (customer.customMarginPct && ctx.decimal(customer.customMarginPct).gt(0)) {
+            const marginFactor = ctx.decimal(1).add(ctx.decimal(customer.customMarginPct).div(100));
+            finalPrice = baseCost.mul(marginFactor);
+        } else if (customer.priceTier === "TierA_FineDine") {
+            finalPrice = ctx.decimal(rateLine.tierAPricePerKg || 0);
+        } else if (customer.priceTier === "TierC_QuickService") {
+            finalPrice = ctx.decimal(rateLine.tierCPricePerKg || 0);
+        } else {
+            // Default Tier B
+            finalPrice = ctx.decimal(rateLine.tierBPricePerKg || 0);
+        }
+
+        if (customer.freightSurchargePerKg && ctx.decimal(customer.freightSurchargePerKg).gt(0)) {
+            finalPrice = finalPrice.add(ctx.decimal(customer.freightSurchargePerKg));
+        }
+
+        return finalPrice.round(2).toString();
+    }
+
+    FinalizeRateSheet(rateDate: string): any {
+        const header = DailyMandiRateHeader.require(rateDate, "Rate sheet header not found for date: " + rateDate);
+        header.isFinalized = true;
+        DailyMandiRateHeader.modify(header);
+
+        const countLines = DailyMandiRateLine.count({
+            where: { rateDate: rateDate }
+        });
+
+        ctx.ui.message(`Rate sheet for ${rateDate} finalized with ${countLines} items.`);
+        return { success: true, count: countLines };
+    }
+}
+
+// -----------------------------------------------------------------------------
+// 3. UI Pages: Rate Sheet Worksheet & Document
+// -----------------------------------------------------------------------------
+
+page DailyMandiRateSubform for DailyMandiRateLine {
+    pageType = ListPart;
+    caption = "Mandi Price Lines";
+
+    layout {
+        area(Content) {
+            repeater(Lines) {
+                field(lineNo) { editable = false; }
+                field(itemNo) { caption = "Produce Code"; required = true; }
+                field(itemDescription) { editable = false; }
+                field(qualityGrade);
+                field(mandiCostPerKg) {
+                    caption = "Mandi Cost (₹/KG)";
+                    required = true;
+                }
+                field(tierAPricePerKg) { caption = "Tier A (Fine Dine)"; }
+                field(tierBPricePerKg) { caption = "Tier B (Casual)"; }
+                field(tierCPricePerKg) { caption = "Tier C (QSR)"; }
+            }
+        }
+    }
+}
+
+page DailyMandiRateDocument for DailyMandiRateHeader {
+    pageType = Document;
+    caption = "Daily Mandi Spot Rate Sheet";
+
+    layout {
+        area(Content) {
+            group(HeaderInfo) {
+                caption = "Market Arrival Details";
+                field(rateDate) { required = true; }
+                field(marketLocation);
+                field(recordedBy);
+                field(isFinalized) { editable = false; }
+                field(notes);
+            }
+            group(Lines) {
+                caption = "Produce Rates";
+                part(RateLines; DailyMandiRateSubform) {
+                    link { rateDate = rec.rateDate; }
+                }
+            }
+        }
+    }
+
+    actions {
+        area(Processing) {
+            action(FinalizeAndLock) {
+                caption = "Lock & Finalize Rates";
+                icon = "Lock";
+                primary = true;
+                onAction(rec, ctx) {
+                    ctx.call("DailyPricingEngine", "FinalizeRateSheet", { rateDate: rec.rateDate });
+                }
+            }
+        }
+    }
+}
+
+page DailyMandiRateWorksheet for DailyMandiRateLine {
+    pageType = Worksheet;
+    caption = "Rapid Morning Rate Entry Worksheet";
+    insertAllowed = true;
+    modifyAllowed = true;
+    deleteAllowed = true;
+
+    layout {
+        area(Content) {
+            repeater(RateGrid) {
+                field(rateDate);
+                field(itemNo);
+                field(itemDescription);
+                field(qualityGrade);
+                field(mandiCostPerKg);
+                field(tierAPricePerKg);
+                field(tierBPricePerKg);
+                field(tierCPricePerKg);
+            }
+        }
+    }
+}

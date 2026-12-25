@@ -1,0 +1,7 @@
+{
+  "package_id": "bos.proof",
+  "name": "Proof Document",
+  "version": "1.0.0",
+  "publisher": "BOS",
+  "dependencies": ["bos.core"]
+}

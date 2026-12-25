@@ -35,7 +35,7 @@
     Maximize2,
     Check
   } from "lucide-svelte";
-  import { Button, Input, Select, Badge, Dialog } from "$lib/bos-ui/index.js";
+  import { Button, Input, Select, Badge, Dialog, SearchInput, FilterPills } from "$lib/bos-ui/index.js";
   import { CONTAINER_KINDS } from "./design-values.js";
 
   /** @type {{ model: import('./designer-model.svelte.js').PageDesignerModel }} */
@@ -44,6 +44,15 @@
   let query = $state("");
   let activeTab = $state("all"); // 'all' | 'variables' | 'fields' | 'inputs' | 'containers' | 'actions' | 'extensions'
   let isAddVarDialogOpen = $state(false);
+  const toolboxTabs = $derived([
+    { id: "all", label: "All" },
+    { id: "variables", label: "Vars", count: model.variables.length },
+    { id: "fields", label: "Table", count: model.fields.length },
+    { id: "inputs", label: "Inputs" },
+    { id: "containers", label: "Layout" },
+    { id: "actions", label: "Actions" },
+    ...(model.objectKind === "pageextension" ? [{ id: "extensions", label: "Directives" }] : [])
+  ]);
 
   // New variable form state
   let newVarName = $state("");
@@ -354,7 +363,23 @@
         !query ||
         c.label.toLowerCase().includes(query.toLowerCase()) ||
         c.desc.toLowerCase().includes(query.toLowerCase());
-      return matchCat && matchQ;
+      if (!matchCat || !matchQ) return false;
+
+      // Filter by pageType compatibility
+      const pageType = model?.compiled?.page_type || model?.ir?.page_type || 'Card';
+      if (c.kind === 'cuegroup' || c.kind === 'cue' || c.kind === 'headline') {
+        return ['RoleCenter', 'CardPart', 'Custom'].includes(pageType);
+      }
+      if (c.kind === 'wizardstep') {
+        return ['NavigatePage', 'Custom'].includes(pageType);
+      }
+      if (c.kind === 'part') {
+        return !['CardPart', 'ListPart'].includes(pageType);
+      }
+      if (c.kind === 'repeater') {
+        return ['List', 'ListPart', 'Worksheet', 'Document', 'Board', 'Timeline', 'NavigatePage', 'Custom'].includes(pageType);
+      }
+      return true;
     })
   );
 
@@ -411,41 +436,18 @@
 
 <div class="flex flex-col gap-3 text-xs">
   <!-- Search Filter -->
-  <div class="relative">
-    <Input
-      size="sm"
-      placeholder="Filter fields, variables, controls..."
-      bind:value={query}
-      class="pl-8"
-    />
-    <Search class="size-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
-  </div>
+  <SearchInput
+    size="sm"
+    placeholder="Filter fields, variables, controls..."
+    bind:value={query}
+  />
 
   <!-- Category Filter Pills -->
-  <div class="flex items-center gap-1 overflow-x-auto pb-1 no-scrollbar text-[11px]">
-    {#each [
-      ["all", "All"],
-      ["variables", `Vars (${model.variables.length})`],
-      ["fields", `Table (${model.fields.length})`],
-      ["inputs", "Inputs"],
-      ["containers", "Layout"],
-      ["actions", "Actions"],
-      ...(model.objectKind === "pageextension" ? [["extensions", "Directives"]] : [])
-    ] as [id, label] (id)}
-      <button
-        type="button"
-        class={
-          "px-2 py-0.5 rounded-full font-medium transition-colors shrink-0 " +
-          (activeTab === id
-            ? "bg-indigo-600 text-white font-semibold shadow-2xs"
-            : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 hover:bg-slate-200")
-        }
-        onclick={() => (activeTab = id)}
-      >
-        {label}
-      </button>
-    {/each}
-  </div>
+  <FilterPills
+    items={toolboxTabs}
+    bind:value={activeTab}
+    size="xs"
+  />
 
   <!-- ===================================================================== -->
   <!-- 1. PAGE VARIABLES SECTION -->

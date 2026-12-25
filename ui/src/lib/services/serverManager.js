@@ -10,11 +10,25 @@ export const DEFAULT_LOCAL_SERVER = {
   id: "local_engine",
   name: "Local PostgreSQL",
   host: "127.0.0.1:5432",
-  url: "postgresql://postgres:postgres@localhost:5432/postgres",
   provider: "local",
   lastConnected: "Default Engine",
   timestamp: Date.now()
 };
+
+export function stripCredentials(url = "") {
+  if (!url) return "";
+  try {
+    if (url.includes("@")) {
+      const parts = url.split("@");
+      const hostPart = parts[1];
+      const proto = url.split("://")[0] || "postgresql";
+      return `${proto}://${hostPart}`;
+    }
+    return url;
+  } catch {
+    return "";
+  }
+}
 
 export const CLOUD_PRESETS = [
   {
@@ -94,10 +108,13 @@ export function getRecentServers(includeLocal = true) {
           (s) => s.provider !== "local" && !s.host?.includes("127.0.0.1") && !s.host?.includes("localhost")
         );
       }
-      return filtered.slice(0, 3).map((srv) => ({
-        ...srv,
-        lastConnected: formatRelativeTime(srv.timestamp)
-      }));
+      return filtered.slice(0, 3).map((srv) => {
+        const { url: _url, ...cleanSrv } = srv;
+        return {
+          ...cleanSrv,
+          lastConnected: formatRelativeTime(cleanSrv.timestamp)
+        };
+      });
     }
   } catch {
     // Fallback
@@ -107,6 +124,7 @@ export function getRecentServers(includeLocal = true) {
 
 /**
  * Persists a successfully connected server and keeps the last 3.
+ * SEC-07: Never stores full database connection URLs or credentials.
  */
 export function saveRecentServer({ name, url, host, provider }) {
   if (typeof window === "undefined") return;
@@ -126,15 +144,14 @@ export function saveRecentServer({ name, url, host, provider }) {
         : finalHost);
 
     const currentList = getRecentServers(true);
-    // Deduplicate by host or url
+    // Deduplicate by host
     const filtered = currentList.filter(
-      (s) => s.url !== url && s.host !== finalHost
+      (s) => s.host !== finalHost
     );
 
     const newServer = {
       id: `srv_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       name: finalName,
-      url: url || `postgresql://postgres:postgres@${finalHost}/postgres`,
       host: finalHost,
       provider: finalProvider,
       lastConnected: "Just now",
@@ -161,7 +178,8 @@ export function getActiveServer(includeLocal = true) {
     if (raw) {
       const parsed = JSON.parse(raw);
       if (includeLocal || (parsed.provider !== "local" && !parsed.host?.includes("127.0.0.1") && !parsed.host?.includes("localhost"))) {
-        return parsed;
+        const { url: _url, ...cleanParsed } = parsed;
+        return cleanParsed;
       }
     }
   } catch {}

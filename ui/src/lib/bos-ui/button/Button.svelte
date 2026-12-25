@@ -39,12 +39,16 @@
   };
 
   const variants = {
-    primary: "bg-indigo-600 text-white border-indigo-600 hover:bg-indigo-700",
+    primary:
+      "bg-[var(--bos-color-primary,#4f46e5)] text-white border-transparent hover:brightness-95 shadow-xs",
     secondary:
-      "bg-white text-slate-700 border-slate-300 hover:bg-slate-50 dark:bg-slate-900 dark:text-slate-200 dark:border-slate-700 dark:hover:bg-slate-800",
+      "bg-[var(--bos-color-surface,#ffffff)] text-[var(--bos-color-text,#0f172a)] border-[var(--bos-color-border,#e2e8f0)] hover:bg-[var(--bos-color-surfaceMuted,#f8fafc)] shadow-2xs",
+    outline:
+      "bg-transparent text-[var(--bos-color-text,#0f172a)] border-[var(--bos-color-border,#e2e8f0)] hover:bg-[var(--bos-color-surfaceMuted,#f8fafc)]",
     ghost:
-      "bg-transparent text-slate-600 border-transparent hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800",
-    destructive: "bg-rose-600 text-white border-rose-600 hover:bg-rose-700"
+      "bg-transparent text-[var(--bos-color-subordinate,#64748b)] hover:text-[var(--bos-color-text,#0f172a)] border-transparent hover:bg-[var(--bos-color-surfaceMuted,#f8fafc)]",
+    destructive:
+      "bg-[var(--bos-color-unfavorable,#dc2626)] text-white border-transparent hover:brightness-95 shadow-xs"
   };
 
   let isDisabled = $derived(disabled || loading);
@@ -54,6 +58,7 @@
       "inline-flex items-center justify-center rounded-md border font-semibold whitespace-nowrap cursor-pointer transition-colors",
       "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/40",
       "disabled:opacity-50 disabled:pointer-events-none",
+      variant === "primary" && "bos-btn-primary",
       iconOnly ? iconOnlySizes[resolvedSize] : sizes[resolvedSize],
       variants[variant] || variants.primary,
       className
@@ -67,6 +72,7 @@
     {...props}
     {...restProps}
     {type}
+    data-bos-variant={variant}
     disabled={isDisabled}
     aria-busy={loading || undefined}
     aria-keyshortcuts={shortcut || undefined}

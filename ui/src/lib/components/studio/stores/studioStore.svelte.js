@@ -5,6 +5,7 @@
  */
 import { StudioApi } from "./studioApi.js";
 import { documentFromDetails, emitDocument } from "../designers/tableModel.js";
+import { generateReportBosScript } from "../designers/report/reportModel.js";
 import { formatBosScriptSource } from "../code-editor/bosPrettier.js";
 
 const listeners = new Set();
@@ -37,6 +38,9 @@ const state = $state({
   targetFeatureId: "",
   sidebarGroupingMode: "feature",
   selectedDetailCard: null,
+  isModuleTransferOpen: false,
+  moduleTransferMode: "import", // "import" | "export"
+  moduleTransferPackageId: "",
 });
 
 class StudioStore {
@@ -206,6 +210,63 @@ class StudioStore {
     notify();
   }
 
+  get isModuleTransferOpen() {
+    return state.isModuleTransferOpen;
+  }
+  set isModuleTransferOpen(val) {
+    state.isModuleTransferOpen = val;
+    notify();
+  }
+
+  get moduleTransferMode() {
+    return state.moduleTransferMode;
+  }
+
+  get moduleTransferPackageId() {
+    return state.moduleTransferPackageId;
+  }
+
+  openModuleTransfer(mode = "import", packageId = "") {
+    state.moduleTransferMode = mode === "export" ? "export" : "import";
+    state.moduleTransferPackageId =
+      packageId ||
+      state.targetModuleId ||
+      state.packages[0]?.package_id ||
+      "bos.core";
+    state.isModuleTransferOpen = true;
+    notify();
+  }
+
+  closeModuleTransfer() {
+    state.isModuleTransferOpen = false;
+    notify();
+  }
+
+  /**
+   * Exports a module bundle and triggers a browser download.
+   */
+  async exportModule(packageId) {
+    const id = packageId || state.moduleTransferPackageId || state.targetModuleId;
+    if (!id) throw new Error("Select a module to export");
+    const bundle = await StudioApi.exportPackage(id);
+    const filename = StudioApi.downloadPackageBundle(bundle);
+    return { bundle, filename };
+  }
+
+  /**
+   * Installs a module bundle then refreshes the MODULES catalog.
+   */
+  async importModule(bundle, options = {}) {
+    const result = await StudioApi.installPackage(bundle, options);
+    StudioApi.clearMetaObjectCache();
+    await this.loadCatalog();
+    if (bundle?.manifest?.package_id) {
+      state.targetModuleId = bundle.manifest.package_id;
+    }
+    notify();
+    return result;
+  }
+
   async createModule(pkgData) {
     const res = await StudioApi.registerPackage(pkgData);
     await this.loadCatalog();
@@ -239,23 +300,20 @@ class StudioStore {
     return res;
   }
 
-  async createMetaObject({ objectType, name, moduleId, featureId, caption, subType, description }) {
-    const res = await StudioApi.registerMetaObject({
-      object_type: objectType,
-      name,
-      package_name: moduleId,
-      caption,
-      sub_type: subType,
-      definition: {
-        feature: featureId || null,
-        description: description || "",
-        sub_type: subType || "Normal",
-      },
+  async createMetaObject({ objectType, name, moduleId, featureId, caption, subType, description, target }) {
+    const { scaffoldBos } = await import("../scaffoldBos.js");
+    const catalog = state.catalog || [];
+    const table = catalog.find((o) => o.object_type === "table");
+    const page = catalog.find((o) => o.object_type === "page");
+    const sourceCode = scaffoldBos(objectType, name, {
+      target: target || "",
+      subtype: subType || "",
+      table: table?.name || table?.object_name || "Record",
+      page: page?.name || page?.object_name || "CustomerCard",
     });
-    await this.loadCatalog();
-    this.openObject(name, "design", objectType, moduleId);
+    this.openObject(name, "design", objectType, moduleId, { sourceCode, caption, featureId, description });
     notify();
-    return res;
+    return { name, objectType, package_name: moduleId };
   }
 
   get filteredCatalog() {
@@ -264,7 +322,8 @@ class StudioStore {
         state.activeCategory === "all" ||
         obj.object_type === state.activeCategory ||
         (state.activeCategory === "table" && obj.object_type === "tableextension") ||
-        (state.activeCategory === "page" && obj.object_type === "pageextension");
+        (state.activeCategory === "page" && obj.object_type === "pageextension") ||
+        (state.activeCategory === "report" && obj.object_type === "reportextension");
 
       const name = obj.name || obj.object_name || "";
       const matchesSearch =
@@ -281,6 +340,7 @@ class StudioStore {
       table: 0,
       query: 0,
       page: 0,
+      report: 0,
       codeunit: 0,
       statemachine: 0,
       enum: 0,
@@ -296,6 +356,7 @@ class StudioStore {
       }
       else if (obj.object_type === "query" || obj.object_type === "view") counts.query++;
       else if (obj.object_type === "page" || obj.object_type === "pageextension") counts.page++;
+      else if (obj.object_type === "report" || obj.object_type === "reportextension") counts.report++;
       else if (obj.object_type === "codeunit") counts.codeunit++;
       else if (obj.object_type === "statemachine") counts.statemachine++;
       else if (obj.object_type === "enum" || obj.object_type === "enumextension") counts.enum++;
@@ -342,15 +403,20 @@ class StudioStore {
    * `packageName` is only passed when the user chose one (New Object). Otherwise the saved object's own
    * package (from its details) is used, so applying an installed object never copies it into another package.
    */
-  openObject(name, mode = "design", type = "table", packageName = null) {
+  openObject(name, mode = "design", type = "table", packageName = null, draft = null) {
     const tabId = `${type}-${name}`;
     const existingTab = state.openTabs.find((tab) => tab.id === tabId);
+    const sourceCode = draft?.sourceCode || "";
 
     state.isNavCollapsed = true;
 
     if (existingTab) {
       existingTab.mode = mode;
       if (packageName) existingTab.packageName = packageName;
+      if (sourceCode && !existingTab.sourceCode) {
+        existingTab.sourceCode = sourceCode;
+        existingTab.isDirty = true;
+      }
       state.activeTabId = tabId;
       notify();
       return;
@@ -366,9 +432,9 @@ class StudioStore {
         title: name,
         mode,
         packageName: packageName || null,
-        isDirty: false,
+        isDirty: Boolean(sourceCode),
         details: null,
-        sourceCode: "",
+        sourceCode,
       },
     ];
     notify();
@@ -415,8 +481,16 @@ class StudioStore {
       const objectType = current.type;
       const rawScript = typeof details.source_script === "string" ? details.source_script.trim() : "";
       const savedScript = extractObjectSlice(rawScript, objectType, name);
-      if (!current.isDirty && savedScript && (objectType === "table" || objectType === "tableextension")) {
-        current.sourceCode = await formatBosScriptSource(savedScript);
+      const authoredSource = typeof details.definition?.source_script === "string"
+        ? details.definition.source_script.trim()
+        : "";
+      if (
+        !current.isDirty &&
+        savedScript &&
+        (objectType === "table" || objectType === "tableextension")
+      ) {
+        // Keep the authored catalog source. Format is an explicit Code action.
+        current.sourceCode = savedScript;
       } else if (!current.isDirty && (objectType === "table" || objectType === "tableextension")) {
         const companions = await this.companionDefinitions(name);
         const model = documentFromDetails(name, details, companions);
@@ -425,8 +499,45 @@ class StudioStore {
         } else if (savedScript) {
           current.sourceCode = await formatBosScriptSource(savedScript);
         }
+      } else if (!current.isDirty && (objectType === "report" || objectType === "reportextension")) {
+        if (savedScript) {
+          current.sourceCode = await formatBosScriptSource(savedScript);
+        } else if (details.definition) {
+          current.sourceCode = generateReportBosScript(details.definition);
+        }
+      } else if (
+        !current.isDirty &&
+        (objectType === "tablelogic" || objectType === "tablelogicextension")
+      ) {
+        if (savedScript) {
+          current.sourceCode = await formatBosScriptSource(savedScript);
+        } else if (details.definition?.target_table) {
+          // Prefer server-reconstructed source; if empty, never invent a wrong-target stub.
+          const target = details.definition.target_table;
+          const keyword = objectType === "tablelogicextension" ? "tablelogicextension" : "tablelogic";
+          const triggers = Array.isArray(details.definition.triggers)
+            ? details.definition.triggers
+            : [];
+          const body =
+            triggers.length > 0
+              ? triggers
+                  .map((t) => {
+                    const tName = t.name || "onInsert";
+                    const params = Array.isArray(t.params) && t.params.length ? t.params.join(", ") : "rec";
+                    const script = (t.script || "").trim();
+                    return `    ${tName}(${params}) {\n${script
+                      .split("\n")
+                      .map((l) => `        ${l}`)
+                      .join("\n")}\n    }`;
+                  })
+                  .join("\n")
+              : "    // No triggers stored in IR — open the parent table Code view for the companion.";
+          current.sourceCode = await formatBosScriptSource(
+            `${keyword} ${name} for ${target} {\n${body}\n}\n`
+          );
+        }
       } else if (!current.isDirty && savedScript) {
-        current.sourceCode = await formatBosScriptSource(savedScript);
+        current.sourceCode = savedScript;
       }
     } catch {
       // A new draft has no saved definition yet.
@@ -454,6 +565,7 @@ class StudioStore {
   setActiveTabMode(mode) {
     const tab = state.openTabs.find((item) => item.id === state.activeTabId);
     if (tab) tab.mode = mode;
+    notify();
   }
 
   selectElement(element) {
@@ -463,7 +575,8 @@ class StudioStore {
 
 function extractObjectSlice(script, type, name) {
   if (!script || !type || !name) return script;
-  const pattern = new RegExp(`\\b(${type})\\s+${name}\\b[^{]*\\{`, 'i');
+  const typePattern = (type === "navmenu" || type === "menu") ? "(?:navmenu|menu)" : type;
+  const pattern = new RegExp(`\\b${typePattern}\\s+${name}\\b[^{]*\\{`, 'i');
   const match = pattern.exec(script);
   if (!match) return script;
   const startIndex = match.index;

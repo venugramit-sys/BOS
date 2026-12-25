@@ -155,6 +155,26 @@ tablelogic PurchaseOrderHeader {
     }
 }
 
+tablelogic PurchaseOrderLine {
+    onInsert(rec, ctx) {
+        if (!rec.lineNo) {
+            const topLines = PurchaseOrderLine.findMany({
+                where: { orderNo: rec.orderNo },
+                orderBy: { lineNo: "desc" },
+                take: 1,
+                select: ["lineNo"]
+            }) || [];
+            const maxLine = topLines.length > 0 ? (Number(topLines[0].lineNo) || 0) : 0;
+            rec.lineNo = maxLine + 10000;
+        }
+        rec.lineAmount = ctx.decimal(rec.quantity || 0).mul(rec.unitPrice || 0).toString();
+    }
+
+    onModify(rec, xRec, ctx) {
+        rec.lineAmount = ctx.decimal(rec.quantity || 0).mul(rec.unitPrice || 0).toString();
+    }
+}
+
 // -----------------------------------------------------------------------------
 // 6. State Machine & Extensions (statemachine & statemachineextension)
 // -----------------------------------------------------------------------------
@@ -179,15 +199,15 @@ statemachineextension PurchaseOrderWorkflowExt extends PurchaseOrderWorkflow {
 // -----------------------------------------------------------------------------
 codeunit ProcurementManagement {
     CreatePurchaseOrder(vendorNo: string, amount: number): any {
-        const orderId = ctx.call("NoSeriesManagement", "GetNextNo", {
+        const orderId = NoSeriesManagement.GetNextNo({
             seriesCode: "PO",
-            targetDate: new Date().toISOString().slice(0, 10),
+            targetDate: today(),
             updateSeries: true
         });
-        const order = models.PurchaseOrderHeader.insert({
+        const order = PurchaseOrderHeader.insert({
             orderNo: orderId,
             vendorNo: vendorNo,
-            orderDate: new Date().toISOString(),
+            orderDate: now(),
             status: "Draft",
             currency: "USD",
             totalAmount: amount,
@@ -196,13 +216,27 @@ codeunit ProcurementManagement {
         return order;
     }
 
+    SubmitPurchaseOrder(orderNo: string): any {
+        const order = PurchaseOrderHeader.require(orderNo, "Purchase order not found: " + orderNo);
+        order.status = "PendingApproval";
+        return PurchaseOrderHeader.modify(order);
+    }
+
     ApprovePurchaseOrder(orderNo: string): any {
-        const order = models.PurchaseOrderHeader.getById(orderNo);
-        if (!order) {
-            throw new Error("Purchase order not found: " + orderNo);
+        let order = PurchaseOrderHeader.require(orderNo, "Purchase order not found: " + orderNo);
+        if (order.status === "Draft") {
+            order.status = "PendingApproval";
+            PurchaseOrderHeader.modify(order);
+            order = PurchaseOrderHeader.require(orderNo, "Purchase order not found: " + orderNo);
         }
         order.status = "Approved";
-        return models.PurchaseOrderHeader.updateOptimistic(order);
+        return PurchaseOrderHeader.modify(order);
+    }
+
+    PlacePurchaseOrder(orderNo: string): any {
+        const order = PurchaseOrderHeader.require(orderNo, "Purchase order not found: " + orderNo);
+        order.status = "Ordered";
+        return PurchaseOrderHeader.modify(order);
     }
 }
 
@@ -264,6 +298,28 @@ query VendorSpendAnalytics {
 // -----------------------------------------------------------------------------
 // 10. UI Pages & Page Extensions
 // -----------------------------------------------------------------------------
+page VendorList for Vendor {
+    pageType = Worksheet;
+    cardPage = VendorCard;
+    caption = "Vendors";
+    insertAllowed = true;
+    modifyAllowed = true;
+    deleteAllowed = true;
+
+    layout {
+        area(Content) {
+            repeater(General) {
+                field(no) { caption = "Vendor No."; }
+                field(name) { caption = "Vendor Name"; }
+                field(tier) { caption = "Pricing Tier"; }
+                field(contactEmail) { caption = "Contact Email"; }
+                field(isBlocked) { caption = "Blocked"; }
+                field(totalOrderAmount) { caption = "Total Orders ($)"; editable = false; }
+            }
+        }
+    }
+}
+
 page VendorCard for Vendor {
     pageType = Card;
     caption = "Vendor Details";
@@ -315,6 +371,34 @@ pageextension VendorCardAuditExt extends VendorCard {
     }
 }
 
+page PurchaseOrderLineList for PurchaseOrderLine {
+    pageType = Worksheet;
+    caption = "Purchase Order Lines";
+    editable = true;
+
+    layout {
+        area(Content) {
+            repeater(Lines) {
+                field(orderNo) { caption = "Order No."; }
+                field(lineNo) { caption = "Line No."; editable = false; }
+                field(itemDescription) { caption = "Description"; }
+                field(quantity) {
+                    onValidate(rec, ctx) {
+                        rec.lineAmount = ctx.decimal(rec.quantity || 0).mul(rec.unitPrice || 0).toString();
+                    }
+                }
+                field(unitPrice) {
+                    caption = "Unit Price";
+                    onValidate(rec, ctx) {
+                        rec.lineAmount = ctx.decimal(rec.quantity || 0).mul(rec.unitPrice || 0).toString();
+                    }
+                }
+                field(lineAmount) { caption = "Line Amount"; editable = false; }
+            }
+        }
+    }
+}
+
 page PurchaseOrderCard for PurchaseOrderHeader {
     pageType = Document;
     caption = "Purchase Order";
@@ -330,11 +414,26 @@ page PurchaseOrderCard for PurchaseOrderHeader {
                 field(totalAmount);
                 field(notes);
             }
+            group(Lines) {
+                caption = "Lines";
+                part(OrderLines; PurchaseOrderLineList) {
+                    link { orderNo = rec.orderNo; }
+                }
+            }
         }
     }
 
     actions {
         area(Processing) {
+            action(SubmitForApproval) {
+                caption = "Submit for Approval";
+                icon = "Send";
+                showWhen = status == "Draft";
+                onAction(rec, ctx) {
+                    ctx.call("ProcurementManagement", "SubmitPurchaseOrder", { orderNo: rec.orderNo });
+                    ctx.ui.message("Order submitted for approval");
+                }
+            }
             action(Approve) {
                 caption = "Approve Order";
                 icon = "CheckCircle";
@@ -342,6 +441,15 @@ page PurchaseOrderCard for PurchaseOrderHeader {
                 onAction(rec, ctx) {
                     ctx.call("ProcurementManagement", "ApprovePurchaseOrder", { orderNo: rec.orderNo });
                     ctx.ui.message("Order Approved");
+                }
+            }
+            action(PlaceOrder) {
+                caption = "Place Order";
+                icon = "Truck";
+                showWhen = status == "Approved";
+                onAction(rec, ctx) {
+                    ctx.call("ProcurementManagement", "PlacePurchaseOrder", { orderNo: rec.orderNo });
+                    ctx.ui.message("Order Placed");
                 }
             }
             action(PostOrder) {
@@ -360,7 +468,7 @@ page PurchaseOrderCard for PurchaseOrderHeader {
 // -----------------------------------------------------------------------------
 // 11. Navigation Menu & Analytical Report
 // -----------------------------------------------------------------------------
-menu ProcurementNavigation {
+navmenu ProcurementNavigation {
     label = "Procurement & Purchasing";
     role = "ProcurementBuyer";
 
@@ -436,31 +544,33 @@ table VendorLedgerEntry {
     primaryKey(id);
 }
 
+table VendorLedgerBalance {
+    caption = "Vendor Sub-Ledger Balance (Layer 3 Opt-In)";
+    tableType = Standard;
+
+    vendorNo: String(20);
+    balance: Decimal;
+    lastUpdatedDate: Date;
+
+    primaryKey(vendorNo);
+}
+
 codeunit PurchasePost {
     caption = "Purchase Order Posting Engine";
 
     Run(orderNo: String, postingDate: String): any {
-        const oNo = (rec && rec.orderNo !== undefined) ? rec.orderNo : orderNo;
-        const pDate = (rec && rec.postingDate !== undefined) ? rec.postingDate : (postingDate || new Date().toISOString().slice(0, 10));
+        const oNo = orderNo;
+        const pDate = postingDate || today();
 
         if (!oNo) throw new Error("Posting Error: 'orderNo' must be specified.");
 
         // Phase 1: Check & Concurrency Lock
-        const header = PurchaseOrderHeader.lock(oNo);
-        if (!header) {
-            throw new Error("Posting Error: Purchase order '" + oNo + "' not found.");
-        }
+        const header = PurchaseOrderHeader.lockRequired(oNo, "Posting Error: Purchase order '" + oNo + "' not found.");
         if (header.status !== "Approved" && header.status !== "Ordered") {
             throw new Error("Posting Error: Order '" + oNo + "' must be Approved or Ordered before posting. Status: " + header.status);
         }
 
-        const vendor = Vendor.get(header.vendorNo);
-        if (!vendor) {
-            throw new Error("Posting Error: Vendor '" + header.vendorNo + "' not found.");
-        }
-        if (vendor.isBlocked) {
-            throw new Error("Posting Error: Vendor '" + header.vendorNo + "' is blocked for transactions.");
-        }
+        const vendor = Vendor.requireActive(header.vendorNo, "Posting Error: Vendor '" + header.vendorNo + "' is blocked or not found.");
 
         const lines = PurchaseOrderLine.findMany({ where: { orderNo: oNo } });
         if (!lines || lines.length === 0) {
@@ -495,9 +605,10 @@ codeunit PurchasePost {
             notes: header.notes || ""
         });
 
+        const invLines = [];
         for (let i = 0; i < lines.length; i++) {
             const line = lines[i];
-            PurchInvLine.insert({
+            invLines.push({
                 invoiceNo: postedInvNo,
                 lineNo: line.lineNo,
                 itemDescription: line.itemDescription,
@@ -505,6 +616,9 @@ codeunit PurchasePost {
                 unitPrice: line.unitPrice,
                 lineAmount: line.lineAmount
             });
+        }
+        if (invLines.length > 0) {
+            PurchInvLine.insertMany(invLines);
         }
 
         VendorLedgerEntry.insert({
@@ -517,8 +631,25 @@ codeunit PurchasePost {
             isOpen: true
         });
 
-        // Phase 3: Archive & Clean
-        PurchaseOrderLine.deleteAll({ orderNo: oNo });
+        // Layer 3 Opt-In (I12): Maintain single summary balance table in same posting transaction
+        const curBal = VendorLedgerBalance.get(header.vendorNo);
+        if (curBal) {
+            VendorLedgerBalance.update(header.vendorNo, {
+                balance: ctx.decimal(curBal.balance).add(header.totalAmount).toString(),
+                lastUpdatedDate: pDate
+            });
+        } else {
+            VendorLedgerBalance.insert({
+                vendorNo: header.vendorNo,
+                balance: header.totalAmount,
+                lastUpdatedDate: pDate
+            });
+        }
+
+        // Phase 3: Close Header (Preserve historical PurchaseOrderLine rows)
+        if (header.status === "Approved") {
+            PurchaseOrderHeader.update(header.orderNo, { status: "Ordered" });
+        }
         PurchaseOrderHeader.update(header.orderNo, { status: "Closed" });
 
         return {

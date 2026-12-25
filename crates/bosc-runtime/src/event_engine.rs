@@ -45,6 +45,75 @@ pub struct ProcessOutboxSummary {
     pub remaining: usize,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WebhookSubscription {
+    pub id: Uuid,
+    pub tenant_id: Uuid,
+    #[serde(default)]
+    pub company_id: Option<Uuid>,
+    pub event_name: String,
+    pub target_url: String,
+    pub secret: String,
+    #[serde(default = "default_webhook_retry_count")]
+    pub retry_count: i32,
+    #[serde(default = "default_webhook_active")]
+    pub is_active: bool,
+    #[serde(default = "chrono::Utc::now")]
+    pub created_at: chrono::DateTime<chrono::Utc>,
+}
+
+fn default_webhook_retry_count() -> i32 {
+    5
+}
+
+fn default_webhook_active() -> bool {
+    true
+}
+
+/// RFC 2104 compliant HMAC-SHA256 message authentication code
+pub fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut key_block = [0u8; 64];
+    if key.len() > 64 {
+        let hash = Sha256::digest(key);
+        key_block[..32].copy_from_slice(&hash);
+    } else {
+        key_block[..key.len()].copy_from_slice(key);
+    }
+
+    let mut o_key_pad = [0x5c; 64];
+    let mut i_key_pad = [0x36; 64];
+    for i in 0..64 {
+        o_key_pad[i] ^= key_block[i];
+        i_key_pad[i] ^= key_block[i];
+    }
+
+    let mut inner_hasher = Sha256::new();
+    inner_hasher.update(&i_key_pad);
+    inner_hasher.update(message);
+    let inner_hash = inner_hasher.finalize();
+
+    let mut outer_hasher = Sha256::new();
+    outer_hasher.update(&o_key_pad);
+    outer_hasher.update(&inner_hash);
+    let result = outer_hasher.finalize();
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&result);
+    out
+}
+
+/// Compute signature header: `t=<timestamp>,v1=<hmac_sha256_hex>`
+pub fn compute_webhook_signature(secret: &str, timestamp: i64, body: &str) -> String {
+    let payload = format!("{timestamp}.{body}");
+    let digest = hmac_sha256(secret.as_bytes(), payload.as_bytes());
+    let mut hex = String::with_capacity(64);
+    for byte in digest {
+        use std::fmt::Write;
+        let _ = write!(&mut hex, "{:02x}", byte);
+    }
+    format!("t={timestamp},v1={hex}")
+}
+
 #[derive(Clone)]
 pub struct EventRegistry {
     subscribers: Arc<DashMap<String, Vec<EventSubscriber>>>,
@@ -58,6 +127,15 @@ impl Default for EventRegistry {
 
 static INITIALIZED_DBS: std::sync::LazyLock<dashmap::DashSet<String>> =
     std::sync::LazyLock::new(dashmap::DashSet::new);
+
+static WEBHOOK_HTTP_CLIENT: std::sync::LazyLock<reqwest::Client> =
+    std::sync::LazyLock::new(|| {
+        reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(10))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap_or_default()
+    });
 
 impl EventRegistry {
     pub fn new() -> Self {
@@ -120,6 +198,18 @@ impl EventRegistry {
         if INITIALIZED_DBS.contains(&db_name) {
             return Ok(());
         }
+        let already_exists: bool = sqlx::query_scalar(
+            r#"SELECT to_regclass('public."_bos_event_subscribers"') IS NOT NULL
+                  AND to_regclass('public."_bos_event_outbox"') IS NOT NULL
+                  AND to_regclass('public."_bos_webhooks"') IS NOT NULL"#,
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap_or(false);
+        if already_exists {
+            INITIALIZED_DBS.insert(db_name);
+            return Ok(());
+        }
         let ddl = r#"
             CREATE TABLE IF NOT EXISTS "_bos_event_subscribers" (
                 "id" UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -167,6 +257,20 @@ impl EventRegistry {
             CREATE TRIGGER trg_bos_event_outbox
                 AFTER INSERT ON "_bos_event_outbox"
                 FOR EACH ROW EXECUTE FUNCTION notify_bos_event_outbox();
+
+            CREATE TABLE IF NOT EXISTS "_bos_webhooks" (
+                "id" UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                "tenant_id" UUID NOT NULL,
+                "company_id" UUID,
+                "event_name" VARCHAR(100) NOT NULL,
+                "target_url" TEXT NOT NULL,
+                "secret" VARCHAR(255) NOT NULL,
+                "retry_count" INT NOT NULL DEFAULT 5,
+                "is_active" BOOLEAN NOT NULL DEFAULT true,
+                "created_at" TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            );
+            CREATE INDEX IF NOT EXISTS "idx_bos_webhooks_tenant_event"
+                ON "_bos_webhooks" ("tenant_id", "event_name", "is_active");
         "#;
         sqlx::raw_sql(ddl).execute(pool).await?;
         INITIALIZED_DBS.insert(db_name);
@@ -235,6 +339,160 @@ impl EventRegistry {
         let id = sub.id;
         self.register(sub);
         Ok(id)
+    }
+
+    /// Register a webhook subscription in PostgreSQL
+    pub async fn create_webhook(
+        &self,
+        pool: &PgPool,
+        sub: WebhookSubscription,
+    ) -> Result<Uuid, RuntimeError> {
+        Self::init_table(pool).await?;
+        let q = r#"
+            INSERT INTO "_bos_webhooks" (
+                "id", "tenant_id", "company_id", "event_name", "target_url", "secret", "retry_count", "is_active"
+            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+            ON CONFLICT ("id") DO UPDATE SET
+                "event_name" = EXCLUDED."event_name",
+                "target_url" = EXCLUDED."target_url",
+                "secret" = EXCLUDED."secret",
+                "retry_count" = EXCLUDED."retry_count",
+                "is_active" = EXCLUDED."is_active";
+        "#;
+        sqlx::query(q)
+            .bind(sub.id)
+            .bind(sub.tenant_id)
+            .bind(sub.company_id)
+            .bind(&sub.event_name)
+            .bind(&sub.target_url)
+            .bind(&sub.secret)
+            .bind(sub.retry_count)
+            .bind(sub.is_active)
+            .execute(pool)
+            .await?;
+        Ok(sub.id)
+    }
+
+    /// List active webhooks for a tenant
+    pub async fn list_webhooks(
+        &self,
+        pool: &PgPool,
+        tenant_id: Uuid,
+    ) -> Result<Vec<WebhookSubscription>, RuntimeError> {
+        Self::init_table(pool).await?;
+        let rows = sqlx::query(
+            r#"SELECT id, tenant_id, company_id, event_name, target_url, secret, retry_count, is_active, created_at
+               FROM "_bos_webhooks"
+               WHERE "tenant_id" = $1 AND "is_active" = true
+               ORDER BY "created_at" DESC;"#
+        )
+        .bind(tenant_id)
+        .fetch_all(pool)
+        .await?;
+
+        let mut list = Vec::new();
+        for r in rows {
+            list.push(WebhookSubscription {
+                id: r.try_get("id")?,
+                tenant_id: r.try_get("tenant_id")?,
+                company_id: r.try_get("company_id")?,
+                event_name: r.try_get("event_name")?,
+                target_url: r.try_get("target_url")?,
+                secret: r.try_get("secret")?,
+                retry_count: r.try_get("retry_count")?,
+                is_active: r.try_get("is_active")?,
+                created_at: r.try_get("created_at")?,
+            });
+        }
+        Ok(list)
+    }
+
+    /// Delete a webhook subscription by ID for a tenant
+    pub async fn delete_webhook(
+        &self,
+        pool: &PgPool,
+        id: Uuid,
+        tenant_id: Uuid,
+    ) -> Result<bool, RuntimeError> {
+        Self::init_table(pool).await?;
+        let res = sqlx::query(
+            r#"DELETE FROM "_bos_webhooks" WHERE "id" = $1 AND "tenant_id" = $2"#
+        )
+        .bind(id)
+        .bind(tenant_id)
+        .execute(pool)
+        .await?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    /// Asynchronously dispatch webhooks matching tenant_id and event_name
+    pub fn dispatch_webhooks_async(
+        pool: PgPool,
+        tenant_id: Uuid,
+        event_name: String,
+        outbox_id: Uuid,
+        payload: serde_json::Value,
+    ) {
+        tokio::spawn(async move {
+            let webhooks_res = sqlx::query(
+                r#"SELECT id, target_url, secret
+                   FROM "_bos_webhooks"
+                   WHERE "tenant_id" = $1 AND ("event_name" = $2 OR "event_name" = '*') AND "is_active" = true"#
+            )
+            .bind(tenant_id)
+            .bind(&event_name)
+            .fetch_all(&pool)
+            .await;
+
+            let rows = match webhooks_res {
+                Ok(r) => r,
+                Err(e) => {
+                    tracing::warn!("Failed to query webhooks for event {}: {}", event_name, e);
+                    return;
+                }
+            };
+
+            if rows.is_empty() {
+                return;
+            }
+
+            let client = &*WEBHOOK_HTTP_CLIENT;
+            let payload_str = payload.to_string();
+            let timestamp = chrono::Utc::now().timestamp();
+
+            for r in rows {
+                let target_url: String = match r.try_get("target_url") {
+                    Ok(u) => u,
+                    Err(_) => continue,
+                };
+                if let Err(reason) = crate::quickjs_engine::refuse_unreal_http(&target_url) {
+                    tracing::warn!("Refused unsafe webhook URL {}: {}", target_url, reason);
+                    continue;
+                }
+                let secret: String = match r.try_get("secret") {
+                    Ok(s) => s,
+                    Err(_) => continue,
+                };
+                let sig = compute_webhook_signature(&secret, timestamp, &payload_str);
+                let client = client.clone();
+                let url = target_url.clone();
+                let event = event_name.clone();
+                let body = payload_str.clone();
+
+                tokio::spawn(async move {
+                    let req = client
+                        .post(&url)
+                        .header("Content-Type", "application/json")
+                        .header("X-BOS-Event", &event)
+                        .header("X-BOS-Delivery", outbox_id.to_string())
+                        .header("X-BOS-Signature-256", &sig)
+                        .body(body);
+                    if let Err(e) = req.send().await {
+                        tracing::warn!("Webhook dispatch to {} failed: {}", url, e);
+                    }
+                });
+            }
+        });
     }
 
     /// Dispatch event: executes all registered subscribers sequentially in priority order.
@@ -380,35 +638,29 @@ impl EventRegistry {
         Ok(id)
     }
 
-    /// List outbox events with optional status filter
+    /// List outbox events. `tenant_id = None` is the privileged batch; any other id matches that tenant only.
     pub async fn list_outbox(
         pool: &PgPool,
         status: Option<&str>,
         limit: i64,
+        tenant_id: Option<Uuid>,
     ) -> Result<Vec<OutboxEvent>, RuntimeError> {
         Self::init_table(pool).await?;
-        let query = if let Some(st) = status {
-            sqlx::query(
-                r#"
-                SELECT id, tenant_id, company_id, publisher, event_name, payload, status, retry_count, max_retries, last_error, created_at, processed_at
-                FROM "_bos_event_outbox"
-                WHERE "status" = $1
-                ORDER BY "created_at" DESC
-                LIMIT $2;
-                "#
-            ).bind(st).bind(limit.clamp(1, 100))
-        } else {
-            sqlx::query(
-                r#"
-                SELECT id, tenant_id, company_id, publisher, event_name, payload, status, retry_count, max_retries, last_error, created_at, processed_at
-                FROM "_bos_event_outbox"
-                ORDER BY "created_at" DESC
-                LIMIT $1;
-                "#
-            ).bind(limit.clamp(1, 100))
-        };
-
-        let rows = query.fetch_all(pool).await?;
+        let rows = sqlx::query(
+            r#"
+            SELECT id, tenant_id, company_id, publisher, event_name, payload, status, retry_count, max_retries, last_error, created_at, processed_at
+            FROM "_bos_event_outbox"
+            WHERE ($1::text IS NULL OR "status" = $1)
+              AND ($2::uuid IS NULL OR "tenant_id" = $2)
+            ORDER BY "created_at" DESC
+            LIMIT $3;
+            "#,
+        )
+        .bind(status)
+        .bind(tenant_id)
+        .bind(limit.clamp(1, 100))
+        .fetch_all(pool)
+        .await?;
         let mut events = Vec::new();
         for r in rows {
             events.push(OutboxEvent {
@@ -421,7 +673,9 @@ impl EventRegistry {
                 status: r.try_get("status")?,
                 retry_count: r.try_get("retry_count")?,
                 max_retries: r.try_get("max_retries")?,
-                last_error: r.try_get("last_error")?,
+                last_error: r
+                    .try_get::<Option<String>, _>("last_error")?
+                    .map(|message| public_outbox_error(&message)),
                 created_at: r.try_get("created_at")?,
                 processed_at: r.try_get("processed_at")?,
             });
@@ -439,10 +693,11 @@ impl EventRegistry {
         pool: &PgPool,
         services: &ScriptServices,
         batch_size: i64,
+        tenant_id: Option<Uuid>,
     ) -> Result<ProcessOutboxSummary, RuntimeError> {
         Self::init_table(pool).await?;
         let db = DbSession::begin(pool).await?;
-        let outcome = self.process_outbox_in(&db, services, batch_size).await;
+        let outcome = self.process_outbox_in(&db, services, batch_size, tenant_id).await;
         let (succeeded, failed) = db.finish(outcome).await?;
 
         let remaining: i64 = sqlx::query_scalar(
@@ -464,6 +719,7 @@ impl EventRegistry {
         db: &DbSession,
         services: &ScriptServices,
         batch_size: i64,
+        tenant_id: Option<Uuid>,
     ) -> Result<(usize, usize), RuntimeError> {
         let rows = {
             let mut conn = db.conn().await?;
@@ -474,12 +730,14 @@ impl EventRegistry {
                 WHERE "status" = 'pending' 
                   AND "retry_count" < "max_retries"
                   AND ("next_retry_at" IS NULL OR "next_retry_at" <= NOW())
+                  AND ($2::uuid IS NULL OR "tenant_id" = $2)
                 ORDER BY "created_at" ASC
                 LIMIT $1
                 FOR UPDATE SKIP LOCKED;
                 "#,
             )
             .bind(batch_size.clamp(1, 100))
+            .bind(tenant_id)
             .fetch_all(&mut *conn)
             .await;
             db.track(res)?
@@ -510,6 +768,7 @@ impl EventRegistry {
             };
             let scope = ExecScope::new(db.clone(), ctx.clone(), services.clone());
 
+            let payload_clone = payload.clone();
             let savepoint = format!("bos_outbox_{}", id.simple());
             db.savepoint(&savepoint).await?;
             let dispatch_res = match db.apply_identity(&ctx).await {
@@ -535,8 +794,17 @@ impl EventRegistry {
                     .await;
                     db.track(res)?;
                     succeeded += 1;
+
+                    Self::dispatch_webhooks_async(
+                        db.pool().clone(),
+                        tenant_id,
+                        event_name.clone(),
+                        id,
+                        payload_clone,
+                    );
                 }
                 Err(e) => {
+                    tracing::warn!(target: "bos::events", "outbox event {id} failed: {e}");
                     let new_retry = retry_count + 1;
                     let new_status = if new_retry >= max_retries {
                         "failed"
@@ -556,7 +824,7 @@ impl EventRegistry {
                     .bind(id)
                     .bind(new_retry)
                     .bind(new_status)
-                    .bind(e.to_string())
+                    .bind("The event could not be delivered.")
                     .bind(backoff_secs)
                     .execute(&mut *conn)
                     .await;
@@ -566,6 +834,33 @@ impl EventRegistry {
             }
         }
         Ok((succeeded, failed))
+    }
+}
+
+fn public_outbox_error(message: &str) -> String {
+    let lower = message.to_ascii_lowercase();
+    let driver = lower.contains("sqlx")
+        || lower.contains("postgres")
+        || lower.contains("syntax error")
+        || message.contains("Database error:")
+        || message.contains("SELECT ")
+        || message.contains("UPDATE ")
+        || message.contains("INSERT ")
+        || message.contains("relation \"")
+        || lower.contains("stack backtrace");
+    let path = message.contains(":\\")
+        || message.contains("\\\\")
+        || message.contains(":/")
+        || message.contains("/home/")
+        || message.contains("/usr/")
+        || message.contains("/var/")
+        || lower.contains(".rs:")
+        || lower.contains("target/debug")
+        || lower.contains("target\\debug");
+    if driver || path {
+        "The event could not be delivered.".to_string()
+    } else {
+        message.to_string()
     }
 }
 
@@ -652,5 +947,20 @@ mod tests {
             data.get("subscriberExecuted").and_then(|v| v.as_bool()),
             Some(true)
         );
+    }
+
+    #[test]
+    fn test_hmac_sha256_rfc4231_and_signature() {
+        // RFC 4231 Test Case 2
+        let key = b"Jefe";
+        let data = b"what do ya want for nothing?";
+        let sig = hmac_sha256(key, data);
+        let hex = sig.iter().map(|b| format!("{:02x}", b)).collect::<String>();
+        assert_eq!(hex, "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843");
+
+        // Webhook signature header formatting
+        let header = compute_webhook_signature("whsec_secret", 1729938120, r#"{"order_id":"123"}"#);
+        assert!(header.starts_with("t=1729938120,v1="));
+        assert_eq!(header.len(), "t=1729938120,v1=".len() + 64);
     }
 }

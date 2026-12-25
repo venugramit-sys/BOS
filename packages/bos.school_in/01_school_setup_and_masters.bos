@@ -1,0 +1,545 @@
+// =============================================================================
+// BOS Indian School Operating System: 01_school_setup_and_masters.bos
+// Target: Indian K-12, Budget Private (APS), Enterprise Chains, Pre-School & Boarding
+// Enums, Mandatory Setup Singleton, Academic Years, Campuses, Classes, Sections
+// =============================================================================
+
+// -----------------------------------------------------------------------------
+// 1. Domain Enums
+// -----------------------------------------------------------------------------
+
+enum SchoolScaleTier {
+    AffordableBudget;
+    MidMarketK12;
+    EnterpriseMultiBranch;
+    EarlyYears;
+    ResidentialBoarding;
+}
+
+enum AffiliationBoard {
+    CBSE;
+    ICSE;
+    StateBoard;
+    CambridgeCAIE;
+    IB;
+    PlaySchool;
+}
+
+enum AcademicStage {
+    Foundational;
+    Preparatory;
+    Middle;
+    Secondary;
+}
+
+enum Gender {
+    Male;
+    Female;
+    Other;
+}
+
+enum SocialCategory {
+    General;
+    SC;
+    ST;
+    OBC;
+    EWS;
+    DisadvantagedGroup;
+}
+
+enum ApaarConsentStatus {
+    Pending;
+    ConsentGranted;
+    ConsentRefused;
+}
+
+enum FeeHeadType {
+    Tuition;
+    Development;
+    TermCharges;
+    ActivityAndLab;
+    Transport;
+    CautionDepositRefundable;
+    RteGovernmentReimbursable;
+}
+
+enum PaymentChannel {
+    CashCounter;
+    DynamicUpiQr;
+    NetBankingRtgsNeft;
+    OnlineGateway;
+    ChequeDemandDraft;
+}
+
+enum AssessmentScale {
+    Emerging;
+    Progressing;
+    Proficient;
+    Exemplary;
+}
+
+enum EvaluatorType {
+    Teacher;
+    StudentSelf;
+    Peer;
+    Parent;
+}
+
+enum GatePassStatus {
+    Requested;
+    HousemasterApproved;
+    WardenCleared;
+    ExitedCampus;
+    ReturnedCheckedIn;
+    Cancelled;
+}
+
+// -----------------------------------------------------------------------------
+// 2. Mandatory Module Setup Singleton
+// -----------------------------------------------------------------------------
+
+table SchoolSetup {
+    caption = "Indian School Institution Setup";
+    tableType = Setup;
+    dataPerCompany = false;
+
+    primaryKeyCode: String(10) {
+        caption = "Primary Key Code";
+        default = "PRIMARY";
+    };
+    schoolName: String(150) {
+        caption = "School Legal Name";
+        default = "BOS Model Indian Academy";
+    };
+    scaleTier: Enum(SchoolScaleTier) {
+        caption = "Operational Scale Tier";
+        default = MidMarketK12;
+    };
+    affiliationBoard: Enum(AffiliationBoard) {
+        caption = "Board Affiliation";
+        default = CBSE;
+    };
+    affiliationNumber: String(30) {
+        caption = "Board Affiliation Number";
+        default = "CBSE/AFF/2026/8891";
+    };
+    udisePlusSchoolCode: String(11) {
+        caption = "UDISE+ 11-Digit School Code";
+        default = "27210100101";
+    };
+    currentAcademicYearId: String(20) {
+        caption = "Current Academic Year Code";
+        default = "AY-2026-27";
+    };
+
+    // Statutory Compliance Controls
+    enableRteSection12: Boolean {
+        caption = "Enable RTE Act Section 12(1)(c) 25% Quota";
+        default = true;
+    };
+    rteTargetQuotaPct: Decimal {
+        caption = "Statutory RTE Quota Target %";
+        default = 25.00;
+    };
+    enableFrcCapEnforcement: Boolean {
+        caption = "Enforce State Fee Regulatory Committee (FRC) Caps";
+        default = true;
+    };
+    frcCappedMaxAnnualHikePct: Decimal {
+        caption = "FRC Max Permitted Annual Fee Hike %";
+        default = 10.00;
+    };
+    enableApaarDigiLockerSync: Boolean {
+        caption = "Enforce APAAR ID & PEN Registry Compliance";
+        default = true;
+    };
+    enableNepParakhHpc: Boolean {
+        caption = "Activate NEP 2020 PARAKH 360-Degree HPC Evaluation";
+        default = true;
+    };
+
+    // Scale Tier Feature Switches
+    enableTransportFleet: Boolean {
+        caption = "Transport Fleet & Route Billing";
+        default = true;
+    };
+    enableHostelAndBoarding: Boolean {
+        caption = "Hostel Dormitories & Residential Operations";
+        default = false;
+    };
+    enableCashlessImprestWallet: Boolean {
+        caption = "Cashless Student Tuck-Shop Imprest Wallet";
+        default = false;
+    };
+    enableDaycareHourlyBilling: Boolean {
+        caption = "Daycare Hourly & Flexible Meal Billing";
+        default = false;
+    };
+    enableInterBranchTransfers: Boolean {
+        caption = "Multi-Campus Inter-Branch Student Transfers";
+        default = false;
+    };
+
+    // General Ledger Account Mappings
+    tuitionIncomeGlAccount: String(20) {
+        caption = "GL Account: Tuition Fee Income";
+        default = "401000";
+    };
+    cautionDepositGlAccount: String(20) {
+        caption = "GL Account: Caution Deposit Liability";
+        default = "202000";
+    };
+    transportIncomeGlAccount: String(20) {
+        caption = "GL Account: Transport Fee Income";
+        default = "402000";
+    };
+    cashBankGlAccount: String(20) {
+        caption = "GL Account: Cash & Bank Clearings";
+        default = "101000";
+    };
+    rteReceivableGlAccount: String(20) {
+        caption = "GL Account: State RTE Reimbursement Receivable";
+        default = "104500";
+    };
+
+    // Statutory Number Series
+    studentAdmissionNoSeries: String(20) {
+        caption = "Student Admission No. Series";
+        default = "STUD-ADM";
+    };
+    feeReceiptNoSeries: String(20) {
+        caption = "Fee Receipt No. Series (gapAllowed=false)";
+        default = "FEE-RCP";
+    };
+    transferCertNoSeries: String(20) {
+        caption = "Transfer Certificate (TC) Series";
+        default = "TC-SERIES";
+    };
+    gatePassNoSeries: String(20) {
+        caption = "Residential Gate Pass Series";
+        default = "GATE-PASS";
+    };
+
+    primaryKey(primaryKeyCode);
+}
+
+page SchoolSetupCard for SchoolSetup {
+    pageType = Card;
+    caption = "Indian School Institution Setup";
+    insertAllowed = false;
+    deleteAllowed = false;
+
+    layout {
+        area(Content) {
+            group(InstitutionProfile) {
+                caption = "Institution Profile & Affiliation";
+                field(schoolName) { required = true; }
+                field(scaleTier);
+                field(affiliationBoard);
+                field(affiliationNumber);
+                field(udisePlusSchoolCode);
+                field(currentAcademicYearId);
+            }
+            group(StatutoryCompliance) {
+                caption = "Regulatory & Statutory Compliance";
+                field(enableRteSection12);
+                field(rteTargetQuotaPct);
+                field(enableFrcCapEnforcement);
+                field(frcCappedMaxAnnualHikePct);
+                field(enableApaarDigiLockerSync);
+                field(enableNepParakhHpc);
+            }
+            group(ScaleSwitches) {
+                caption = "Scale-Tier Auxiliary Modules";
+                field(enableTransportFleet);
+                field(enableHostelAndBoarding);
+                field(enableCashlessImprestWallet);
+                field(enableDaycareHourlyBilling);
+                field(enableInterBranchTransfers);
+            }
+            group(GeneralLedgerMapping) {
+                caption = "Financial Accounting GL Accounts";
+                field(tuitionIncomeGlAccount);
+                field(cautionDepositGlAccount);
+                field(transportIncomeGlAccount);
+                field(cashBankGlAccount);
+                field(rteReceivableGlAccount);
+            }
+            group(NumberSeriesGroup) {
+                caption = "Document Number Series";
+                field(studentAdmissionNoSeries);
+                field(feeReceiptNoSeries);
+                field(transferCertNoSeries);
+                field(gatePassNoSeries);
+            }
+        }
+    }
+
+    actions {
+        area(Processing) {
+            action(SavePolicies) {
+                caption = "Save Institution Setup";
+                icon = "Check";
+                primary = true;
+                onAction(rec, ctx) {
+                    ctx.ui.message("Indian School operating policies and statutory parameters saved.");
+                }
+            }
+        }
+    }
+}
+
+// -----------------------------------------------------------------------------
+// 3. Masters: AcademicYear, CampusBranch, ClassGrade, ClassSection
+// -----------------------------------------------------------------------------
+
+table AcademicYear {
+    caption = "Academic Year";
+
+    yearCode: String(20) {
+        caption = "Academic Year Code (e.g. AY-2026-27)";
+    };
+    description: String(100) {
+        caption = "Year Description";
+    };
+    startDate: Date {
+        caption = "Session Start Date";
+    };
+    endDate: Date {
+        caption = "Session End Date";
+    };
+    isClosed: Boolean {
+        caption = "Academic Year Closed & Locked";
+        default = false;
+    };
+
+    primaryKey(yearCode);
+}
+
+tablelogic AcademicYearLogic for AcademicYear {
+    validate yearCode(val) {
+        if (!val || val.trim().length === 0) {
+            throw new Error("Academic Year Code cannot be blank.");
+        }
+    }
+
+    onInsert(rec, ctx) {
+        if (!rec.description || rec.description === "") {
+            rec.description = "Academic Session " + rec.yearCode;
+        }
+    }
+}
+
+page AcademicYearCard for AcademicYear {
+    pageType = Card;
+    caption = "Academic Year Card";
+
+    layout {
+        area(Content) {
+            group(General) {
+                caption = "Session Details";
+                field(yearCode) { required = true; }
+                field(description);
+                field(startDate) { required = true; }
+                field(endDate) { required = true; }
+                field(isClosed);
+            }
+        }
+    }
+}
+
+page AcademicYearList for AcademicYear {
+    pageType = Worksheet;
+    cardPage = AcademicYearCard;
+    caption = "Academic Years";
+    insertAllowed = true;
+    modifyAllowed = true;
+    deleteAllowed = true;
+
+    layout {
+        area(Content) {
+            repeater(YearList) {
+                field(yearCode);
+                field(description);
+                field(startDate);
+                field(endDate);
+                field(isClosed);
+            }
+        }
+    }
+}
+
+table CampusBranch {
+    caption = "Campus / Branch";
+
+    branchCode: String(20) {
+        caption = "Branch Code";
+    };
+    branchName: String(100) {
+        caption = "Campus / Branch Name";
+    };
+    zoneCode: String(20) {
+        caption = "Regional Zone Code";
+        default = "NORTH-1";
+    };
+    city: String(50) {
+        caption = "City";
+    };
+    state: String(50) {
+        caption = "State / Union Territory";
+    };
+    udisePlusBranchCode: String(11) {
+        caption = "Campus 11-digit UDISE+ Code";
+    };
+    contactPhone: String(20) {
+        caption = "Campus Administrative Contact";
+    };
+    isHeadOffice: Boolean {
+        caption = "Is Central Head Office / Trust Board";
+        default = false;
+    };
+
+    primaryKey(branchCode);
+}
+
+page CampusBranchCard for CampusBranch {
+    pageType = Card;
+    caption = "Campus Branch Card";
+
+    layout {
+        area(Content) {
+            group(BranchDetails) {
+                caption = "Campus Identity";
+                field(branchCode) { required = true; }
+                field(branchName) { required = true; }
+                field(zoneCode);
+                field(city);
+                field(state);
+                field(udisePlusBranchCode);
+                field(contactPhone);
+                field(isHeadOffice);
+            }
+        }
+    }
+}
+
+page CampusBranchList for CampusBranch {
+    pageType = Worksheet;
+    cardPage = CampusBranchCard;
+    caption = "Campuses & Branches";
+
+    layout {
+        area(Content) {
+            repeater(BranchGrid) {
+                field(branchCode);
+                field(branchName);
+                field(zoneCode);
+                field(city);
+                field(state);
+                field(isHeadOffice);
+            }
+        }
+    }
+}
+
+table ClassGrade {
+    caption = "Class / Grade";
+
+    classCode: String(20) {
+        caption = "Class Code (e.g. GR-01, GR-10)";
+    };
+    className: String(50) {
+        caption = "Class Name (e.g. Grade 1, Class 10)";
+    };
+    academicStage: Enum(AcademicStage) {
+        caption = "NEP 2020 5+3+3+4 Pedagogical Stage";
+        default = Preparatory;
+    };
+    sequenceOrder: Integer {
+        caption = "Ascending Grade Progression Sequence";
+        default = 1;
+    };
+    isActive: Boolean {
+        caption = "Is Active Class";
+        default = true;
+    };
+
+    primaryKey(classCode);
+}
+
+page ClassGradeCard for ClassGrade {
+    pageType = Card;
+    caption = "Class Grade Card";
+
+    layout {
+        area(Content) {
+            group(General) {
+                caption = "Class Parameters";
+                field(classCode) { required = true; }
+                field(className) { required = true; }
+                field(academicStage);
+                field(sequenceOrder);
+                field(isActive);
+            }
+        }
+    }
+}
+
+page ClassGradeList for ClassGrade {
+    pageType = Worksheet;
+    cardPage = ClassGradeCard;
+    caption = "Class & Grades";
+
+    layout {
+        area(Content) {
+            repeater(GradeGrid) {
+                field(classCode);
+                field(className);
+                field(academicStage);
+                field(sequenceOrder);
+                field(isActive);
+            }
+        }
+    }
+}
+
+table ClassSection {
+    caption = "Class Section";
+
+    classCode: String(20) {
+        caption = "Class Code";
+        relation = ClassGrade.classCode;
+    };
+    sectionCode: String(10) {
+        caption = "Section Code (e.g. A, B, C, Rose, Lotus)";
+    };
+    roomNumber: String(20) {
+        caption = "Room / Homeroom Number";
+    };
+    maxCapacity: Integer {
+        caption = "Maximum Seating Capacity (TPR Norm)";
+        default = 40;
+    };
+    classTeacherStaffId: String(50) {
+        caption = "Class Teacher / Homeroom Staff ID";
+    };
+
+    primaryKey(classCode, sectionCode);
+}
+
+page ClassSectionList for ClassSection {
+    pageType = Worksheet;
+    caption = "Class Sections";
+
+    layout {
+        area(Content) {
+            repeater(SectionGrid) {
+                field(classCode);
+                field(sectionCode);
+                field(roomNumber);
+                field(maxCapacity);
+                field(classTeacherStaffId);
+            }
+        }
+    }
+}

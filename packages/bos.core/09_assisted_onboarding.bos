@@ -1,0 +1,621 @@
+// ============================================================================
+// BOS Core: Assisted Setup / Onboarding checklist & guided invite (Day-1 platform)
+// ============================================================================
+
+enum OnboardingAudience {
+    extensible = true;
+    Super;
+    Admin;
+    AnyoneWithRole;
+    Developer;
+    Auditor;
+    Sales;
+}
+
+enum OnboardingItemStatus {
+    extensible = true;
+    Pending;
+    Completed;
+    Skipped;
+}
+
+table OnboardingSetup {
+    caption = "Assisted Onboarding Setup";
+    tableType = Setup;
+    dataPerCompany = false;
+
+    primaryKeyCode: String(10) {
+        caption = "Primary Key";
+        notNull = true;
+    };
+    requireBackupAttestation: Boolean {
+        caption = "Require Backup Attestation Before Invites";
+        default = true;
+    };
+    backupAttested: Boolean {
+        caption = "Backup Attested";
+        default = false;
+    };
+    backupAttestedAt: DateTime {
+        caption = "Backup Attested At";
+    };
+    backupAttestedBy: String(50) {
+        caption = "Backup Attested By";
+    };
+    indiaResidencyConfirmed: Boolean {
+        caption = "India Residency Confirmed";
+        default = false;
+    };
+    storageStrategyConfirmed: Boolean {
+        caption = "Storage Strategy Confirmed";
+        default = false;
+    };
+    confirmedStorageStrategy: String(40) {
+        caption = "Confirmed Storage Strategy";
+        default = "shared_rls";
+    };
+    invitesUnlocked: Boolean {
+        caption = "Invites Unlocked";
+        default = false;
+    };
+    checklistVersion: Integer {
+        caption = "Checklist Version";
+        default = 1;
+    };
+
+    primaryKey(primaryKeyCode);
+}
+
+table OnboardingItem {
+    caption = "Assisted Setup Checklist Item";
+    tableType = Normal;
+    dataPerCompany = false;
+
+    code: String(40) {
+        caption = "Code";
+        notNull = true;
+        unique = true;
+    };
+    title: String(120) {
+        caption = "Title";
+        notNull = true;
+    };
+    description: String(255) {
+        caption = "Description";
+    };
+    audience: Enum(OnboardingAudience) {
+        caption = "Audience";
+        default = "Admin";
+    };
+    sortOrder: Integer {
+        caption = "Sort Order";
+        default = 10;
+    };
+    targetPage: String(80) {
+        caption = "Target Page";
+    };
+    completionMode: String(30) {
+        caption = "Completion Mode";
+        default = "AnyoneWithRole";
+    };
+    status: Enum(OnboardingItemStatus) {
+        caption = "Status";
+        default = "Pending";
+    };
+    completedAt: DateTime {
+        caption = "Completed At";
+    };
+    completedBy: String(50) {
+        caption = "Completed By";
+    };
+    isActive: Boolean {
+        caption = "Active";
+        default = true;
+    };
+
+    primaryKey(code);
+    key(audience, sortOrder);
+}
+
+codeunit OnboardingManager {
+    // Gate invites until backup attestation (when required) — Salesforce delay-invite pattern.
+    AssertInviteGate() {
+        const setup = OnboardingSetup.get("PRIMARY") || {
+            requireBackupAttestation: true,
+            backupAttested: false,
+            invitesUnlocked: false
+        };
+        if (setup.requireBackupAttestation && !setup.backupAttested && !setup.invitesUnlocked) {
+            throw new Error(
+                "INVITES_HELD: Ops gate — open Assisted Setup → Attest Backup (confirm checklist + platform ready) before inviting users."
+            );
+        }
+        let emailReady = false;
+        try {
+            const emailItem = OnboardingItem.get("EMAIL_SETUP");
+            if (emailItem && emailItem.status === "Completed") {
+                emailReady = true;
+            }
+        } catch (e) {}
+        if (!emailReady) {
+            try {
+                const emailSetup = EmailSetup.get("PRIMARY");
+                if (emailSetup && emailSetup.isEnabled !== false) {
+                    const accId = String(emailSetup.defaultAccountId || "PRIMARY").trim() || "PRIMARY";
+                    const acc = EmailAccount.get(accId);
+                    emailReady = !!(acc && acc.isActive);
+                }
+            } catch (e) {
+                emailReady = false;
+            }
+        }
+        if (!emailReady) {
+            throw new Error(
+                "INVITES_HELD: Outbound email is not ready — complete EMAIL_SETUP (active EmailAccount) before inviting users."
+            );
+        }
+        return { ok: true };
+    }
+
+    AttestBackup(confirmedChecklist: Boolean) {
+        const confirmed = (rec && rec.confirmedChecklist !== undefined)
+            ? Boolean(rec.confirmedChecklist)
+            : Boolean(confirmedChecklist);
+        if (!confirmed) {
+            throw new Error(
+                "AttestBackup refused: set confirmedChecklist=true after verifying backup readiness (India dump/S3 and /api/health ready)."
+            );
+        }
+        const core = CoreSetup.get("PRIMARY");
+        if (!core) {
+            throw new Error(
+                "AttestBackup refused: platform is not ready (Core Setup PRIMARY missing). Confirm /api/health reports ready first."
+            );
+        }
+        const now = new Date().toISOString();
+        const by = (ctx.user && ctx.user.id) ? String(ctx.user.id) : "SYSTEM";
+        let emailReady = false;
+        try {
+            const emailSetup = EmailSetup.get("PRIMARY");
+            if (emailSetup && emailSetup.isEnabled !== false) {
+                const accId = String(emailSetup.defaultAccountId || "PRIMARY").trim() || "PRIMARY";
+                const acc = EmailAccount.get(accId);
+                emailReady = !!(acc && acc.isActive);
+            }
+        } catch (e) {
+            emailReady = false;
+        }
+        const unlockInvites = emailReady;
+        let setup = OnboardingSetup.get("PRIMARY");
+        if (!setup) {
+            OnboardingSetup.insert({
+                primaryKeyCode: "PRIMARY",
+                requireBackupAttestation: true,
+                backupAttested: true,
+                backupAttestedAt: now,
+                backupAttestedBy: by,
+                invitesUnlocked: unlockInvites,
+                checklistVersion: 1
+            });
+        } else {
+            OnboardingSetup.update("PRIMARY", {
+                backupAttested: true,
+                backupAttestedAt: now,
+                backupAttestedBy: by,
+                invitesUnlocked: unlockInvites
+            });
+        }
+        try {
+            OnboardingItem.update("BACKUP_ATTEST", {
+                status: "Completed",
+                completedAt: now,
+                completedBy: by
+            });
+        } catch (e) {
+            // Checklist may not be seeded yet; attestation still records on OnboardingSetup.
+        }
+        const msg = unlockInvites
+            ? "Backup attested. Invites unlocked (email ready)."
+            : "Backup attested. Invites remain locked until EMAIL_SETUP has an active EmailAccount.";
+        return { ok: true, invitesUnlocked: unlockInvites, message: msg };
+    }
+
+    CompleteItem(code: String) {
+        const itemCode = String((rec && rec.code !== undefined) ? rec.code : (code || "")).trim().toUpperCase();
+        if (!itemCode) throw new Error("Onboarding item code is required.");
+        if (itemCode === "BACKUP_ATTEST") {
+            throw new Error("BACKUP_ATTEST can only be completed via AttestBackup(confirmedChecklist: true).");
+        }
+        const item = OnboardingItem.get(itemCode);
+        if (!item) {
+            return { ok: false, message: `Unknown onboarding item '${itemCode}'.` };
+        }
+        if (item.status === "Completed") {
+            return { ok: true, already: true };
+        }
+        if (itemCode === "EMAIL_SETUP") {
+            let emailReady = false;
+            try {
+                const emailSetup = EmailSetup.get("PRIMARY");
+                if (emailSetup && emailSetup.isEnabled !== false) {
+                    const accId = String(emailSetup.defaultAccountId || "PRIMARY").trim() || "PRIMARY";
+                    const acc = EmailAccount.get(accId);
+                    emailReady = !!(acc && acc.isActive);
+                }
+            } catch (e) {
+                emailReady = false;
+            }
+            if (!emailReady) {
+                throw new Error("EMAIL_SETUP incomplete: activate an EmailAccount under Email Setup first.");
+            }
+        } else if (itemCode === "AUTH_SETUP") {
+            if (!AuthSetup.get("PRIMARY")) {
+                throw new Error("AUTH_SETUP incomplete: Auth Setup PRIMARY record is missing.");
+            }
+        } else if (itemCode === "CORE_SETUP") {
+            if (!CoreSetup.get("PRIMARY")) {
+                throw new Error("CORE_SETUP incomplete: Core Setup PRIMARY record is missing.");
+            }
+        } else if (itemCode === "INVITE_ADMIN" || itemCode === "INVITE_BUSINESS") {
+            throw new Error(
+                `${itemCode} completes only after a successful guided invite with queued email — do not mark manually.`
+            );
+        }
+        const by = (ctx.user && ctx.user.id) ? String(ctx.user.id) : "SYSTEM";
+        OnboardingItem.update(itemCode, {
+            status: "Completed",
+            completedAt: new Date().toISOString(),
+            completedBy: by
+        });
+        return { ok: true };
+    }
+
+    SeedChecklist() {
+        const seeds = [
+            {
+                code: "CORE_SETUP",
+                title: "Confirm company & fiscal setup",
+                description: "Review Core Setup (currency, FY, company).",
+                audience: "Super",
+                sortOrder: 10,
+                targetPage: "CoreSetupCard",
+                completionMode: "AnyoneWithRole"
+            },
+            {
+                code: "AUTH_SETUP",
+                title: "Smoke-test authentication",
+                description: "Confirm Auth Setup / MFA / lockout policies.",
+                audience: "Super",
+                sortOrder: 20,
+                targetPage: "AuthSetupCard",
+                completionMode: "AnyoneWithRole"
+            },
+            {
+                code: "EMAIL_SETUP",
+                title: "Configure outbound email",
+                description: "Email account + AUTH_USER_INVITE scenario (Anyone-complete).",
+                audience: "Admin",
+                sortOrder: 30,
+                targetPage: "EmailSetupCard",
+                completionMode: "AnyoneWithRole"
+            },
+            {
+                code: "BACKUP_ATTEST",
+                title: "Attest India-located backup",
+                description: "Confirm daily dump / S3 India backup before inviting users.",
+                audience: "Super",
+                sortOrder: 40,
+                targetPage: "AssistedSetupChecklist",
+                completionMode: "AnyoneWithRole"
+            },
+            {
+                code: "INVITE_ADMIN",
+                title: "Invite company administrator",
+                description: "Guided invite: user + ADMIN role + company + claim link.",
+                audience: "Super",
+                sortOrder: 50,
+                targetPage: "GuidedInviteAdmin",
+                completionMode: "AnyoneWithRole"
+            },
+            {
+                code: "INVITE_BUSINESS",
+                title: "Invite first business user",
+                description: "Onboard a salesperson or finance user with role + company.",
+                audience: "Admin",
+                sortOrder: 60,
+                targetPage: "GuidedInviteAdmin",
+                completionMode: "AnyoneWithRole"
+            },
+            {
+                code: "AUDITOR_WALK",
+                title: "Auditor: review invite audit events",
+                description: "Open Audit Trail filtered to UserInvited / claim events.",
+                audience: "Auditor",
+                sortOrder: 70,
+                targetPage: "SecurityAuditLogList",
+                completionMode: "AnyoneWithRole"
+            }
+        ];
+        for (const s of seeds) {
+            if (!OnboardingItem.get(s.code)) {
+                OnboardingItem.insert({
+                    code: s.code,
+                    title: s.title,
+                    description: s.description,
+                    audience: s.audience,
+                    sortOrder: s.sortOrder,
+                    targetPage: s.targetPage,
+                    completionMode: s.completionMode,
+                    status: "Pending",
+                    isActive: true
+                });
+            }
+        }
+        if (!OnboardingSetup.get("PRIMARY")) {
+            OnboardingSetup.insert({
+                primaryKeyCode: "PRIMARY",
+                requireBackupAttestation: true,
+                backupAttested: false,
+                invitesUnlocked: false,
+                checklistVersion: 1
+            });
+        }
+        return { ok: true, count: seeds.length };
+    }
+
+    ListOpenForCaller() {
+        const roles = (ctx.user && Array.isArray(ctx.user.roles))
+            ? ctx.user.roles.map(r => String(r).toUpperCase())
+            : [];
+        const all = OnboardingItem.find({ isActive: true }) || [];
+        const open = all.filter((item) => {
+            if (item.status === "Completed" || item.status === "Skipped") return false;
+            const aud = String(item.audience || "Admin");
+            if (aud === "AnyoneWithRole") return true;
+            if (aud === "Super") return roles.includes("SUPER") || roles.includes("PLATFORM_SUPER");
+            if (aud === "Admin") return roles.includes("ADMIN") || roles.includes("SUPER") || roles.includes("PLATFORM_SUPER");
+            if (aud === "Auditor") return roles.includes("AUDITOR") || roles.includes("SUPER");
+            if (aud === "Developer") return roles.includes("SUPER");
+            if (aud === "Sales") return roles.includes("SALES") || roles.includes("USER");
+            return false;
+        }).sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0));
+        return { items: open.slice(0, 5), totalOpen: open.length };
+    }
+
+    RecordActivation(eventCode: String, detail: String) {
+        const code = String(eventCode || "activation").trim();
+        const detailText = String(detail || "");
+        try {
+            SecurityAuditLog.insert({
+                username: (ctx.user && ctx.user.id) ? String(ctx.user.id) : "SYSTEM",
+                action: "OnboardingActivation",
+                ipAddress: (ctx.request && ctx.request.ipAddress) || "127.0.0.1",
+                userAgent: (ctx.request && ctx.request.userAgent) || "BOS-Client",
+                details: `${code}: ${detailText}`.slice(0, 500),
+                isSuccess: true
+            });
+        } catch (_e) {
+            // Soft-fail: activation telemetry must not block business actions.
+        }
+        return { ok: true, event: code };
+    }
+}
+
+page OnboardingSetupCard {
+    pageType = Card;
+    sourceTable = OnboardingSetup;
+    caption = "Assisted Onboarding Setup";
+
+    layout {
+        area(Content) {
+            group(General) {
+                caption = "Invite Gates";
+                field(requireBackupAttestation) { }
+                field(backupAttested) { editable = false; }
+                field(backupAttestedAt) { editable = false; }
+                field(backupAttestedBy) { editable = false; }
+                field(invitesUnlocked) { }
+                field(indiaResidencyConfirmed) { }
+                field(storageStrategyConfirmed) { }
+                field(confirmedStorageStrategy) { }
+                field(checklistVersion) { editable = false; }
+            }
+        }
+    }
+
+    actions {
+        area(Processing) {
+            action(AttestBackupNow) {
+                caption = "Attest Backup & Unlock Invites";
+                icon = "ShieldCheck";
+                primary = true;
+                onAction(rec, ctx) {
+                    const res = ctx.call("OnboardingManager", "AttestBackup", {
+                        confirmedChecklist: true
+                    });
+                    ctx.ui.notify("success", res.message || "Backup attested.");
+                    return res;
+                }
+            }
+            action(SeedChecklistAction) {
+                caption = "Seed Checklist";
+                icon = "ListChecks";
+                onAction(rec, ctx) {
+                    const res = ctx.call("OnboardingManager", "SeedChecklist", {});
+                    ctx.ui.notify("success", "Checklist seeded.");
+                    return res;
+                }
+            }
+        }
+    }
+}
+
+page AssistedSetupChecklist {
+    pageType = Worksheet;
+    sourceTable = OnboardingItem;
+    caption = "Get Started";
+    instructionalText = "3–5 steps to first value. Completing shared items (Email, Backup) counts for anyone with the role — do not re-do SMTP.";
+
+    layout {
+        area(Content) {
+            repeater(Items) {
+                field(sortOrder) { caption = "#"; }
+                field(title) { caption = "Step"; }
+                field(description) { caption = "Why"; }
+                field(audience) { caption = "Audience"; }
+                field(status) { caption = "Status"; }
+                field(targetPage) { caption = "Open"; }
+                field(completedBy) { caption = "Completed By"; }
+            }
+        }
+    }
+
+    actions {
+        area(Processing) {
+            action(OpenTarget) {
+                caption = "Open Step";
+                icon = "ArrowRight";
+                primary = true;
+                selection = single;
+                onAction(rec, ctx) {
+                    if (!rec || !rec.targetPage) {
+                        throw new Error("Select a checklist item that has a target page.");
+                    }
+                    // page-kit opens pages returned as openPage from action triggers.
+                    return { ok: true, openPage: String(rec.targetPage) };
+                }
+            }
+            action(MarkComplete) {
+                caption = "Mark Complete";
+                icon = "Check";
+                selection = single;
+                onAction(rec, ctx) {
+                    if (!rec || !rec.code) throw new Error("Select a checklist item.");
+                    const res = ctx.call("OnboardingManager", "CompleteItem", { code: rec.code });
+                    ctx.ui.notify("success", "Step completed.");
+                    return res;
+                }
+            }
+            action(AttestBackup) {
+                caption = "Attest Backup";
+                icon = "ShieldCheck";
+                onAction(rec, ctx) {
+                    const res = ctx.call("OnboardingManager", "AttestBackup", {
+                        confirmedChecklist: true
+                    });
+                    ctx.ui.notify("success", res.message || "Backup attested.");
+                    return res;
+                }
+            }
+            action(OpenGuidedInvite) {
+                caption = "Invite Administrator";
+                icon = "UserPlus";
+                openPage = GuidedInviteAdmin;
+            }
+            action(Reseed) {
+                caption = "Reseed Defaults";
+                icon = "RefreshCw";
+                onAction(rec, ctx) {
+                    return ctx.call("OnboardingManager", "SeedChecklist", {});
+                }
+            }
+        }
+    }
+}
+
+page GuidedInviteAdmin {
+    pageType = NavigatePage;
+    caption = "Guided Invite";
+    instructionalText = "Create user, bind role + company, then send AUTH_USER_INVITE. Invites are held until backup attestation (Assisted Setup) when required.";
+    editable = true;
+    showFooter = true;
+
+    variables {
+        username: String(50) { caption = "Username"; };
+        fullName: String(100) { caption = "Full Name"; };
+        email: String(100) { caption = "Email"; };
+        roleCode: String(30) = "ADMIN";
+        companyCode: String(30) { caption = "Company Code"; };
+        runRightsPeek: Boolean = true;
+    }
+
+    layout {
+        area(Content) {
+            group(Identity) {
+                caption = "1. Identity";
+                field(username) { required = true; }
+                field(fullName) { required = true; }
+                field(email) { required = true; }
+            }
+            group(Access) {
+                caption = "2. Role & Company";
+                field(roleCode) { required = true; }
+                field(companyCode) { required = true; }
+                field(runRightsPeek) { caption = "Peek Rights Simulator before send"; }
+            }
+        }
+    }
+
+    actions {
+        action(SendInvite) {
+            caption = "Create & Send Invite";
+            icon = "Send";
+            primary = true;
+            inFooterBar = true;
+            onAction(rec, ctx) {
+                const vars = (ctx.page && ctx.page.variables) || {};
+                ctx.call("OnboardingManager", "AssertInviteGate", {});
+                const role = String(vars.roleCode || "ADMIN").trim().toUpperCase();
+                if (role === "AUDITOR") {
+                    // Soft guard: auditor must not receive User write — enforced by Auditor permissionset.
+                }
+                if (vars.runRightsPeek) {
+                    try {
+                        ctx.call("SecurityManager", "SimulateAccess", {
+                            username: vars.username || "pending",
+                            objectType: "table",
+                            objectName: "User",
+                            permission: "Insert"
+                        });
+                    } catch (_e) {
+                        // Peek is advisory when user does not exist yet.
+                    }
+                }
+                const res = ctx.call("UserManager", "OnboardUser", {
+                    username: vars.username,
+                    fullName: vars.fullName,
+                    email: vars.email,
+                    roleCodes: [role],
+                    companyCodes: vars.companyCode ? [vars.companyCode] : [],
+                    defaultCompanyCode: vars.companyCode || "",
+                    deliveryMode: "claim_link",
+                    tempPassword: ""
+                });
+                const delivery = (res && res.emailDelivery) ? String(res.emailDelivery) : "failed";
+                if (delivery !== "queued") {
+                    const claimPath = (res && res.claimPath) ? String(res.claimPath) : "";
+                    ctx.ui.notify(
+                        "error",
+                        res.message || `Invite email was not queued (${delivery}). Share claim path manually: ${claimPath}`
+                    );
+                    return res;
+                }
+                const inviteCode = role === "ADMIN" ? "INVITE_ADMIN" : "INVITE_BUSINESS";
+                const by = (ctx.user && ctx.user.id) ? String(ctx.user.id) : "SYSTEM";
+                try {
+                    OnboardingItem.update(inviteCode, {
+                        status: "Completed",
+                        completedAt: new Date().toISOString(),
+                        completedBy: by
+                    });
+                } catch (e) {}
+                ctx.call("OnboardingManager", "RecordActivation", {
+                    eventCode: "invite_sent",
+                    detail: `${vars.username}:${role}`
+                });
+                ctx.ui.notify("success", res.message || `Invite sent to ${vars.email}.`);
+                return res;
+            }
+        }
+    }
+}

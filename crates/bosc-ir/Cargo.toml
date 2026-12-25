@@ -14,3 +14,4 @@ thiserror.workspace = true
 rust_decimal.workspace = true
 crc32fast.workspace = true
 sha2.workspace = true
+ed25519-dalek.workspace = true

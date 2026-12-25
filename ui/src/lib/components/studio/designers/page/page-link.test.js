@@ -1,59 +1,22 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { classifyLinkExpr, formatLinkExpr } from "./design-values.js";
 
-function parseLinkString(str) {
-  if (!str || typeof str !== "string") return [];
-  const items = str.split(",").map((s) => s.trim()).filter(Boolean);
-  const parsed = [];
-  for (const item of items) {
-    const mField = item.match(/^["']?([^"'=\s]+)["']?\s*=\s*FIELD\(([^)]+)\)/i);
-    const mConst = item.match(/^["']?([^"'=\s]+)["']?\s*=\s*CONST\(([^)]+)\)/i);
-    const mFilter = item.match(/^["']?([^"'=\s]+)["']?\s*=\s*FILTER\(([^)]+)\)/i);
-    const mDirect = item.match(/^["']?([^"'=\s]+)["']?\s*=\s*(?:rec\.)?([^;\s]+)/i);
-
-    if (mField) {
-      parsed.push({ targetField: mField[1], type: "FIELD", sourceValue: mField[2] });
-    } else if (mConst) {
-      parsed.push({ targetField: mConst[1], type: "CONST", sourceValue: mConst[2] });
-    } else if (mFilter) {
-      parsed.push({ targetField: mFilter[1], type: "FILTER", sourceValue: mFilter[2] });
-    } else if (mDirect) {
-      parsed.push({ targetField: mDirect[1], type: "FIELD", sourceValue: mDirect[2] });
-    } else {
-      parsed.push({ targetField: item, type: "FIELD", sourceValue: "" });
-    }
-  }
-  return parsed;
-}
-
-function serializeRows(rowsList) {
-  const valid = rowsList.filter((r) => r.targetField.trim() && r.sourceValue.trim());
-  if (valid.length === 0) return "";
-  return valid
-    .map((r) => {
-      const tf = r.targetField.trim();
-      const sv = r.sourceValue.trim();
-      if (r.type === "CONST") return `"${tf}" = CONST(${sv})`;
-      if (r.type === "FILTER") return `"${tf}" = FILTER(${sv})`;
-      return `"${tf}" = FIELD(${sv})`;
-    })
-    .join(", ");
-}
-
-test("parses runPageLink expressions correctly", () => {
-  const str = '"CustomerNo" = FIELD(No), "Type" = CONST(Invoice), "Status" = FILTER(Open|Pending)';
-  const parsed = parseLinkString(str);
-  assert.equal(parsed.length, 3);
-  assert.deepEqual(parsed[0], { targetField: "CustomerNo", type: "FIELD", sourceValue: "No" });
-  assert.deepEqual(parsed[1], { targetField: "Type", type: "CONST", sourceValue: "Invoice" });
-  assert.deepEqual(parsed[2], { targetField: "Status", type: "FILTER", sourceValue: "Open|Pending" });
+test("classifies BOS link block expressions", () => {
+  assert.deepEqual(classifyLinkExpr("rec.username"), { mode: "FIELD", value: "username" });
+  assert.deepEqual(classifyLinkExpr('"Active"'), { mode: "CONST", value: "Active" });
+  assert.deepEqual(classifyLinkExpr("42"), { mode: "CONST", value: "42" });
+  assert.deepEqual(classifyLinkExpr("true"), { mode: "CONST", value: "true" });
+  assert.deepEqual(classifyLinkExpr("username"), { mode: "EXPR", value: "username" });
+  assert.deepEqual(classifyLinkExpr("rec.total + 1"), { mode: "EXPR", value: "rec.total + 1" });
 });
 
-test("serializes link rows back into valid BOS syntax", () => {
-  const rows = [
-    { targetField: "CustomerNo", type: "FIELD", sourceValue: "No" },
-    { targetField: "Amount", type: "CONST", sourceValue: "100" }
-  ];
-  const serialized = serializeRows(rows);
-  assert.equal(serialized, '"CustomerNo" = FIELD(No), "Amount" = CONST(100)');
+test("formats BOS link block expressions safely", () => {
+  assert.equal(formatLinkExpr("FIELD", "customerNo"), "rec.customerNo");
+  assert.equal(formatLinkExpr("CONST", "Open"), '"Open"');
+  assert.equal(formatLinkExpr("CONST", "10"), "10");
+  assert.equal(formatLinkExpr("CONST", "false"), "false");
+  assert.equal(formatLinkExpr("EXPR", "username"), "username");
+  assert.throws(() => formatLinkExpr("FIELD", "bad field"));
+  assert.throws(() => formatLinkExpr("EXPR", "x; table"));
 });

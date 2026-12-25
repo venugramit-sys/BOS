@@ -1,0 +1,20 @@
+[package]
+name = "bos-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+bosc-analyzer = { path = "../crates/bosc-analyzer" }
+bosc-syntax = { path = "../crates/bosc-syntax" }
+
+[[bin]]
+name = "flowfield_filter"
+path = "fuzz_targets/flowfield_filter.rs"
+test = false
+doc = false
+bench = false

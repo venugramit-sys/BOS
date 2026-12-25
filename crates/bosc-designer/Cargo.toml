@@ -1,0 +1,16 @@
+[package]
+name = "bosc-designer"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+bosc-syntax = { path = "../bosc-syntax" }
+bosc-ir = { path = "../bosc-ir" }
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+bosc-analyzer = { path = "../bosc-analyzer" }
+proptest = "1"

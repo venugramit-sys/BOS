@@ -7,6 +7,7 @@
     Checkbox,
     CommandPalette,
     ConfirmDialog,
+    AskDialog,
     ContextMenu,
     DataGrid,
     Dialog,
@@ -26,13 +27,13 @@
     toastStore
   } from "$lib/bos-ui/index.js";
 
-  // Argon2id verification showcase state
+  // Blowfish bcrypt verification showcase state
   let rawPassword = $state("AdminMaster#2026!");
   let candidatePassword = $state("AdminMaster#2026!");
   let simulatedArgonHash = $derived(
     rawPassword
-      ? `$argon2id$v=19$m=65536,t=3,p=4$c29tZXNhbHQxMjM0NQ$${btoa(rawPassword).slice(0, 24)}...`
-      : "$argon2id$v=19$m=65536,t=3,p=4$..."
+      ? `$2b$10$v03V1Z8eR7E37eZ30gLq4u${btoa(rawPassword).slice(0, 22)}...`
+      : "$2b$10$v03V1Z8eR7E37eZ30gLq4u..."
   );
   let isArgonVerified = $derived(
     rawPassword.length > 0 && rawPassword === candidatePassword
@@ -93,6 +94,7 @@
   ]);
   let dialogOpen = $state(false);
   let confirmOpen = $state(false);
+  let askPromptOpen = $state(false);
   let paletteOpen = $state(false);
   let split = $state(240);
   let expanded = $state(["sales"]);
@@ -158,6 +160,9 @@
     </Button>
     <Button size="xs" variant="ghost" tooltip="Command palette" shortcut="Ctrl+K" onclick={() => (paletteOpen = true)}>
       Commands
+    </Button>
+    <Button size="xs" variant="secondary" onclick={() => (askPromptOpen = true)}>
+      Ask Dialog
     </Button>
     <span class="mx-1 h-4 w-px bg-slate-200 dark:bg-slate-700"></span>
     <Tabs
@@ -278,17 +283,17 @@
         <Badge tone="success">Production Hardened</Badge>
       </div>
       <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-        Demonstrates Argon2id password hashing &amp; verification, dynamic session roles (SUPER / Admin / SecurityAdmin), multi-company isolation (_company_id), and SAP S/4HANA Storno ledger reversal with transaction-local privileged overrides.
+        Demonstrates Blowfish bcrypt password hashing &amp; verification, dynamic session roles (SUPER / Admin / SecurityAdmin), multi-company isolation (_company_id), and SAP S/4HANA Storno ledger reversal with transaction-local privileged overrides.
       </p>
     </div>
 
     <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
-      <!-- 1. Argon2id Password Verification Simulator -->
+      <!-- 1. Blowfish bcrypt Password Verification Simulator -->
       <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 p-4 space-y-3 shadow-2xs">
         <div class="flex items-center justify-between pb-2 border-b border-slate-100 dark:border-slate-800">
           <div class="flex items-center gap-2">
             <Lock class="size-4 text-emerald-500" />
-            <span class="font-bold text-xs text-slate-900 dark:text-slate-100">Argon2id Password Verification</span>
+            <span class="font-bold text-xs text-slate-900 dark:text-slate-100">Bcrypt Password Verification</span>
           </div>
           <Badge tone={isArgonVerified ? "success" : "danger"}>
             {isArgonVerified ? "Verified Match" : "Mismatch"}
@@ -296,7 +301,7 @@
         </div>
 
         <p class="text-[11px] text-slate-500 dark:text-slate-400">
-          Replaced single-round SHA-256 with Argon2id in Rust runtime. Resistant to GPU brute-forcing and timing side-channel attacks.
+          Ultra-lightweight Blowfish bcrypt in Rust runtime (&lt;4 KB RAM per hash operation). Immune to memory-exhaustion DoS attacks.
         </p>
 
         <div class="space-y-2">
@@ -452,4 +457,25 @@
   description="The meta-object is removed from the catalog. Posted ledger rows stay in the database."
   confirmLabel="Delete"
   onConfirm={() => toastStore.push({ tone: "warning", title: "Delete confirmed" })}
+/>
+
+<AskDialog
+  bind:open={askPromptOpen}
+  tone="warning"
+  title="Publish Package Revision"
+  description="Specify a semantic revision comment and confirmation to increment package metadata."
+  confirmLabel="Publish Revision"
+  input={{
+    label: "Revision changelog summary",
+    placeholder: "e.g. Added tax calculation codeunit trigger...",
+    required: true
+  }}
+  checkboxLabel="I have verified schema migrations in staging"
+  onConfirm={(comment) => {
+    toastStore.push({
+      tone: "success",
+      title: "Package revision queued",
+      description: String(comment)
+    });
+  }}
 />

@@ -10,8 +10,9 @@ bosc-syntax = { path = "../bosc-syntax" }
 bosc-analyzer = { path = "../bosc-analyzer" }
 bosc-ir = { path = "../bosc-ir" }
 bosc-codegen-db = { path = "../bosc-codegen-db" }
-bosc-runtime = { path = "../bosc-runtime" }
-clap.workspace = true
+bosc-runtime = { path = "../bosc-runtime", default-features = false }
+clap = { workspace = true, features = ["env"] }
+toml.workspace = true
 tokio.workspace = true
 anyhow.workspace = true
 tracing.workspace = true
@@ -21,6 +22,15 @@ serde_json.workspace = true
 uuid.workspace = true
 sqlx.workspace = true
 axum.workspace = true
+sha2.workspace = true
+ed25519-dalek.workspace = true
+mimalloc.workspace = true
+
+[features]
+# Slim CLI by default. Compute/full: `--features wasm` or `--features full`.
+default = []
+wasm = ["bosc-runtime/wasm"]
+full = ["wasm"]
 
 [[bin]]
 name = "bosc"

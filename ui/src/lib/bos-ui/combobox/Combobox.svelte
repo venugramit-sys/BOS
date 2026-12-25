@@ -25,6 +25,7 @@
   let {
     ref = $bindable(null),
     value = $bindable(null),
+    cellMode = false,
     items = [],
     valueKey = "id",
     labelKey = "name",
@@ -63,6 +64,7 @@
     onSelect = null,
     onRemove = null,
     onClear = null,
+    onCancel = null,
     class: className = "",
     dropdownClass = "",
     open = $bindable(false),
@@ -71,6 +73,7 @@
   } = $props();
   let searchInputRef = $state(null);
   let scrollContainerRef = $state(null);
+  let contentRef = $state(null);
   let activeIndex = $state(0);
   let hoveredItem = $state(null);
   let sortKey = $state(null);
@@ -80,6 +83,7 @@
   // Debounce handle only: not reactive (it is read and written inside the fetch effect).
   let fetchTimer = null;
   let recentItemsList = $state([]);
+  const comboboxUid = $props.id();
 
   // Load persisted recent items from localStorage on mount/key change
   $effect(() => {
@@ -128,6 +132,9 @@
   let displayLabel = $derived.by(() => {
     if (multiple || !selectedItem) return "";
     const valCode = selectedItem[valueKey];
+    if (cellMode) {
+      return valCode != null ? String(valCode) : "";
+    }
     const lbl = selectedItem[labelKey];
     if (valCode && lbl && valCode !== lbl) {
       return `${valCode} · ${lbl}`;
@@ -296,26 +303,66 @@
   }
 
   function handleSearchKeyDown(e) {
+    if (visibleItems.length === 0) {
+      if (e.key === "Escape" || e.key === "Enter") {
+        e.preventDefault();
+        e.stopPropagation();
+        open = false;
+        onCancel?.();
+      }
+      return;
+    }
+
     if (e.key === "ArrowDown") {
       e.preventDefault();
-      const nextIndex = Math.min(activeIndex + 1, visibleItems.length - 1);
+      e.stopPropagation();
+      const nextIndex = (activeIndex < 0 || activeIndex >= visibleItems.length - 1) ? 0 : activeIndex + 1;
       activeIndex = nextIndex;
       scrollActiveIntoView(nextIndex);
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
-      const prevIndex = Math.max(activeIndex - 1, 0);
+      e.stopPropagation();
+      const prevIndex = activeIndex <= 0 ? visibleItems.length - 1 : activeIndex - 1;
       activeIndex = prevIndex;
       scrollActiveIntoView(prevIndex);
+    } else if (e.key === "PageDown") {
+      e.preventDefault();
+      e.stopPropagation();
+      const nextIndex = Math.min(activeIndex + 8, visibleItems.length - 1);
+      activeIndex = nextIndex;
+      scrollActiveIntoView(nextIndex);
+    } else if (e.key === "PageUp") {
+      e.preventDefault();
+      e.stopPropagation();
+      const prevIndex = Math.max(activeIndex - 8, 0);
+      activeIndex = prevIndex;
+      scrollActiveIntoView(prevIndex);
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      e.stopPropagation();
+      activeIndex = 0;
+      scrollActiveIntoView(0);
+    } else if (e.key === "End") {
+      e.preventDefault();
+      e.stopPropagation();
+      activeIndex = visibleItems.length - 1;
+      scrollActiveIntoView(activeIndex);
     } else if (e.key === "Enter" || e.key === "Tab") {
-      if (visibleItems[activeIndex]) {
-        e.preventDefault();
-        selectItem(visibleItems[activeIndex]);
+      e.preventDefault();
+      e.stopPropagation();
+      const targetIndex = (activeIndex >= 0 && activeIndex < visibleItems.length) ? activeIndex : 0;
+      const targetItem = visibleItems[targetIndex];
+      if (targetItem) {
+        selectItem(targetItem);
       }
     } else if (e.key === "Escape") {
       e.preventDefault();
+      e.stopPropagation();
       open = false;
+      onCancel?.();
     } else if (e.key === "F4") {
       e.preventDefault();
+      e.stopPropagation();
       onFullList?.();
     }
   }
@@ -373,35 +420,69 @@
   }
 
   // Handle async remote searching if fetchItems provided
+  let lastSearchedQuery = null;
   $effect(() => {
-    if (fetchItems) {
-      if (fetchTimer) clearTimeout(fetchTimer);
-      const query = searchQuery;
-      fetchTimer = setTimeout(async () => {
-        isRemoteLoading = true;
-        try {
-          remoteItems = await fetchItems(query);
-        } catch {
-          remoteItems = [];
-        } finally {
-          isRemoteLoading = false;
-        }
-      }, 250);
-    } else {
-      onSearch?.(searchQuery);
+    if (!open) {
+      lastSearchedQuery = null;
+      return;
     }
-    activeIndex = 0;
+    const q = searchQuery;
+    if (q !== lastSearchedQuery) {
+      lastSearchedQuery = q;
+      activeIndex = 0;
+      if (fetchItems) {
+        if (fetchTimer) clearTimeout(fetchTimer);
+        const delay = q === "" ? 0 : 200;
+        fetchTimer = setTimeout(async () => {
+          isRemoteLoading = true;
+          try {
+            remoteItems = await fetchItems(q);
+          } catch {
+            remoteItems = [];
+          } finally {
+            isRemoteLoading = false;
+          }
+        }, delay);
+      } else {
+        onSearch?.(q);
+      }
+    }
   });
 
-  // Focus search input when popover opens
+  // Focus search input and align active item when popover opens (only on open transition)
+  let wasOpen = false;
   $effect(() => {
-    if (open) {
-      setTimeout(() => {
-        searchInputRef?.focus();
-      }, 50);
-    } else {
+    if (open && !wasOpen) {
+      wasOpen = true;
+      const selectedIdx = visibleItems.findIndex((it) => {
+        const itVal = typeof it === "object" && it !== null ? (it[valueKey] ?? it.id) : it;
+        return itVal === value;
+      });
+      activeIndex = selectedIdx >= 0 ? selectedIdx : 0;
+      scrollActiveIntoView(activeIndex);
+      if (searchInputRef) {
+        searchInputRef.focus();
+        const len = searchInputRef.value.length;
+        if (len > 0) searchInputRef.setSelectionRange?.(len, len);
+      }
+    } else if (!open && wasOpen) {
+      wasOpen = false;
       hoveredItem = null;
     }
+  });
+
+  $effect(() => {
+    if (!open || typeof window === "undefined") return;
+    const handleOutsidePointerDown = (e) => {
+      const target = /** @type {Node | null} */ (e.target);
+      if (!target) return;
+      if (ref?.contains(target) || contentRef?.contains(target)) return;
+      open = false;
+    };
+    window.addEventListener("pointerdown", handleOutsidePointerDown, true);
+    return () => {
+      window.removeEventListener("pointerdown", handleOutsidePointerDown, true);
+    };
   });
 </script>
 
@@ -426,12 +507,15 @@
       type="button"
       role="combobox"
       aria-expanded={open}
-      aria-haspopup="dialog"
+      aria-haspopup="listbox"
+      aria-controls={`${comboboxUid}-listbox`}
       disabled={disabled}
       onkeydown={handleTriggerKeyDown}
       class={cn(
         "group relative flex items-center justify-between w-full transition-all outline-hidden cursor-pointer gap-1.5",
-        surface.controlClass,
+        cellMode
+          ? "h-full border-0 bg-transparent px-0 py-0 shadow-none text-xs rounded-none font-normal"
+          : surface.controlClass,
         disabled && "opacity-50 cursor-not-allowed bg-slate-100 dark:bg-slate-800/40 pointer-events-none",
         readonly && "bg-slate-50 dark:bg-slate-950/60 pointer-events-none cursor-default"
       )}
@@ -483,7 +567,7 @@
           <Loader2 class={cn("animate-spin text-indigo-500", surface.iconClass)} />
         {/if}
 
-        {#if clearable && (selectedItems.length > 0 || displayLabel) && !disabled && !readonly}
+        {#if !cellMode && clearable && (selectedItems.length > 0 || displayLabel) && !disabled && !readonly}
           <button
             type="button"
             onclick={handleClear}
@@ -495,22 +579,32 @@
           </button>
         {/if}
 
-        <!-- ERP Lookup Trigger Assist Indicator -->
-        <span class="p-0.5 rounded text-slate-400 group-hover:text-indigo-600 dark:group-hover:text-indigo-400 transition-colors">
-          <MoreHorizontal class="size-3.5" />
-        </span>
-        <ChevronDown class={cn("text-slate-400 transition-transform duration-200", open && "rotate-180", surface.iconClass)} />
+        {#if !cellMode}
+          <!-- ERP Lookup Trigger Assist Indicator -->
+          <span class="p-0.5 rounded text-slate-400 group-hover:text-indigo-600 dark:group-hover:text-indigo-400 transition-colors">
+            <MoreHorizontal class="size-3.5" />
+          </span>
+        {/if}
+        <ChevronDown class={cn("text-slate-400 transition-transform duration-200", open && "rotate-180", cellMode ? "size-3" : surface.iconClass)} />
       </div>
     </Popover.Trigger>
 
     <!-- 3. Multi-Column Dropdown Grid Content (Floating Portal) -->
     <Popover.Portal>
       <Popover.Content
+        bind:ref={contentRef}
         side="bottom"
         align="start"
         sideOffset={4}
+        tabindex="-1"
+        trapFocus={false}
+        preventScroll={false}
+        onCloseAutoFocus={(e) => {
+          if (cellMode) e.preventDefault();
+        }}
+        onkeydown={handleSearchKeyDown}
         class={cn(
-          "z-50 w-[95vw] sm:w-[500px] md:w-[600px] max-w-[680px] overflow-hidden animate-in fade-in-50 zoom-in-95 duration-150 flex flex-col font-sans",
+          "z-50 w-[95vw] sm:w-[500px] md:w-[600px] max-w-[680px] overflow-hidden animate-in fade-in-50 zoom-in-95 duration-150 flex flex-col font-sans outline-hidden",
           surface.panelClass,
           dropdownClass
         )}
@@ -524,8 +618,11 @@
               type="text"
               role="searchbox"
               aria-label={searchPlaceholder}
+              aria-controls={`${comboboxUid}-listbox`}
+              aria-activedescendant={activeIndex >= 0 && activeIndex < visibleItems.length ? `${comboboxUid}-opt-${activeIndex}` : undefined}
               bind:value={searchQuery}
               onkeydown={handleSearchKeyDown}
+              oninput={() => { activeIndex = 0; }}
               placeholder={searchPlaceholder}
               class={cn(
                 "w-full h-8 pl-8 pr-3 text-xs border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 outline-hidden focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500/20",
@@ -571,6 +668,7 @@
         <!-- Main Multi-Column Table Viewport -->
         <div
           bind:this={scrollContainerRef}
+          tabindex="-1"
           class="max-h-[300px] overflow-auto divide-y divide-slate-100 dark:divide-slate-800"
         >
           {#if columns.length > 0}
@@ -610,11 +708,11 @@
                   {/each}
                 </tr>
               </thead>
-              <tbody class="divide-y divide-slate-100 dark:divide-slate-800/60">
+              <tbody id={`${comboboxUid}-listbox`} role="listbox" class="divide-y divide-slate-100 dark:divide-slate-800/60">
                 {#if groupedSections}
                   <!-- Grouped Table Rows -->
                   {#each groupedSections as grp}
-                    <tr class="bg-slate-50/80 dark:bg-slate-800/70 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                    <tr role="presentation" class="bg-slate-50/80 dark:bg-slate-800/70 text-[10px] font-bold uppercase tracking-wider text-slate-400">
                       <td colspan={columns.length + (multiple ? 1 : 0)} class="py-1 px-3">
                         <span class="flex items-center gap-1">
                           <Layers class="size-2.5" />
@@ -626,6 +724,9 @@
                       {@const selected = isItemSelected(item)}
                       {@const active = activeIndex === globalIndex}
                       <tr
+                        id={`${comboboxUid}-opt-${globalIndex}`}
+                        role="option"
+                        aria-selected={selected}
                         data-combobox-index={globalIndex}
                         onclick={() => selectItem(item)}
                         onmouseenter={() => {
@@ -678,6 +779,9 @@
                     {@const selected = isItemSelected(item)}
                     {@const active = activeIndex === idx}
                     <tr
+                      id={`${comboboxUid}-opt-${idx}`}
+                      role="option"
+                      aria-selected={selected}
                       data-combobox-index={idx}
                       onclick={() => selectItem(item)}
                       onmouseenter={() => {
@@ -728,25 +832,39 @@
             </table>
           {:else}
             <!-- Simple Single-Column Mode -->
-            <div class="py-1">
+            <div id={`${comboboxUid}-listbox`} role="listbox" class="py-1">
               {#each visibleItems as item, idx}
                 {@const selected = isItemSelected(item)}
                 {@const active = activeIndex === idx}
                 <button
                   type="button"
+                  id={`${comboboxUid}-opt-${idx}`}
+                  role="option"
+                  aria-selected={selected}
+                  tabindex="-1"
                   data-combobox-index={idx}
                   onclick={() => selectItem(item)}
                   onmouseenter={() => (activeIndex = idx)}
                   class={cn(
-                    "w-full text-left py-2 px-3 text-xs flex items-center justify-between cursor-pointer transition-colors",
+                    "w-full text-left py-1.5 px-3 text-xs flex items-center justify-between cursor-pointer transition-colors",
                     active
-                      ? "bg-indigo-50 dark:bg-indigo-950/50 text-indigo-950 dark:text-indigo-100"
+                      ? "bg-indigo-50 dark:bg-indigo-950/50 text-indigo-950 dark:text-indigo-100 font-semibold"
                       : "hover:bg-slate-50 dark:hover:bg-slate-800/50 text-slate-800 dark:text-slate-200"
                   )}
                 >
-                  <span class="font-medium">{item[labelKey] || item[valueKey] || String(item)}</span>
+                  <div class="flex flex-col min-w-0 pr-2">
+                    <div class="flex items-center gap-1.5">
+                      <span class="font-medium">{item[labelKey] || item[valueKey] || String(item)}</span>
+                      {#if item.category}
+                        <span class="text-[9px] font-mono px-1 py-0.2 rounded bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400">{item.category}</span>
+                      {/if}
+                    </div>
+                    {#if item.desc}
+                      <span class="text-[10px] text-slate-400 dark:text-slate-500 truncate">{item.desc}</span>
+                    {/if}
+                  </div>
                   {#if selected}
-                    <Check class="size-3.5 text-indigo-600 dark:text-indigo-400" />
+                    <Check class="size-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
                   {/if}
                 </button>
               {/each}

@@ -29,7 +29,7 @@ table CompanyTransaction {
 
 page TenantMasterList for TenantMaster {
     caption = "Tenant Master List";
-    pageType = List;
+    pageType = Worksheet;
 
     layout {
         area(Content) {
@@ -43,7 +43,7 @@ page TenantMasterList for TenantMaster {
 
 page CompanyTransactionList for CompanyTransaction {
     caption = "Company Transaction List";
-    pageType = List;
+    pageType = Worksheet;
 
     layout {
         area(Content) {

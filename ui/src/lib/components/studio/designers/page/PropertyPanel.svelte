@@ -20,10 +20,11 @@
     ExternalLink,
     ArrowUp,
     ArrowDown,
-    Trash2
+    Trash2,
+    Edit3
   } from "lucide-svelte";
-  import { Button, Input, Select, Badge, Tabs } from "$lib/bos-ui/index.js";
-  import { pageManifest } from "$lib/page-kit/loader.svelte.js";
+  import { Button, Input, Select, Badge, Tabs, Banner, SearchInput, FilterPills } from "$lib/bos-ui/index.js";
+  import { pageManifest } from "$lib/bos-ui/page-kit/loader.svelte.js";
   import StyleEditor from "./StyleEditor.svelte";
   import IconPicker from "./IconPicker.svelte";
   import PageLinkMapper from "./PageLinkMapper.svelte";
@@ -82,31 +83,44 @@
     { name: "icon", type: "icon", customize: true, group: "general" },
     { name: "tooltip", type: "text", customize: true, group: "general" },
     { name: "visible", type: "bool", customize: true, group: "general" },
+    { name: "ellipsis", type: "bool", group: "general" },
     { name: "primary", type: "bool", group: "behavior" },
     { name: "promoted", type: "bool", group: "behavior" },
     { name: "promotedCategory", type: "enum:Process,Report,New,Category4,Category5,Category6,Category7,Category8,Category9,Category10", group: "behavior" },
     { name: "promotedOnly", type: "bool", group: "behavior" },
+    { name: "selection", type: "enum:selection", group: "behavior" },
     { name: "confirm", type: "text", group: "behavior" },
     { name: "shortcut", type: "text", group: "behavior" },
     { name: "isDefault", type: "bool", group: "behavior" },
     { name: "inFooterBar", type: "bool", group: "behavior" },
     { name: "runCodeunit", type: "text", group: "navigation" },
+    { name: "runReport", type: "text", group: "navigation" },
     { name: "openPage", type: "page", group: "navigation" },
     { name: "runPageMode", type: "enum:view,edit,create", group: "navigation" },
-    { name: "runPageLink", type: "text", group: "navigation" },
+    { name: "runPageLink", type: "link", group: "navigation" },
     { name: "enableWhen", type: "expr", group: "behavior" },
     { name: "showWhen", type: "expr", group: "behavior" }
   ];
 
+  const PROP_ALIASES = {
+    cardPageId: ["cardPageId", "cardPage"],
+    showMandatory: ["showMandatory", "required"],
+    lookupPageId: ["lookupPageId", "lookupPage"],
+    drillDownPageId: ["drillDownPageId", "drillDownPage"],
+    openPage: ["openPage", "runPage"],
+    subPage: ["subPage", "pagePart"],
+    tooltip: ["tooltip", "toolTip"]
+  };
+
   function assignGroup(propName) {
     const p = propName.toLowerCase();
-    if (["control", "extendeddatatype", "editable", "showmandatory", "decimalplaces", "blankzero", "cardpageid", "insertallowed", "modifyallowed", "deleteallowed", "sourcetable"].some(k => p.includes(k))) {
+    if (["control", "extendeddatatype", "editable", "showmandatory", "decimalplaces", "blankzero", "numberformat", "cardpageid", "insertallowed", "modifyallowed", "deleteallowed", "sourcetable", "multiplenewlines", "autosplitkey", "showtotals", "freezecount"].some(k => p.includes(k))) {
       return "data";
     }
-    if (["lookuppageid", "drilldownpageid", "openpage", "runcodeunit", "runpagemode", "runpagelink"].some(k => p.includes(k))) {
+    if (["lookuppageid", "drilldown", "drilldownpageid", "assistedit", "openpage", "runcodeunit", "runreport", "runpagemode", "runpagelink", "subpage", "subpagelink", "updatepropagation"].some(k => p.includes(k))) {
       return "navigation";
     }
-    if (["showwhen", "enablewhen", "confirm", "primary", "promoted", "promotedcategory", "promotedonly", "shortcut", "isdefault", "infooterbar"].some(k => p.includes(k))) {
+    if (["showwhen", "enablewhen", "editablewhen", "confirm", "primary", "promoted", "promotedcategory", "promotedonly", "shortcut", "isdefault", "infooterbar", "selection", "quickentry", "refreshonactivate", "delayedinsert"].some(k => p.includes(k))) {
       return "behavior";
     }
     return "general";
@@ -132,6 +146,20 @@
       ];
     }
     const list = isPage ? schema.page_properties : isAction ? ACTION_PROPS : schema.control_properties;
+    if (isPage) {
+      const pageType = model.compiled?.page_type || model.ir?.page_type || "Card";
+      return list
+        .filter((r) => {
+          if (r.name === "cardPageId") return pageType === "Worksheet" || pageType === "List";
+          if (r.name === "dataCaptionFields") return pageType === "Card" || pageType === "Document";
+          if (r.name === "instructionalText") return ["StandardDialog", "ConfirmationDialog", "NavigatePage", "Card", "Document"].includes(pageType);
+          if (["insertAllowed", "modifyAllowed", "deleteAllowed"].includes(r.name)) {
+            return !["RoleCenter", "Api", "ConfirmationDialog"].includes(pageType);
+          }
+          return !customize || r.customize;
+        })
+        .map((r) => ({ ...r, group: r.group || assignGroup(r.name) }));
+    }
     return list
       .filter((r) => (!r.kinds || r.kinds.includes(kind)) && (!customize || r.customize))
       .map((r) => ({ ...r, group: r.group || assignGroup(r.name) }));
@@ -186,9 +214,57 @@
       const styleProp = node?.style?.find((p) => p.name === "icon" || p.name.toLowerCase() === "icon");
       if (styleProp) return fromBosValue(type, styleProp.value);
     }
-    const prop = node?.props?.find((p) => p.name === name || p.name.toLowerCase() === name.toLowerCase());
-    return prop ? fromBosValue(type, prop.value) : null;
+    const aliases = PROP_ALIASES[name] ?? [name];
+    const prop = node?.props?.find((p) => aliases.some((a) => p.name.toLowerCase() === a.toLowerCase()));
+    if (prop) return fromBosValue(type, prop.value);
+    if (name === "subPage" && kind === "part") return node?.source ?? null;
+    return null;
   }
+
+  function linkBlockName(rowName) {
+    if (rowName === "runPageLink") return "runPageLink";
+    const blk = node?.blocks?.find((b) => b.name === "link" || b.name === "subPageLink");
+    return blk?.name ?? "link";
+  }
+
+  function linkEntries(rowName) {
+    if (rowName === "runPageLink") {
+      const blk = node?.blocks?.find((b) => b.name === "runPageLink");
+      if (blk) return blk.props.map((p) => ({ field: p.name, expr: p.value }));
+      const map = compiled?.run_page_link;
+      return map ? Object.entries(map).map(([field, expr]) => ({ field, expr })) : [];
+    }
+    const blk = node?.blocks?.find((b) => b.name === "link" || b.name === "subPageLink");
+    if (blk) return blk.props.map((p) => ({ field: p.name, expr: p.value }));
+    const map = compiled?.part?.link;
+    return map ? Object.entries(map).map(([field, expr]) => ({ field, expr })) : [];
+  }
+
+  const linkTargetPage = $derived.by(() => {
+    if (kind === "part") {
+      return ownValue("subPage", "page") || effective("subPage") || compiled?.part?.page || "";
+    }
+    if (isAction) {
+      return ownValue("openPage", "page") || effective("openPage") || "";
+    }
+    return "";
+  });
+
+  let linkTargetFields = $state([]);
+  $effect(() => {
+    const p = linkTargetPage;
+    if (!p) {
+      linkTargetFields = [];
+      return;
+    }
+    let cancelled = false;
+    model.loadPageFields(p).then((cols) => {
+      if (!cancelled) linkTargetFields = cols;
+    });
+    return () => {
+      cancelled = true;
+    };
+  });
 
   /** Effective compiled value, for the "auto" hint. */
   function effective(name) {
@@ -204,11 +280,21 @@
       if (name === "icon") return model.compiled?.style?.icon ?? null;
       if (name === "instructionalText") return model.compiled?.instructional_text ?? null;
       if (name === "pageType") return model.compiled?.page_type ?? null;
+      if (name === "sourceTable") return model.compiled?.source_table ?? null;
+      if (name === "dataCaptionFields") return model.compiled?.data_caption_fields ?? null;
+      if (name === "showFilter") return model.compiled?.show_filter ?? null;
+      if (name === "delayedInsert") return model.compiled?.delayed_insert ?? null;
+      if (name === "refreshOnActivate") return model.compiled?.refresh_on_activate ?? null;
+      if (name === "publicAccess") return model.compiled?.public_access ?? false;
+      if (name === "showHeader") return model.compiled?.properties?.showHeader !== "false";
+      if (name === "multipleNewLines") return model.compiled?.multiple_new_lines ?? null;
+      if (name === "autoSplitKey") return model.compiled?.auto_split_key ?? null;
+      if (name === "usageCategory") return model.compiled?.usage_category ?? null;
       if (name === "editable") return model.compiled?.editable ?? null;
       if (name === "insertAllowed") return model.compiled?.insert_allowed ?? null;
       if (name === "modifyAllowed") return model.compiled?.modify_allowed ?? null;
       if (name === "deleteAllowed") return model.compiled?.delete_allowed ?? null;
-      if (name === "cardPageId") return model.compiled?.card_page_id ?? null;
+      if (name === "cardPageId") return model.compiled?.card_page ?? model.compiled?.card_page_id ?? null;
       return model.compiled?.[name] ?? null;
     }
     if (!compiled) return null;
@@ -230,18 +316,28 @@
         return compiled.promoted_category ?? null;
       case "promotedOnly":
         return compiled.promoted_only ?? null;
+      case "selection":
+        return compiled.selection ?? null;
+      case "ellipsis":
+        return compiled.ellipsis ?? null;
       case "confirm":
         return compiled.confirm ?? null;
       case "shortcut":
         return compiled.shortcut ?? null;
       case "runCodeunit":
         return compiled.run_codeunit ?? null;
+      case "runReport":
+        return compiled.run_report ?? null;
       case "openPage":
         return compiled.open_page ?? null;
       case "runPageMode":
         return compiled.run_page_mode ?? null;
       case "runPageLink":
         return compiled.run_page_link ? JSON.stringify(compiled.run_page_link) : null;
+      case "subPage":
+        return compiled.part?.page ?? compiled.source_expr ?? null;
+      case "updatePropagation":
+        return compiled.part?.update_propagation ?? null;
       case "tooltip":
         return compiled.tooltip ?? null;
       case "visible":
@@ -270,8 +366,20 @@
         return f?.blank_zero ?? null;
       case "lookupPageId":
         return f?.lookup?.page ?? null;
+      case "drillDown":
+        return f?.drill_down?.enabled ?? null;
       case "drillDownPageId":
         return f?.drill_down?.page ?? null;
+      case "assistEdit":
+        return f?.assist_edit ?? null;
+      case "quickEntry":
+        return f?.quick_entry ?? null;
+      case "numberFormat":
+        return f?.number_format ?? null;
+      case "editableWhen":
+        return f?.editable_when ?? null;
+      case "styleExpr":
+        return compiled.style_expr ?? f?.style_expr ?? null;
       case "placeholder":
         return f?.placeholder ?? null;
       default:
@@ -389,6 +497,20 @@
 
         {#if !isPage}
           <div class="flex items-center gap-0.5 shrink-0">
+            {#if isAction}
+              <button
+                type="button"
+                class="p-1 rounded text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-950/60 dark:hover:text-indigo-300 transition-colors"
+                title="Configure in Action Manager Dialog"
+                onclick={() => {
+                  if (typeof window !== "undefined") {
+                    window.dispatchEvent(new CustomEvent("bos:open-action-builder", { detail: { actionName: path.slice(7) } }));
+                  }
+                }}
+              >
+                <Edit3 class="size-3.5" />
+              </button>
+            {/if}
             <button
               type="button"
               class="p-1 rounded text-slate-400 hover:text-slate-700 hover:bg-slate-200/80 dark:hover:bg-slate-800 dark:hover:text-slate-200 transition-colors"
@@ -432,6 +554,27 @@
             <span class="text-slate-400">({compiled.field.data_type})</span>
           {/if}
         </div>
+      {:else if kind === "part"}
+        {@const subPageName = ownValue("subPage", "page") || effective("subPage") || ""}
+        {@const linkCount = linkEntries("subPageLink").length}
+        <div class="flex items-center gap-1.5 text-[10px] font-mono text-slate-500 dark:text-slate-400 truncate">
+          {#if subPageName}
+            <button
+              type="button"
+              class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[9px] font-semibold bg-sky-50 text-sky-700 border border-sky-200 hover:bg-sky-100 hover:border-sky-300 dark:bg-sky-950/60 dark:text-sky-300 dark:border-sky-800 dark:hover:bg-sky-900/60 transition-colors cursor-pointer"
+              title={`Open ${subPageName} in Designer`}
+              onclick={() => studioStore.openObject(subPageName, "design", "page")}
+            >
+              <span>Subpage: {subPageName}</span>
+              <ExternalLink class="size-2.5 shrink-0" />
+            </button>
+          {:else}
+            <Badge tone="warning" size="sm" class="text-[9px] py-0 px-1">
+              Subpage: unlinked
+            </Badge>
+          {/if}
+          <span class="text-slate-400">· {linkCount} link{linkCount === 1 ? "" : "s"}</span>
+        </div>
       {/if}
 
       {#if !authored}
@@ -472,48 +615,30 @@
     </div>
 
     {#if fieldError}
-      <div class="p-2 rounded-lg bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 text-xs font-medium border border-rose-200 dark:border-rose-800 flex items-center gap-1.5" role="alert">
-        <AlertCircle class="size-3.5 shrink-0" />
-        <span>{fieldError}</span>
-      </div>
+      <Banner tone="danger" title={fieldError} />
     {/if}
 
     <fieldset disabled={!authored || model.busy} class="contents">
       {#if tab === "properties"}
         <!-- Search & Section Filter for Properties -->
         <div class="space-y-1.5">
-          <div class="relative">
-            <input
-              type="text"
-              placeholder="Search properties..."
-              bind:value={propertyFilter}
-              class="w-full h-7 rounded-lg border border-slate-200 bg-slate-50/70 pl-7 pr-2 text-xs text-slate-800 placeholder:text-slate-400 outline-none focus:border-indigo-500 focus:bg-white dark:border-slate-800 dark:bg-slate-950 dark:text-slate-100 dark:focus:border-indigo-500"
-            />
-            <Search class="size-3 absolute left-2 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
-          </div>
+          <SearchInput
+            bind:value={propertyFilter}
+            placeholder="Search properties..."
+            size="sm"
+          />
 
-          <div class="flex items-center gap-1 overflow-x-auto pb-0.5 no-scrollbar text-[10px]">
-            {#each [
-              ["all", "All"],
-              ["data", "Data"],
-              ["general", "General"],
-              ["navigation", "Lookups"],
-              ["behavior", "Logic & Rules"]
-            ] as [secId, secLabel] (secId)}
-              <button
-                type="button"
-                class={
-                  "px-2 py-0.5 rounded-md font-medium transition-colors shrink-0 " +
-                  (activeSection === secId
-                    ? "bg-slate-800 text-white dark:bg-slate-200 dark:text-slate-900 font-semibold"
-                    : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 hover:bg-slate-200")
-                }
-                onclick={() => (activeSection = secId)}
-              >
-                {secLabel}
-              </button>
-            {/each}
-          </div>
+          <FilterPills
+            items={[
+              { id: "all", label: "All" },
+              { id: "data", label: "Data" },
+              { id: "general", label: "General" },
+              { id: "navigation", label: "Links & Lookups" },
+              { id: "behavior", label: "Logic & Rules" }
+            ]}
+            bind:value={activeSection}
+            size="xs"
+          />
         </div>
 
         <!-- Properties Grid List -->
@@ -522,7 +647,8 @@
             <p class="p-3 text-center text-xs text-slate-400 italic">No properties match your filter.</p>
           {:else}
             {#each filteredRows as row (row.name)}
-              {@const own = ownValue(row.name, row.type)}
+              {@const own = row.type === "link" ? null : ownValue(row.name, row.type)}
+              {@const linkList = row.type === "link" ? linkEntries(row.name) : []}
               {@const eff = effective(row.name)}
               {@const auto = autoSource(row.name)}
               <div class="py-1.5 space-y-1 first:pt-0.5 last:pb-0.5">
@@ -538,14 +664,18 @@
                     {/if}
                   </div>
 
-                  {#if own !== null}
+                  {#if own !== null || linkList.length > 0}
                     <button
                       type="button"
                       class="flex items-center gap-0.5 text-[9px] text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 transition-colors"
                       title={`Reset ${row.name} to automatic / inherited default`}
                       onclick={(e) => {
                         e.preventDefault();
-                        set(row, null);
+                        if (row.type === "link") {
+                          model.setLinkEntries(path, linkBlockName(row.name), [], linkList.map((x) => x.field));
+                        } else {
+                          set(row, null);
+                        }
                       }}
                     >
                       <RotateCcw class="size-2.5" />
@@ -593,12 +723,22 @@
                       />
                     </div>
                   </div>
-                {:else if row.name === "runPageLink"}
+                {:else if row.type === "link"}
                   <PageLinkMapper
-                    value={own ?? ""}
-                    sourceFields={model.fields}
-                    targetPage={ownValue("openPage", "page") || effective("openPage") || ""}
-                    onChange={(val) => set(row, val || null)}
+                    entries={linkList}
+                    childFields={linkTargetFields}
+                    parentFields={model.fields}
+                    targetPage={linkTargetPage}
+                    label={row.name === "runPageLink" ? "Page Link (runPageLink)" : "Subpage Link (link)"}
+                    disabled={!authored || model.busy || customize}
+                    onSave={async (nextEntries, prevFields) => {
+                      fieldError = "";
+                      try {
+                        await model.setLinkEntries(path, linkBlockName(row.name), nextEntries, prevFields);
+                      } catch (e) {
+                        fieldError = `${row.name}: ${e.message ?? e}`;
+                      }
+                    }}
                   />
                 {:else if row.type === "expr"}
                   <div class="flex items-center gap-1.5">

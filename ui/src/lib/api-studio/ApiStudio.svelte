@@ -4,6 +4,7 @@
     PRESET_ENDPOINTS,
     AUTOMATED_FLOW_STEPS
   } from './catalog.js';
+  import { SearchInput, Button } from "$lib/bos-ui/index.js";
   import {
     sqlTableName,
     isUuid,
@@ -104,11 +105,6 @@
   function sessionHeaders() {
     const headers = { 'Content-Type': 'application/json' };
     try {
-      const raw = localStorage.getItem('bos_session');
-      const token = JSON.parse(raw || 'null')?.token || '';
-      if (token) {
-        headers['Authorization'] = `Bearer ${token}`;
-      }
       const env = JSON.parse(localStorage.getItem('bos_environment') || 'null');
       if (env?.tenantId) headers['x-bos-tenant-id'] = String(env.tenantId);
       if (env?.companyName) headers['x-bos-company'] = String(env.companyName);
@@ -510,15 +506,11 @@
     <aside class="w-80 border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex flex-col shrink-0 min-h-0">
       <!-- Search Box & Header -->
       <div class="p-3 border-b border-slate-200 dark:border-slate-800 shrink-0">
-        <div class="relative">
-          <Search class="size-3.5 absolute left-2.5 top-2.5 text-slate-400" />
-          <input
-            type="text"
-            bind:value={searchQuery}
-            placeholder={`Filter ${allEndpoints.length} endpoints...`}
-            class="w-full pl-8 pr-3 py-1.5 bg-slate-100 dark:bg-slate-800 text-xs rounded-md border-0 focus:ring-1 focus:ring-indigo-500 outline-none"
-          />
-        </div>
+        <SearchInput
+          bind:value={searchQuery}
+          placeholder={`Filter ${allEndpoints.length} endpoints...`}
+          size="sm"
+        />
         <div class="flex items-center justify-between mt-2 px-0.5 text-[10px] text-slate-400 font-mono">
           <span class="font-semibold uppercase tracking-wider text-slate-500">Endpoints</span>
           <button

@@ -1,9 +1,987 @@
 // ============================================================================
-// BOS Core Mega-Package: Feature 5 - RBAC Permissions & Navigation Menus
+// BOS Core Mega-Package: Feature 5 - Unified Security Architecture, RBAC & Menus
+// Single Source of Truth: Canonical Policies, Scoped Bindings & Live Diagnostic
 // ============================================================================
 
 // ----------------------------------------------------------------------------
-// 1. PERMISSION SETS (Enterprise RBAC)
+// 1. SECURITY DOMAIN ENUMS
+// ----------------------------------------------------------------------------
+
+enum SecurityOrigin {
+    SystemPackage;
+    CustomTenant;
+}
+
+enum SecObjectType {
+    TableData;
+    Table;
+    Page;
+    Codeunit;
+    Report;
+    Query;
+    System;
+}
+
+enum SecSubjectType {
+    User;
+    UserGroup;
+    Role;
+}
+
+// ----------------------------------------------------------------------------
+// 2. CANONICAL SECURITY TABLES (Single Source of Truth)
+// ----------------------------------------------------------------------------
+
+table SecurityPolicy {
+    caption = "Security Policy";
+    tableType = Normal;
+    dataPerCompany = false;
+
+    code: String(50) {
+        caption = "Code";
+        notNull = true;
+        unique = true;
+    };
+    name: String(100) {
+        caption = "Name";
+        notNull = true;
+    };
+    description: String(255) {
+        caption = "Description";
+    };
+    origin: Enum(SecurityOrigin) {
+        caption = "Origin";
+        default = "CustomTenant";
+    };
+    packageId: String(64) {
+        caption = "Package ID";
+    };
+    isMuting: Boolean {
+        caption = "Muting Policy";
+        default = false;
+    };
+    isActive: Boolean {
+        caption = "Active";
+        default = true;
+    };
+
+    ruleCount: Integer {
+        caption = "Rule Count";
+        computed = count(SecurityPolicyRule where { policyCode == code });
+    };
+
+    bindingCount: Integer {
+        caption = "Binding Count";
+        computed = count(SecurityBinding where { policyCode == code });
+    };
+
+    primaryKey(code);
+    key(origin);
+    key(isActive);
+}
+
+table SecurityPolicyRule {
+    caption = "Security Policy Rule";
+    tableType = Normal;
+    dataPerCompany = false;
+
+    id: String(120) {
+        caption = "ID";
+        notNull = true;
+        unique = true;
+    };
+    policyCode: String(50) {
+        caption = "Policy Code";
+        notNull = true;
+    };
+    objectType: Enum(SecObjectType) {
+        caption = "Object Type";
+        default = "TableData";
+    };
+    objectName: String(64) {
+        caption = "Object Name";
+        notNull = true;
+    };
+    actions: String(10) {
+        caption = "Actions";
+        default = "R";
+    };
+    rowFilter: String(500) {
+        caption = "Row Filter";
+    };
+    excludeFields: String(500) {
+        caption = "Exclude Fields";
+    };
+
+    primaryKey(id);
+    key(policyCode);
+    key(objectType);
+}
+
+table SecurityBinding {
+    caption = "Security Scoped Binding";
+    tableType = Normal;
+    dataPerCompany = false;
+
+    id: String(140) {
+        caption = "ID";
+        notNull = true;
+        unique = true;
+    };
+    tenantId: String(50) {
+        caption = "Tenant ID";
+        default = "*";
+    };
+    companyCode: String(20) {
+        caption = "Company Code";
+        default = "*";
+    };
+    subjectType: Enum(SecSubjectType) {
+        caption = "Subject Type";
+        default = "Role";
+    };
+    subjectId: String(50) {
+        caption = "Subject ID";
+        notNull = true;
+    };
+    policyCode: String(50) {
+        caption = "Policy Code";
+        notNull = true;
+    };
+    validFrom: DateTime {
+        caption = "Valid From";
+    };
+    validUntil: DateTime {
+        caption = "Valid Until";
+    };
+    isActive: Boolean {
+        caption = "Active";
+        default = true;
+    };
+
+    primaryKey(id);
+    key(subjectType);
+    key(subjectId);
+    key(isActive, subjectId);
+    key(policyCode);
+    key(companyCode);
+    key(tenantId);
+}
+
+tablelogic SecurityPolicyLogic for SecurityPolicy {
+    onInsert(rec, ctx) {
+        if (!rec.code || String(rec.code).trim().length === 0) {
+            throw new Error("Validation Failed: Policy 'code' is required.");
+        }
+        rec.code = String(rec.code).trim();
+        if (!rec.name || String(rec.name).trim().length === 0) {
+            throw new Error("Validation Failed: Policy 'name' is required.");
+        }
+    }
+
+    onDelete(rec, ctx) {
+        if (rec.origin === "SystemPackage" || rec.code === "CoreAdmin" || rec.code === "SecurityAdmin" || rec.code === "CoreUser") {
+            throw new Error(`Deletion Blocked: Built-in system security policy '${rec.code}' cannot be deleted.`);
+        }
+        const rules = SecurityPolicyRule.findMany({ where: { policyCode: rec.code } }) || [];
+        for (const r of rules) {
+            if (r && r.id) SecurityPolicyRule.delete(r.id);
+        }
+        const bindings = SecurityBinding.findMany({ where: { policyCode: rec.code } }) || [];
+        for (const b of bindings) {
+            if (b && b.id) SecurityBinding.delete(b.id);
+        }
+    }
+}
+
+tablelogic SecurityPolicyRuleLogic for SecurityPolicyRule {
+    onInsert(rec, ctx) {
+        if (!rec.policyCode || String(rec.policyCode).trim().length === 0) {
+            throw new Error("Validation Failed: 'policyCode' is required.");
+        }
+        rec.policyCode = String(rec.policyCode).trim();
+        if (!rec.objectType) rec.objectType = "TableData";
+        if (!rec.objectName || String(rec.objectName).trim().length === 0) {
+            rec.objectName = "*";
+        }
+        if (!rec.actions || String(rec.actions).trim().length === 0) {
+            rec.actions = "R";
+        }
+        if (!rec.id || String(rec.id).trim().length === 0) {
+            rec.id = `${rec.policyCode}|${rec.objectType}|${rec.objectName}`;
+        }
+    }
+}
+
+tablelogic SecurityBindingLogic for SecurityBinding {
+    onInsert(rec, ctx) {
+        if (!rec.subjectId || String(rec.subjectId).trim().length === 0) {
+            throw new Error("Validation Failed: 'subjectId' is required.");
+        }
+        if (!rec.policyCode || String(rec.policyCode).trim().length === 0) {
+            throw new Error("Validation Failed: 'policyCode' is required.");
+        }
+        if (!rec.tenantId || String(rec.tenantId).trim().length === 0) rec.tenantId = "*";
+        if (!rec.companyCode || String(rec.companyCode).trim().length === 0) rec.companyCode = "*";
+        if (!rec.subjectType) rec.subjectType = "Role";
+        if (!rec.id || String(rec.id).trim().length === 0) {
+            rec.id = `${rec.subjectType}|${String(rec.subjectId).trim()}|${rec.companyCode}|${rec.tenantId}|${String(rec.policyCode).trim()}`;
+        }
+    }
+}
+
+// ----------------------------------------------------------------------------
+// 3. SECURITY SERVICES (Codeunit)
+// ----------------------------------------------------------------------------
+
+codeunit SecurityManager {
+    caption = "Enterprise Security and Access Evaluation Engine";
+
+    CreatePolicy(code: String, name: String, description: String, isMuting: Boolean) {
+        const c = (rec && rec.code !== undefined) ? rec.code : code;
+        const n = (rec && rec.name !== undefined) ? rec.name : name;
+        const d = (rec && rec.description !== undefined) ? rec.description : description;
+        const m = (rec && rec.isMuting !== undefined) ? rec.isMuting : isMuting;
+
+        if (!c || !n) throw new Error("Policy code and name are required.");
+        const cleanCode = String(c).trim().toUpperCase();
+        const existing = SecurityPolicy.get(cleanCode);
+        if (existing) throw new Error(`Security policy '${cleanCode}' already exists.`);
+
+        SecurityPolicy.insert({
+            code: cleanCode,
+            name: String(n).trim(),
+            description: d ? String(d).trim() : "",
+            origin: "CustomTenant",
+            packageId: "",
+            isMuting: Boolean(m),
+            isActive: true
+        });
+
+        return { success: true, code: cleanCode };
+    }
+
+    ClonePolicy(sourceCode: String, newCode: String, newName: String) {
+        const src = (rec && rec.sourceCode !== undefined) ? rec.sourceCode : sourceCode;
+        const target = (rec && rec.newCode !== undefined) ? rec.newCode : newCode;
+        const name = (rec && rec.newName !== undefined) ? rec.newName : newName;
+
+        if (!src || !target || !name) throw new Error("Source code, new code, and new name are required.");
+        const cleanSrc = String(src).trim().toUpperCase();
+        const cleanTarget = String(target).trim().toUpperCase();
+
+        const srcPolicy = SecurityPolicy.get(cleanSrc);
+        if (!srcPolicy) throw new Error(`Source policy '${cleanSrc}' not found.`);
+
+        const existing = SecurityPolicy.get(cleanTarget);
+        if (existing) throw new Error(`Target policy '${cleanTarget}' already exists.`);
+
+        SecurityPolicy.insert({
+            code: cleanTarget,
+            name: String(name).trim(),
+            description: `Cloned from ${cleanSrc}. ${srcPolicy.description || ""}`,
+            origin: "CustomTenant",
+            packageId: srcPolicy.packageId || "",
+            isMuting: Boolean(srcPolicy.isMuting),
+            isActive: true
+        });
+
+        const rules = SecurityPolicyRule.find({ policyCode: cleanSrc }) || [];
+        const newRules = [];
+        for (const r of rules) {
+            newRules.push({
+                id: `${cleanTarget}|${r.objectType}|${r.objectName}`,
+                policyCode: cleanTarget,
+                objectType: r.objectType,
+                objectName: r.objectName,
+                actions: r.actions,
+                rowFilter: r.rowFilter || "",
+                excludeFields: r.excludeFields || ""
+            });
+        }
+        if (newRules.length > 0) {
+            if (typeof SecurityPolicyRule.insertMany === "function") {
+                SecurityPolicyRule.insertMany(newRules);
+            } else {
+                for (const nr of newRules) {
+                    SecurityPolicyRule.insert(nr);
+                }
+            }
+        }
+
+        return { success: true, clonedCode: cleanTarget, rulesCopied: rules.length };
+    }
+
+    AddPolicyRule(policyCode: String, objectType: String, objectName: String, actions: String, rowFilter: String, excludeFields: String) {
+        const p = (rec && rec.policyCode !== undefined) ? rec.policyCode : policyCode;
+        const ot = (rec && rec.objectType !== undefined) ? rec.objectType : objectType;
+        const on = (rec && rec.objectName !== undefined) ? rec.objectName : objectName;
+        const a = (rec && rec.actions !== undefined) ? rec.actions : actions;
+        const rf = (rec && rec.rowFilter !== undefined) ? rec.rowFilter : rowFilter;
+        const ef = (rec && rec.excludeFields !== undefined) ? rec.excludeFields : excludeFields;
+
+        if (!p || !ot || !on) throw new Error("PolicyCode, objectType, and objectName are required.");
+        const cleanPol = String(p).trim().toUpperCase();
+        const cleanType = String(ot).trim();
+        const cleanObj = String(on).trim();
+        const cleanAct = a ? String(a).trim().toUpperCase() : "R";
+
+        const pol = SecurityPolicy.get(cleanPol);
+        if (!pol) throw new Error(`Policy '${cleanPol}' does not exist.`);
+
+        const ruleId = `${cleanPol}|${cleanType}|${cleanObj}`;
+        const existing = SecurityPolicyRule.get(ruleId);
+        if (existing) {
+            SecurityPolicyRule.update(ruleId, {
+                actions: cleanAct,
+                rowFilter: rf ? String(rf).trim() : "",
+                excludeFields: ef ? String(ef).trim() : ""
+            });
+        } else {
+            SecurityPolicyRule.insert({
+                id: ruleId,
+                policyCode: cleanPol,
+                objectType: cleanType,
+                objectName: cleanObj,
+                actions: cleanAct,
+                rowFilter: rf ? String(rf).trim() : "",
+                excludeFields: ef ? String(ef).trim() : ""
+            });
+        }
+
+        return { success: true, ruleId: ruleId };
+    }
+
+    RemovePolicyRule(ruleId: String) {
+        const id = (rec && rec.ruleId !== undefined) ? rec.ruleId : ruleId;
+        if (!id) throw new Error("Rule ID is required.");
+        SecurityPolicyRule.delete(String(id).trim());
+        return { success: true };
+    }
+
+    BindPolicy(subjectType: String, subjectId: String, companyCode: String, tenantId: String, policyCode: String, validFrom: DateTime, validUntil: DateTime) {
+        const st = (rec && rec.subjectType !== undefined) ? rec.subjectType : subjectType;
+        const sid = (rec && rec.subjectId !== undefined) ? rec.subjectId : subjectId;
+        const comp = (rec && rec.companyCode !== undefined) ? rec.companyCode : companyCode;
+        const ten = (rec && rec.tenantId !== undefined) ? rec.tenantId : tenantId;
+        const pol = (rec && rec.policyCode !== undefined) ? rec.policyCode : policyCode;
+        const vf = (rec && rec.validFrom !== undefined) ? rec.validFrom : validFrom;
+        const vu = (rec && rec.validUntil !== undefined) ? rec.validUntil : validUntil;
+
+        if (!st || !sid || !pol) throw new Error("SubjectType, subjectId, and policyCode are required.");
+        const cleanType = String(st).trim();
+        const cleanSub = String(sid).trim();
+        const cleanComp = (comp && String(comp).trim()) || "*";
+        const cleanTen = (ten && String(ten).trim()) || "*";
+        const cleanPol = String(pol).trim().toUpperCase();
+
+        const policyRec = SecurityPolicy.get(cleanPol);
+        if (!policyRec) throw new Error(`Policy '${cleanPol}' does not exist.`);
+
+        const bindingId = `${cleanType}|${cleanSub}|${cleanComp}|${cleanTen}|${cleanPol}`;
+        const existing = SecurityBinding.get(bindingId);
+        if (existing) {
+            SecurityBinding.update(bindingId, {
+                validFrom: vf || null,
+                validUntil: vu || null,
+                isActive: true
+            });
+        } else {
+            SecurityBinding.insert({
+                id: bindingId,
+                tenantId: cleanTen,
+                companyCode: cleanComp,
+                subjectType: cleanType,
+                subjectId: cleanSub,
+                policyCode: cleanPol,
+                validFrom: vf || null,
+                validUntil: vu || null,
+                isActive: true
+            });
+        }
+
+        return { success: true, bindingId: bindingId };
+    }
+
+    RevokeBinding(bindingId: String) {
+        const id = (rec && rec.bindingId !== undefined) ? rec.bindingId : bindingId;
+        if (!id) throw new Error("Binding ID is required.");
+        SecurityBinding.delete(String(id).trim());
+        return { success: true };
+    }
+
+    GetEffectivePermissions(username: String, companyCode: String, tenantId: String) {
+        const u = (rec && rec.username !== undefined) ? rec.username : username;
+        const c = (rec && rec.companyCode !== undefined) ? rec.companyCode : companyCode;
+        const t = (rec && rec.tenantId !== undefined) ? rec.tenantId : tenantId;
+
+        if (!u) throw new Error("Username is required.");
+        const cleanUser = String(u).trim();
+        const comp = (c && String(c).trim()) || "*";
+        const ten = (t && String(t).trim()) || "*";
+
+        const subjects = [
+            { type: "User", id: cleanUser }
+        ];
+        const subjectKeys = new Set([`User:${cleanUser}`]);
+
+        const userRoles = (typeof UserRole.findMany === "function"
+            ? UserRole.findMany({ where: { username: cleanUser }, select: ["roleCode"] })
+            : UserRole.find({ username: cleanUser })) || [];
+        for (const ur of userRoles) {
+            const key = `Role:${ur.roleCode}`;
+            if (!subjectKeys.has(key)) {
+                subjectKeys.add(key);
+                subjects.push({ type: "Role", id: ur.roleCode });
+            }
+        }
+
+        if (comp !== "*") {
+            const compAccess = (typeof UserCompanyAccess.findMany === "function"
+                ? UserCompanyAccess.findMany({ where: { username: cleanUser, companyCode: comp }, select: ["roleId"] })
+                : UserCompanyAccess.find({ username: cleanUser, companyCode: comp })) || [];
+            for (const ca of compAccess) {
+                if (ca.roleId) {
+                    const key = `Role:${ca.roleId}`;
+                    if (!subjectKeys.has(key)) {
+                        subjectKeys.add(key);
+                        subjects.push({ type: "Role", id: ca.roleId });
+                    }
+                }
+            }
+        }
+
+        const userGroups = (typeof UserGroupMember.findMany === "function"
+            ? UserGroupMember.findMany({ where: { username: cleanUser }, select: ["groupCode"] })
+            : UserGroupMember.find({ username: cleanUser })) || [];
+        for (const ug of userGroups) {
+            const key = `UserGroup:${ug.groupCode}`;
+            if (!subjectKeys.has(key)) {
+                subjectKeys.add(key);
+                subjects.push({ type: "UserGroup", id: ug.groupCode });
+            }
+        }
+
+        const subjectIds = [...new Set(subjects.map(s => s.id).filter(Boolean))];
+        const allBindings = (subjectIds.length > 0 && typeof SecurityBinding.findMany === "function")
+            ? (SecurityBinding.findMany({ where: { isActive: true, subjectId: { in: subjectIds } } }) || [])
+            : (SecurityBinding.find({ isActive: true }) || []);
+        const matchedBindings = [];
+        const now = new Date();
+
+        for (const b of allBindings) {
+            const tenantMatch = (b.tenantId === "*" || b.tenantId === ten);
+            const compMatch = (b.companyCode === "*" || b.companyCode === comp);
+            if (!tenantMatch || !compMatch) continue;
+
+            if (!subjectKeys.has(`${b.subjectType}:${b.subjectId}`)) continue;
+
+            if (b.validFrom && new Date(b.validFrom) > now) continue;
+            if (b.validUntil && new Date(b.validUntil) < now) continue;
+
+            matchedBindings.push(b);
+        }
+
+        const grantedRules = [];
+        const mutingRules = [];
+
+        const policyCodes = [...new Set(matchedBindings.map(mb => mb.policyCode).filter(Boolean))];
+        const policyMap = {};
+        if (policyCodes.length > 0 && typeof SecurityPolicy.findMany === "function") {
+            const policies = SecurityPolicy.findMany({ where: { code: { in: policyCodes }, isActive: true } }) || [];
+            for (const p of policies) {
+                if (p && p.code) policyMap[p.code] = p;
+            }
+        } else {
+            for (const code of policyCodes) {
+                const p = SecurityPolicy.get(code);
+                if (p && p.isActive) policyMap[code] = p;
+            }
+        }
+
+        const activePolicyCodes = Object.keys(policyMap);
+        const rulesByPolicy = {};
+        if (activePolicyCodes.length > 0 && typeof SecurityPolicyRule.findMany === "function") {
+            const allRules = SecurityPolicyRule.findMany({ where: { policyCode: { in: activePolicyCodes } } }) || [];
+            for (const r of allRules) {
+                if (!r || !r.policyCode) continue;
+                if (!rulesByPolicy[r.policyCode]) rulesByPolicy[r.policyCode] = [];
+                rulesByPolicy[r.policyCode].push(r);
+            }
+        } else {
+            for (const code of activePolicyCodes) {
+                rulesByPolicy[code] = SecurityPolicyRule.find({ policyCode: code }) || [];
+            }
+        }
+
+        for (const mb of matchedBindings) {
+            const pol = policyMap[mb.policyCode];
+            if (!pol) continue;
+
+            const rules = rulesByPolicy[pol.code] || [];
+            for (const r of rules) {
+                const item = {
+                    policyCode: pol.code,
+                    policyName: pol.name,
+                    objectType: r.objectType,
+                    objectName: r.objectName,
+                    actions: r.actions,
+                    rowFilter: r.rowFilter,
+                    excludeFields: r.excludeFields,
+                    isMuting: Boolean(pol.isMuting),
+                    boundVia: `${mb.subjectType}:${mb.subjectId} (Scope: ${mb.companyCode})`
+                };
+                if (pol.isMuting) {
+                    mutingRules.push(item);
+                } else {
+                    grantedRules.push(item);
+                }
+            }
+        }
+
+        return {
+            username: cleanUser,
+            companyCode: comp,
+            tenantId: ten,
+            subjects: subjects,
+            matchedBindingsCount: matchedBindings.length,
+            grantedRules: grantedRules,
+            mutingRules: mutingRules
+        };
+    }
+
+    SimulateAccess(username: String, companyCode: String, objectType: String, objectName: String, action: String) {
+        const u = (rec && rec.username !== undefined) ? rec.username : username;
+        const c = (rec && rec.companyCode !== undefined) ? rec.companyCode : companyCode;
+        const ot = (rec && rec.objectType !== undefined) ? rec.objectType : objectType;
+        const on = (rec && rec.objectName !== undefined) ? rec.objectName : objectName;
+        const a = (rec && rec.action !== undefined) ? rec.action : action;
+
+        if (!u || !on) throw new Error("Username and objectName are required.");
+        const cleanUser = String(u).trim();
+        const cleanType = (ot && String(ot).trim()) || "TableData";
+        const cleanObj = String(on).trim();
+        const cleanAct = (a && String(a).trim().toUpperCase()) || "R";
+
+        const userRec = User.get(cleanUser);
+        if (!userRec) throw new Error(`User '${cleanUser}' not found.`);
+
+        const roles = UserRole.find({ username: cleanUser }) || [];
+        const isSuper = roles.some(r => r.roleCode === "SUPER" || r.roleCode === "ADMIN");
+        if (isSuper) {
+            return {
+                allowed: true,
+                reason: "User holds SUPER / ADMIN role with full unconstrained access.",
+                matchedPolicy: "SUPER_ADMIN",
+                matchedRule: "*"
+            };
+        }
+
+        const effective = ctx.call("SecurityManager", "GetEffectivePermissions", {
+            username: cleanUser,
+            companyCode: c,
+            tenantId: "*"
+        });
+
+        // 1. Evaluate muting/subtractive rules first
+        if (effective && effective.mutingRules) {
+            for (const mr of effective.mutingRules) {
+                if (mr.objectType === cleanType && (mr.objectName === "*" || mr.objectName.toUpperCase() === cleanObj.toUpperCase())) {
+                    if (mr.actions.includes(cleanAct) || mr.actions === "*") {
+                        return {
+                            allowed: false,
+                            reason: `Access explicitly revoked by Muting Policy '${mr.policyCode}' (${mr.boundVia}).`,
+                            matchedPolicy: mr.policyCode,
+                            matchedRule: mr.objectName
+                        };
+                    }
+                }
+            }
+        }
+
+        // 2. Evaluate additive grants
+        if (effective && effective.grantedRules) {
+            for (const gr of effective.grantedRules) {
+                if (gr.objectType === cleanType && (gr.objectName === "*" || gr.objectName.toUpperCase() === cleanObj.toUpperCase())) {
+                    if (gr.actions.includes(cleanAct) || gr.actions === "*") {
+                        return {
+                            allowed: true,
+                            reason: `Access granted by Policy '${gr.policyCode}' (${gr.boundVia}).`,
+                            matchedPolicy: gr.policyCode,
+                            matchedRule: gr.objectName,
+                            rowFilter: gr.rowFilter,
+                            excludeFields: gr.excludeFields
+                        };
+                    }
+                }
+            }
+        }
+
+        return {
+            allowed: false,
+            reason: `No matching active policy granted '${cleanAct}' action on ${cleanType} '${cleanObj}' in company '${c || "*"}'.`,
+            matchedPolicy: null,
+            matchedRule: null
+        };
+    }
+
+    CanAccessDevStudio(username: String, companyCode: String) {
+        const u = (rec && rec.username !== undefined) ? rec.username : username;
+        if (!u) return { allowed: false, reason: "No user specified" };
+        const cleanUser = String(u).trim();
+
+        // Developer Studio access is strictly restricted to Super Administrators (SUPER).
+        const userRoles = UserRole.find({ username: cleanUser }) || [];
+        if (userRoles.some(r => r.roleCode === "SUPER")) {
+            return { allowed: true, grantType: "SuperAdmin" };
+        }
+
+        return { allowed: false, reason: "Developer Studio access is strictly restricted to Super Administrators." };
+    }
+}
+
+// ----------------------------------------------------------------------------
+// 4. UI PAGES (Policies, Scoped Bindings & Live Inspector)
+// ----------------------------------------------------------------------------
+
+page SecurityPolicyList for SecurityPolicy {
+    pageType = Worksheet;
+    cardPage = SecurityPolicyCard;
+    caption = "Security Policies";
+
+    layout {
+        area(Content) {
+            repeater(PolicyRepeater) {
+                field(code) {
+                    caption = "Policy Code";
+                }
+                field(name) {
+                    caption = "Policy Name";
+                }
+                field(origin) {
+                    caption = "Origin";
+                }
+                field(isMuting) {
+                    caption = "Muting (Subtractive)";
+                }
+                field(ruleCount) {
+                    caption = "Rules Count";
+                }
+                field(bindingCount) {
+                    caption = "Active Bindings";
+                }
+                field(isActive) {
+                    caption = "Active";
+                }
+            }
+        }
+    }
+
+    actions {
+        area(Processing) {
+            action(ClonePolicyAction) {
+                caption = "Clone Policy";
+                icon = "Copy";
+                promotes = true;
+                onAction(rec, ctx) {
+                    const newCode = `${rec.code}_CUSTOM`;
+                    const res = ctx.call("SecurityManager", "ClonePolicy", {
+                        sourceCode: rec.code,
+                        newCode: newCode,
+                        newName: `${rec.name} (Customized)`
+                    });
+                    ctx.ui.message(`Policy cloned successfully as '${newCode}'.`);
+                    return res;
+                }
+            }
+        }
+    }
+}
+
+page SecurityPolicyCard for SecurityPolicy {
+    pageType = Card;
+    caption = "Security Policy Card";
+
+    layout {
+        area(Content) {
+            group(GeneralTab) {
+                caption = "General Information";
+                field(code) {
+                    caption = "Policy Code";
+                }
+                field(name) {
+                    caption = "Policy Name";
+                }
+                field(description) {
+                    caption = "Description";
+                }
+                field(origin) {
+                    caption = "Origin";
+                }
+                field(packageId) {
+                    caption = "Source Package";
+                }
+                field(isMuting) {
+                    caption = "Muting Policy (Subtractive)";
+                }
+                field(isActive) {
+                    caption = "Active Indicator";
+                }
+            }
+
+            group(RulesTab) {
+                caption = "Object Rules and Permissions";
+                part(PolicyRulesPart; SecurityPolicyRuleList) {
+                    link { policyCode = rec.code; }
+                }
+            }
+        }
+    }
+
+    actions {
+        area(Processing) {
+            action(AddRuleAction) {
+                caption = "Add Object Rule";
+                icon = "PlusCircle";
+                promotes = true;
+                onAction(rec, ctx) {
+                    const res = ctx.call("SecurityManager", "AddPolicyRule", {
+                        policyCode: rec.code,
+                        objectType: "TableData",
+                        objectName: "*",
+                        actions: "R",
+                        rowFilter: "",
+                        excludeFields: ""
+                    });
+                    ctx.ui.message("New rule placeholder created.");
+                    return res;
+                }
+            }
+        }
+    }
+}
+
+page SecurityPolicyRuleList for SecurityPolicyRule {
+    pageType = Worksheet;
+    caption = "Policy Rules";
+
+    layout {
+        area(Content) {
+            repeater(RulesRepeater) {
+                field(id) {
+                    caption = "Rule ID";
+                    editable = false;
+                }
+                field(policyCode) {
+                    caption = "Policy Code";
+                }
+                field(objectType) {
+                    caption = "Object Type";
+                }
+                field(objectName) {
+                    caption = "Object Name (* for all)";
+                }
+                field(actions) {
+                    caption = "Actions (RIMDX)";
+                }
+                field(rowFilter) {
+                    caption = "Row-Level Filter (RLS)";
+                }
+                field(excludeFields) {
+                    caption = "Excluded Fields (CLS)";
+                }
+            }
+        }
+    }
+
+    actions {
+        area(Processing) {
+            action(DeleteRuleAction) {
+                caption = "Delete Rule";
+                icon = "Trash2";
+                onAction(rec, ctx) {
+                    const res = ctx.call("SecurityManager", "RemovePolicyRule", { ruleId: rec.id });
+                    ctx.ui.message("Rule removed successfully.");
+                    return res;
+                }
+            }
+        }
+    }
+}
+
+page SecurityBindingList for SecurityBinding {
+    pageType = Worksheet;
+    cardPage = SecurityBindingCard;
+    caption = "Security Bindings (Scoped Matrix)";
+
+    layout {
+        area(Content) {
+            repeater(BindingsRepeater) {
+                field(id) {
+                    caption = "Binding ID";
+                }
+                field(tenantId) {
+                    caption = "Tenant Scope";
+                }
+                field(companyCode) {
+                    caption = "Company Scope";
+                }
+                field(subjectType) {
+                    caption = "Subject Type";
+                }
+                field(subjectId) {
+                    caption = "Subject ID";
+                }
+                field(policyCode) {
+                    caption = "Assigned Policy";
+                }
+                field(validFrom) {
+                    caption = "Valid From";
+                }
+                field(validUntil) {
+                    caption = "Valid Until";
+                }
+                field(isActive) {
+                    caption = "Active";
+                }
+            }
+        }
+    }
+
+    actions {
+        area(Processing) {
+            action(RevokeAction) {
+                caption = "Revoke Binding";
+                icon = "UserX";
+                promotes = true;
+                onAction(rec, ctx) {
+                    const res = ctx.call("SecurityManager", "RevokeBinding", { bindingId: rec.id });
+                    ctx.ui.message("Security binding revoked successfully.");
+                    return res;
+                }
+            }
+        }
+    }
+}
+
+page SecurityBindingCard for SecurityBinding {
+    pageType = Card;
+    caption = "Security Scoped Binding Card";
+
+    layout {
+        area(Content) {
+            group(ScopeTab) {
+                caption = "Scope & Target Subject";
+                field(tenantId) {
+                    caption = "Tenant ID (* for all)";
+                }
+                field(companyCode) {
+                    caption = "Company Code (* for all)";
+                }
+                field(subjectType) {
+                    caption = "Subject Type (User, UserGroup, Role)";
+                }
+                field(subjectId) {
+                    caption = "Subject Identifier";
+                }
+                field(policyCode) {
+                    caption = "Policy Code";
+                }
+            }
+
+            group(LifecycleTab) {
+                caption = "Temporal Validity & Lifecycle";
+                field(validFrom) {
+                    caption = "Valid From (PIM)";
+                }
+                field(validUntil) {
+                    caption = "Valid Until (PIM)";
+                }
+                field(isActive) {
+                    caption = "Active Indicator";
+                }
+            }
+        }
+    }
+}
+
+page EffectiveRightsInspector {
+    pageType = StandardDialog;
+    caption = "Effective Rights Inspector & Simulator";
+
+    variables {
+        username: String(50) { caption = "Target User ID"; };
+        companyCode: String(20) = "*";
+        objectType: String(30) = "TableData";
+        objectName: String(64) { caption = "Object Name"; };
+        action: String(10) = "R";
+    }
+
+    layout {
+        area(Content) {
+            group(ParametersGroup) {
+                caption = "Security Simulation Parameters";
+                field(username) {
+                    caption = "Target User ID";
+                }
+                field(companyCode) {
+                    caption = "Active Company Code (* for all)";
+                }
+                field(objectType) {
+                    caption = "Object Type (TableData, Page, Codeunit)";
+                }
+                field(objectName) {
+                    caption = "Object Name (e.g., SalesHeader, CoreSetup)";
+                }
+                field(action) {
+                    caption = "Action to Test (R, I, M, D, X)";
+                }
+            }
+        }
+    }
+
+    actions {
+        area(Processing) {
+            action(SimulateAccessAction) {
+                caption = "Simulate Access & Trace Provenance";
+                icon = "ShieldCheck";
+                promotes = true;
+                primary = true;
+                onAction(rec, ctx) {
+                    const vars = (ctx.page && ctx.page.variables) || {};
+                    const u = vars.username || (rec && rec.username);
+                    const c = vars.companyCode || (rec && rec.companyCode) || "*";
+                    const ot = vars.objectType || (rec && rec.objectType) || "TableData";
+                    const on = vars.objectName || (rec && rec.objectName);
+                    const a = vars.action || (rec && rec.action) || "R";
+
+                    if (!u || !on) {
+                        ctx.ui.message("Please enter both Target User ID and Object Name.");
+                        return { simulated: false };
+                    }
+
+                    const res = ctx.call("SecurityManager", "SimulateAccess", {
+                        username: u,
+                        companyCode: c,
+                        objectType: ot,
+                        objectName: on,
+                        action: a
+                    });
+
+                    if (res && res.allowed) {
+                        ctx.ui.message(`[ACCESS ALLOWED] ${res.reason}`);
+                    } else {
+                        ctx.ui.message(`[ACCESS DENIED] ${(res && res.reason) || "Action forbidden."}`);
+                    }
+                    return res;
+                }
+            }
+        }
+    }
+}
+
+// ----------------------------------------------------------------------------
+// 5. STANDARD SYSTEM PERMISSION SETS (Base Entitlements)
 // ----------------------------------------------------------------------------
 
 permissionset CoreAdmin {
@@ -18,6 +996,7 @@ permissionset CoreAdmin {
         User = RIMD;
         Role = RIMD;
         UserRole = RIMD;
+        UserCompanyAccess = RIMD;
         UserGroup = RIMD;
         UserGroupMember = RIMD;
         UserPersonalization = RIMD;
@@ -29,13 +1008,49 @@ permissionset CoreAdmin {
         ApiKey = RIMD;
         ExternalAuthProvider = RIMD;
         ServiceAccount = RIMD;
+        SecurityPolicy = RIMD;
+        SecurityPolicyRule = RIMD;
+        SecurityBinding = RIMD;
+        EmailSetup = RIMD;
+        EmailAccount = RIMD;
+        EmailScenarioAssignment = RIMD;
+        EmailTemplate = RIMD;
+        EmailOutbox = RIMD;
+        OnboardingSetup = RIMD;
+        OnboardingItem = RIMD;
     };
 
     execute = [
         CoreManager,
         UserManager,
         AuthManager,
-        IntegrationManager
+        IntegrationManager,
+        SecurityManager,
+        EmailManager,
+        OnboardingManager
+    ];
+}
+
+permissionset Auditor {
+    caption = "Read-only compliance auditor";
+
+    permissions = {
+        SecurityAuditLog = R;
+        UserSession = R;
+        User = R;
+        Role = R;
+        UserRole = R;
+        UserCompanyAccess = R;
+        SecurityPolicy = R;
+        SecurityPolicyRule = R;
+        SecurityBinding = R;
+        OnboardingItem = R;
+        Company = R;
+    };
+
+    execute = [
+        SecurityManager,
+        OnboardingManager
     ];
 }
 
@@ -46,6 +1061,7 @@ permissionset SecurityAdmin {
         User = RIMD;
         Role = RIMD;
         UserRole = RIMD;
+        UserCompanyAccess = RIMD;
         UserGroup = RIMD;
         UserGroupMember = RIMD;
         UserSecuritySetting = RIMD;
@@ -55,12 +1071,61 @@ permissionset SecurityAdmin {
         AuthConfiguration = RIMD;
         ApiKey = RIMD;
         ExternalAuthProvider = RIMD;
+        SecurityPolicy = RIMD;
+        SecurityPolicyRule = RIMD;
+        SecurityBinding = RIMD;
+        EmailSetup = RIMD;
+        EmailAccount = RIMD;
+        EmailScenarioAssignment = RIMD;
+        EmailTemplate = RIMD;
+        EmailOutbox = RIMD;
+        OnboardingSetup = RIMD;
+        OnboardingItem = RIMD;
     };
 
     execute = [
         UserManager,
         AuthManager,
-        IntegrationManager
+        IntegrationManager,
+        SecurityManager,
+        EmailManager,
+        OnboardingManager
+    ];
+}
+
+permissionset ADMIN {
+    caption = "System Administrator (role-matched)";
+
+    permissions = {
+        CoreSetup = RIM;
+        Company = RIMD;
+        User = RIMD;
+        Role = R;
+        UserRole = RIMD;
+        UserCompanyAccess = RIMD;
+        UserGroup = RIMD;
+        UserGroupMember = RIMD;
+        UserSession = R;
+        SecurityAuditLog = R;
+        AuthSetup = RIM;
+        EmailSetup = RIMD;
+        EmailAccount = RIMD;
+        EmailScenarioAssignment = RIMD;
+        EmailTemplate = RIMD;
+        EmailOutbox = RIMD;
+        OnboardingSetup = RIMD;
+        OnboardingItem = RIMD;
+        Currency = R;
+        CountryRegion = R;
+    };
+
+    execute = [
+        UserManager,
+        AuthManager,
+        SecurityManager,
+        EmailManager,
+        OnboardingManager,
+        CoreManager
     ];
 }
 
@@ -70,184 +1135,419 @@ permissionset CoreUser {
     permissions = {
         CoreSetup = R;
         Company = R;
+        UserCompanyAccess = R;
         Currency = R;
         CountryRegion = R;
         UserPersonalization = RIM;
+        SecurityPolicy = R;
+        SecurityPolicyRule = R;
+        SecurityBinding = R;
     };
 
     execute = [
-        CoreManager
+        CoreManager,
+        SecurityManager
     ];
 }
 
-// ----------------------------------------------------------------------------
-// 2. ROLE-CENTER NAVIGATION MENUS
-// ----------------------------------------------------------------------------
+// Session role USER is stored uppercase. A permission set applies only when its
+// name matches that role, so CoreUser alone never grants the business-user menu.
+permissionset USER {
+    caption = "Standard Core Business User";
 
-menu CorePlatformMenu {
-    caption = "Platform Administration";
-    role = "SUPER";
+    permissions = {
+        CoreSetup = R;
+        Company = R;
+        UserCompanyAccess = R;
+        Currency = R;
+        CountryRegion = R;
+        UserPersonalization = RIM;
+        SecurityPolicy = R;
+        SecurityPolicyRule = R;
+        SecurityBinding = R;
+    };
 
-    group(EnvironmentNavGroup) {
-        caption = "Environment & Setup";
-        item(CoreSetupItem) {
-            caption = "Core Platform Setup";
-            page = "CoreSetupCard";
-        }
-        item(TenantsItem) {
-            caption = "Tenants";
-            page = "TenantList";
-        }
-        item(CompaniesItem) {
-            caption = "Companies";
-            page = "CompanyList";
-        }
-    }
-
-    group(IdentityNavGroup) {
-        caption = "Identity & Security";
-        item(UsersItem) {
-            caption = "Users";
-            page = "UserList";
-        }
-        item(RolesItem) {
-            caption = "Security Roles";
-            page = "RoleList";
-        }
-        item(UserGroupsItem) {
-            caption = "User Groups";
-            page = "UserGroupList";
-        }
-        item(AuthSetupItem) {
-            caption = "Security & Password Setup";
-            page = "AuthSetupCard";
-        }
-        item(SessionsItem) {
-            caption = "Active Sessions";
-            page = "SessionList";
-        }
-        item(AuditTrailItem) {
-            caption = "Security Audit Trail";
-            page = "SecurityAuditLogList";
-        }
-    }
-
-    group(IntegrationNavGroup) {
-        caption = "Integrations & APIs";
-        item(ApiKeysItem) {
-            caption = "API Keys";
-            page = "ApiKeyList";
-        }
-        item(AuthProvidersItem) {
-            caption = "External Auth Providers";
-            page = "ExternalAuthProviderList";
-        }
-        item(ServiceAccountsItem) {
-            caption = "Service Accounts";
-            page = "ServiceAccountList";
-        }
-    }
-
-    group(LocalizationNavGroup) {
-        caption = "Regional & Localization";
-        item(CurrenciesItem) {
-            caption = "Currencies";
-            page = "CurrencyList";
-        }
-        item(CountriesItem) {
-            caption = "Countries & Regions";
-            page = "CountryRegionList";
-        }
-        item(PersonalizationsItem) {
-            caption = "User Personalizations";
-            page = "UserPersonalizationList";
-        }
-    }
+    execute = [
+        CoreManager,
+        SecurityManager
+    ];
 }
 
-menu SuperAdminMenu {
+// 6. ROLE-CENTER NAVIGATION MENUS
+// ----------------------------------------------------------------------------
+
+
+navmenu SuperAdminMenu {
     caption = "Enterprise Administration";
     role = "SUPER";
 
-    group(AdminOperations) {
-        caption = "Platform Operations";
-        item(AdminCoreSetup) {
-            caption = "System Setup";
-            page = "CoreSetupCard";
+    group(PlatformOperations) {
+        caption = "Platform";
+
+        item(SecurityAndAccess) {
+            caption = "User & Access Management";
+            icon = "ShieldCheck";
+
+            item(UsersItem) {
+                caption = "Users";
+                page = "UserList";
+                icon = "Users";
+            }
+            item(RolesItem) {
+                caption = "Roles";
+                page = "RoleList";
+                icon = "Shield";
+            }
+            item(CompanyAccessItem) {
+                caption = "Company Access";
+                page = "UserCompanyAccessList";
+                icon = "Building2";
+            }
+            item(UserGroupsItem) {
+                caption = "User Groups";
+                page = "UserGroupList";
+                icon = "Layers";
+            }
+            item(SecurityPoliciesItem) {
+                caption = "Security Policies";
+                page = "SecurityPolicyList";
+                icon = "Lock";
+            }
+            item(SecurityBindingsItem) {
+                caption = "Security Bindings";
+                page = "SecurityBindingList";
+                icon = "Key";
+            }
+            item(RightsSimulatorItem) {
+                caption = "Rights Simulator";
+                page = "EffectiveRightsInspector";
+                icon = "Sliders";
+            }
+            item(ActiveSessionsItem) {
+                caption = "Active Sessions";
+                page = "SessionList";
+                icon = "Activity";
+            }
+            item(AuditTrailItem) {
+                caption = "Audit Trail";
+                page = "SecurityAuditLogList";
+                icon = "FileText";
+            }
         }
-        item(AdminTenants) {
-            caption = "Tenants";
-            page = "TenantList";
+
+        item(TenancyAndSetup) {
+            caption = "Tenancy & Setup";
+            icon = "Building2";
+
+            item(CoreSetupItem) {
+                caption = "System Setup";
+                page = "CoreSetupCard";
+                icon = "Settings";
+            }
+            item(AssistedSetupItem) {
+                caption = "Get Started";
+                page = "AssistedSetupChecklist";
+                icon = "ListChecks";
+            }
+            item(GuidedInviteItem) {
+                caption = "Guided Invite";
+                page = "GuidedInviteAdmin";
+                icon = "UserPlus";
+            }
+            item(OnboardingSetupItem) {
+                caption = "Onboarding Gates";
+                page = "OnboardingSetupCard";
+                icon = "ShieldCheck";
+            }
+            item(TenantsItem) {
+                caption = "Tenants";
+                page = "TenantList";
+                icon = "Layers";
+            }
+            item(CompaniesItem) {
+                caption = "Companies";
+                page = "CompanyList";
+                icon = "Building2";
+            }
+            item(AddCompanyWizardItem) {
+                caption = "Add Company";
+                page = "CreateCompanyWizard";
+                icon = "Plus";
+            }
+            item(CurrenciesItem) {
+                caption = "Currencies";
+                page = "CurrencyList";
+                icon = "Coins";
+            }
+            item(CountriesItem) {
+                caption = "Countries & Regions";
+                page = "CountryRegionList";
+                icon = "Globe";
+            }
+            item(PersonalizationItem) {
+                caption = "User Personalization";
+                page = "UserPersonalizationList";
+                icon = "UserCheck";
+            }
+            item(AuthSetupItem) {
+                caption = "Authentication Setup";
+                page = "AuthSetupCard";
+                icon = "Shield";
+            }
         }
-        item(AdminCompanies) {
-            caption = "Companies";
-            page = "CompanyList";
+
+        item(IntegrationsAndApi) {
+            caption = "Integrations & APIs";
+            icon = "Code2";
+
+            item(ApiKeysItem) {
+                caption = "API Keys";
+                page = "ApiKeyList";
+                icon = "Key";
+            }
+            item(ExternalAuthItem) {
+                caption = "External Auth Providers";
+                page = "ExternalAuthProviderList";
+                icon = "Globe";
+            }
+            item(ServiceAccountsItem) {
+                caption = "Service Accounts";
+                page = "ServiceAccountList";
+                icon = "Bot";
+            }
+            item(EmailSetupItem) {
+                caption = "Email Setup";
+                page = "EmailSetupCard";
+                icon = "Mail";
+            }
+            item(EmailAccountsItem) {
+                caption = "Email Accounts";
+                page = "EmailAccountList";
+                icon = "Inbox";
+            }
+            item(EmailScenariosItem) {
+                caption = "Email Scenarios";
+                page = "EmailScenarioList";
+                icon = "GitBranch";
+            }
+            item(EmailTemplatesItem) {
+                caption = "Email Templates";
+                page = "EmailTemplateList";
+                icon = "FileText";
+            }
+            item(EmailOutboxItem) {
+                caption = "Email Outbox";
+                page = "EmailOutboxList";
+                icon = "Send";
+            }
         }
-        item(AdminUsers) {
-            caption = "User Accounts";
-            page = "UserList";
+    }
+
+    group(UserMenu) {
+        caption = "User Profile Actions";
+
+        item(DevStudioUserAction) {
+            caption = "Dev Studio";
+            icon = "Code2";
+            action = "/studio";
+            target_type = "external";
         }
-        item(AdminRoles) {
-            caption = "Roles & Access Control";
-            page = "RoleList";
-        }
-        item(AdminUserGroups) {
-            caption = "User Groups";
-            page = "UserGroupList";
-        }
-        item(AdminAuthSetup) {
-            caption = "Authentication Policies";
-            page = "AuthSetupCard";
-        }
-        item(AdminAuditLogs) {
-            caption = "Security Audit Log";
-            page = "SecurityAuditLogList";
-        }
-        item(AdminApiKeys) {
-            caption = "API Keys";
-            page = "ApiKeyList";
+        item(UserPersonalizationAction) {
+            caption = "Personalization";
+            icon = "Settings";
+            page = "UserPersonalizationCard";
         }
     }
 }
 
-menu SystemAdminMenu {
+navmenu SystemAdminMenu {
     caption = "System Administration";
     role = "ADMIN";
 
-    group(SysAdminManagement) {
-        caption = "User & Access Management";
-        item(SysUsers) {
-            caption = "Users";
-            page = "UserList";
+    group(PlatformOperations) {
+        caption = "Platform";
+
+        item(SecurityAndAccess) {
+            caption = "User & Access Management";
+            icon = "ShieldCheck";
+
+            item(GetStartedAdminItem) {
+                caption = "Get Started";
+                page = "AssistedSetupChecklist";
+                icon = "ListChecks";
+            }
+            item(GuidedInviteAdminItem) {
+                caption = "Guided Invite";
+                page = "GuidedInviteAdmin";
+                icon = "UserPlus";
+            }
+            item(UsersItem) {
+                caption = "Users";
+                page = "UserList";
+                icon = "Users";
+            }
+            item(RolesItem) {
+                caption = "Roles";
+                page = "RoleList";
+                icon = "Shield";
+            }
+            item(CompanyAccessItem) {
+                caption = "Company Access";
+                page = "UserCompanyAccessList";
+                icon = "Building2";
+            }
+            item(UserGroupsItem) {
+                caption = "User Groups";
+                page = "UserGroupList";
+                icon = "Layers";
+            }
+            item(SecurityPoliciesItem) {
+                caption = "Security Policies";
+                page = "SecurityPolicyList";
+                icon = "Lock";
+            }
+            item(SecurityBindingsItem) {
+                caption = "Security Bindings";
+                page = "SecurityBindingList";
+                icon = "Key";
+            }
+            item(RightsSimulatorItem) {
+                caption = "Rights Simulator";
+                page = "EffectiveRightsInspector";
+                icon = "Sliders";
+            }
+            item(ActiveSessionsItem) {
+                caption = "Active Sessions";
+                page = "SessionList";
+                icon = "Activity";
+            }
+            item(AuditTrailItem) {
+                caption = "Audit Trail";
+                page = "SecurityAuditLogList";
+                icon = "FileText";
+            }
         }
-        item(SysRoles) {
-            caption = "Roles";
-            page = "RoleList";
+
+        item(TenancyAndSetup) {
+            caption = "Tenancy & Setup";
+            icon = "Building2";
+
+            item(CoreSetupItem) {
+                caption = "System Setup";
+                page = "CoreSetupCard";
+                icon = "Settings";
+            }
+            item(CompaniesItem) {
+                caption = "Companies";
+                page = "CompanyList";
+                icon = "Building2";
+            }
+            item(PersonalizationItem) {
+                caption = "User Personalization";
+                page = "UserPersonalizationList";
+                icon = "UserCheck";
+            }
+            item(EmailSetupItem) {
+                caption = "Email Setup";
+                page = "EmailSetupCard";
+                icon = "Mail";
+            }
+            item(EmailAccountsItem) {
+                caption = "Email Accounts";
+                page = "EmailAccountList";
+                icon = "Inbox";
+            }
+            item(EmailTemplatesItem) {
+                caption = "Email Templates";
+                page = "EmailTemplateList";
+                icon = "FileText";
+            }
+            item(EmailOutboxItem) {
+                caption = "Email Outbox";
+                page = "EmailOutboxList";
+                icon = "Send";
+            }
         }
-        item(SysUserGroups) {
-            caption = "User Groups";
-            page = "UserGroupList";
-        }
-        item(SysSessions) {
-            caption = "Active Sessions";
-            page = "SessionList";
-        }
-        item(SysAudit) {
-            caption = "Audit Trail";
-            page = "SecurityAuditLogList";
+    }
+
+    group(UserMenu) {
+        caption = "User Profile Actions";
+
+        item(UserPersonalizationAction) {
+            caption = "Personalization";
+            icon = "Settings";
+            page = "UserPersonalizationCard";
         }
     }
 }
 
-menu BusinessUserMenu {
+navmenu BusinessUserMenu {
     caption = "Workspace";
     role = "User";
+
+    group(Operations) {
+        caption = "Operations";
+        item(Companies) {
+            caption = "Companies";
+            icon = "Building2";
+            page = "CompanyList";
+        }
+        item(Currencies) {
+            caption = "Currencies";
+            icon = "Coins";
+            page = "CurrencyList";
+        }
+        item(Countries) {
+            caption = "Countries & Regions";
+            icon = "Globe";
+            page = "CountryRegionList";
+        }
+    }
 
     group(UserPreferences) {
         caption = "My Workspace";
         item(MyPersonalization) {
             caption = "Personalization";
             page = "UserPersonalizationCard";
+        }
+    }
+
+    group(UserMenu) {
+        caption = "User Profile Actions";
+
+        item(UserPersonalizationAction) {
+            caption = "Personalization";
+            icon = "Settings";
+            page = "UserPersonalizationCard";
+        }
+    }
+}
+
+navmenu AuditorMenu {
+    caption = "Compliance";
+    role = "AUDITOR";
+
+    group(Audit) {
+        caption = "Audit & Rights";
+        item(AuditTrailAuditor) {
+            caption = "Audit Trail";
+            page = "SecurityAuditLogList";
+            icon = "FileText";
+        }
+        item(RightsSimAuditor) {
+            caption = "Rights Simulator";
+            page = "EffectiveRightsInspector";
+            icon = "Sliders";
+        }
+        item(SessionsAuditor) {
+            caption = "Active Sessions";
+            page = "SessionList";
+            icon = "Activity";
+        }
+        item(AuditorChecklist) {
+            caption = "Auditor Walkthrough";
+            page = "AssistedSetupChecklist";
+            icon = "ListChecks";
         }
     }
 }

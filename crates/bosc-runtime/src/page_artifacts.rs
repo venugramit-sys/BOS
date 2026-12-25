@@ -87,12 +87,15 @@ pub struct ManifestPage {
     pub file: String,
     pub url: String,
     pub hash: String,
+    pub integrity: String,
     pub page_type: PageType,
     pub caption: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_table: Option<String>,
     pub errors: usize,
     pub warnings: usize,
+    #[serde(default)]
+    pub public_access: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -285,7 +288,10 @@ pub async fn load_catalog(pool: &PgPool) -> Result<CatalogSnapshot, PageServiceE
         page_extensions: Vec::new(),
         menus: Vec::new(),
         reports: Vec::new(),
+        report_extensions: Vec::new(),
         custom_metadata: Vec::new(),
+        jobs: Vec::new(),
+        wasm_plugins: Vec::new(),
         diagnostics: Vec::new(),
     };
     let mut errors = Vec::new();
@@ -378,6 +384,8 @@ pub async fn load_catalog(pool: &PgPool) -> Result<CatalogSnapshot, PageServiceE
                     is_exposed: false,
                     is_transactional: false,
                     is_pushdown: false,
+                    is_wasm: false,
+                    wasm_bytes: None,
                     execution_mode: None,
                     max_fuel: None,
                     methods: Vec::new(),
@@ -490,6 +498,27 @@ impl PageService {
     /// Current manifest as (etag, JSON bytes).
     pub fn manifest(&self) -> Option<(String, Arc<Vec<u8>>)> {
         self.state.load().as_ref().map(|s| (s.manifest.etag.clone(), s.manifest_json.clone()))
+    }
+
+    /// Manifest limited to pages an anonymous caller may load (sign-in and similar).
+    pub fn public_manifest(&self) -> Option<(String, Vec<u8>)> {
+        let state = self.state.load_full()?;
+        let mut manifest = state.manifest.clone();
+        manifest.pages.retain(|name, entry| entry.public_access || crate::capability::is_public_page_name(name));
+        manifest.catalog_errors.clear();
+        manifest.etag = format!("{}-public", state.manifest.etag);
+        let bytes = serde_json::to_vec(&manifest).unwrap_or_default();
+        Some((manifest.etag, bytes))
+    }
+
+    /// True if a page is explicitly declared `publicAccess = true` or matches legacy public login names.
+    pub fn is_public_page(&self, name: &str) -> bool {
+        crate::capability::is_public_page_name(name)
+            || self.page(name).is_some_and(|e| e.merged.public_access)
+    }
+
+    pub fn page_by_file(&self, file: &str) -> Option<Arc<PageEntry>> {
+        self.state.load().as_ref().and_then(|s| s.by_file.get(file).cloned())
     }
 
     /// Base (unmerged) page and its extensions in merge order, for designer previews.
@@ -607,11 +636,13 @@ impl PageService {
                     url: format!("{ARTIFACT_ROUTE}/{db_key}/{file}"),
                     file: file.clone(),
                     hash: hash.clone(),
+                    integrity: format!("sha256-{hash}"),
                     page_type: result.page.page_type,
                     caption: result.page.caption.clone(),
                     source_table: result.page.source_table.clone(),
                     errors: count(PageDiagnosticSeverity::Error),
                     warnings: count(PageDiagnosticSeverity::Warning),
+                    public_access: merged.public_access,
                 },
             );
             let entry = Arc::new(PageEntry {
@@ -719,7 +750,7 @@ impl PageService {
             state.entries.values().filter(|e| !self.db_dir(&state.db_key).join(&e.file).is_file()).cloned().collect();
         let rank = |t: PageType| match t {
             PageType::RoleCenter => 0,
-            PageType::List => 1,
+            PageType::List | PageType::Worksheet => 1,
             PageType::Card | PageType::Document => 2,
             _ => 3,
         };
@@ -736,6 +767,25 @@ impl PageService {
             }
         }
         failures
+    }
+
+    /// Deletes the compiled module for one page immediately. Refresh drops it from the manifest.
+    pub fn remove_page_artifact(&self, page_name: &str) {
+        let Some(state) = self.state.load_full() else { return };
+        let stem = safe_file_stem(page_name);
+        let dir = self.db_dir(&state.db_key);
+        if let Some(entry) = state.entries.get(page_name) {
+            let _ = std::fs::remove_file(dir.join(&entry.file));
+        }
+        if let Ok(files) = std::fs::read_dir(&dir) {
+            let prefix = format!("{stem}.");
+            for file in files.flatten() {
+                let name = file.file_name().to_string_lossy().to_string();
+                if name.starts_with(&prefix) && name.ends_with(".js") && is_valid_artifact_name(&name) {
+                    let _ = std::fs::remove_file(file.path());
+                }
+            }
+        }
     }
 
     /// Deletes artifacts no manifest references that are older than a day, and expired previews.
@@ -912,6 +962,16 @@ pub fn find_page_script(entry: &PageEntry, reference: &str) -> Result<PageScript
             .iter()
             .find(|a| a.name.eq_ignore_ascii_case(name))
             .and_then(|a| a.script.clone())
+            .or_else(|| {
+                if name.eq_ignore_ascii_case("signin") || name.eq_ignore_ascii_case("login") {
+                    page.actions
+                        .iter()
+                        .find(|a| a.name.eq_ignore_ascii_case("login") || a.name.eq_ignore_ascii_case("signin"))
+                        .and_then(|a| a.script.clone())
+                } else {
+                    None
+                }
+            })
             .ok_or_else(missing)?,
         ["control", control, trigger] => find_control(&page.controls, control)
             .and_then(|c| c.triggers.iter().find(|t| t.name.eq_ignore_ascii_case(trigger)))
@@ -922,6 +982,22 @@ pub fn find_page_script(entry: &PageEntry, reference: &str) -> Result<PageScript
             .iter()
             .find(|t| t.name.eq_ignore_ascii_case(trigger))
             .and_then(|t| t.script.clone())
+            .or_else(|| {
+                page.actions
+                    .iter()
+                    .find(|a| a.name.eq_ignore_ascii_case(trigger))
+                    .and_then(|a| a.script.clone())
+            })
+            .or_else(|| {
+                if trigger.eq_ignore_ascii_case("signin") || trigger.eq_ignore_ascii_case("login") {
+                    page.actions
+                        .iter()
+                        .find(|a| a.name.eq_ignore_ascii_case("login") || a.name.eq_ignore_ascii_case("signin"))
+                        .and_then(|a| a.script.clone())
+                } else {
+                    None
+                }
+            })
             .ok_or_else(missing)?,
         _ => return Err(PageServiceError::BadRequest(format!("'{reference}' is not a page trigger reference"))),
     };
@@ -937,6 +1013,7 @@ pub fn wrap_page_script(page: &str, trigger: &str, variables: &serde_json::Value
     let lit = |v: &serde_json::Value| v.to_string().replace("</", "<\\/");
     format!(
         "ctx.page = {{ name: {name}, trigger: {trigger}, variables: {vars} }};\n\
+         const vars = (ctx.page && ctx.page.variables) || {{}};\n\
          const __bosPageResult = (() => {{\n{body}\n}})();\n\
          rec._page_variables = ctx.page.variables;\n\
          rec._ui_directives = ctx.ui.getDirectives();\n\

@@ -1,0 +1,131 @@
+// ============================================================================
+// BOS Report Samples: demo seed for TaxInvoiceSample
+// ============================================================================
+
+codeunit SampleInvoiceSeed {
+    procedure SeedDemo() {
+        let setup = null;
+        try {
+            setup = SampleInvoiceSetup.get("PRIMARY");
+        } catch (e) {}
+        if (!setup) {
+            SampleInvoiceSetup.insert({
+                primaryKeyCode: "PRIMARY",
+                demoNote: "Seeded INV-1001 for TaxInvoiceSample demo.",
+                defaultPlaceOfSupply: "Maharashtra"
+            });
+        } else {
+            SampleInvoiceSetup.update("PRIMARY", {
+                demoNote: "Seeded INV-1001 for TaxInvoiceSample demo.",
+                defaultPlaceOfSupply: setup.defaultPlaceOfSupply || "Maharashtra"
+            });
+        }
+
+        const taxable = ctx.decimal("10000.00");
+        const cgst = ctx.decimal("900.00");
+        const sgst = ctx.decimal("900.00");
+        const igst = ctx.decimal("0.00");
+        const grand = taxable.add(cgst).add(sgst).add(igst);
+
+        let header = null;
+        try {
+            header = SampleInvoiceHeader.get("INV-1001");
+        } catch (e) {}
+        if (!header) {
+            SampleInvoiceHeader.insert({
+                no: "INV-1001",
+                billToName: "Acme Retail Pvt Ltd",
+                gstin: "27AABCU9603R1ZM",
+                invoiceDate: "2026-04-01",
+                placeOfSupply: "Maharashtra",
+                taxableAmount: taxable.toString(),
+                cgstAmount: cgst.toString(),
+                sgstAmount: sgst.toString(),
+                igstAmount: igst.toString(),
+                grandTotal: grand.toString(),
+                amountInWords: "Rupees Eleven Thousand Eight Hundred Only"
+            });
+        }
+
+        const existingLines = SampleInvoiceLine.findMany({
+            where: { invoiceNo: "INV-1001" },
+            take: 10
+        }) || [];
+        if (existingLines.length === 0) {
+            const qty1 = ctx.decimal("10.00");
+            const rate1 = ctx.decimal("600.00");
+            const amt1 = qty1.mul(rate1);
+            const qty2 = ctx.decimal("5.00");
+            const rate2 = ctx.decimal("800.00");
+            const amt2 = qty2.mul(rate2);
+
+            SampleInvoiceLine.insert({
+                invoiceNo: "INV-1001",
+                lineNo: 10000,
+                description: "Cotton Fabric Roll",
+                hsn: "5208",
+                qty: qty1.toString(),
+                rate: rate1.toString(),
+                amount: amt1.toString()
+            });
+            SampleInvoiceLine.insert({
+                invoiceNo: "INV-1001",
+                lineNo: 20000,
+                description: "Packaging Carton",
+                hsn: "4819",
+                qty: qty2.toString(),
+                rate: rate2.toString(),
+                amount: amt2.toString()
+            });
+        }
+
+        // Register lines for SalesRegisterSample (two customers)
+        const existingReg = SampleRegisterLine.findMany({ take: 1 }) || [];
+        if (existingReg.length === 0) {
+            const rows = [
+                {
+                    customerName: "Acme Retail Pvt Ltd",
+                    invoiceNo: "INV-1001",
+                    invoiceDate: "2026-04-01",
+                    hsn: "5208",
+                    taxableAmount: "6000.00",
+                    taxAmount: "1080.00",
+                    lineAmount: "7080.00"
+                },
+                {
+                    customerName: "Acme Retail Pvt Ltd",
+                    invoiceNo: "INV-1001",
+                    invoiceDate: "2026-04-01",
+                    hsn: "4819",
+                    taxableAmount: "4000.00",
+                    taxAmount: "720.00",
+                    lineAmount: "4720.00"
+                },
+                {
+                    customerName: "Beta Traders LLP",
+                    invoiceNo: "INV-1002",
+                    invoiceDate: "2026-04-02",
+                    hsn: "5208",
+                    taxableAmount: "2500.00",
+                    taxAmount: "450.00",
+                    lineAmount: "2950.00"
+                },
+                {
+                    customerName: "Beta Traders LLP",
+                    invoiceNo: "INV-1003",
+                    invoiceDate: "2026-04-03",
+                    hsn: "6109",
+                    taxableAmount: "1800.00",
+                    taxAmount: "324.00",
+                    lineAmount: "2124.00"
+                }
+            ];
+            for (const row of rows) {
+                SampleRegisterLine.insert(row);
+            }
+        }
+
+        ctx.ui.notify("success", "Sample invoice INV-1001 and SalesRegisterSample lines ready.");
+        return { invoiceNo: "INV-1001", grandTotal: grand.toString() };
+    }
+}

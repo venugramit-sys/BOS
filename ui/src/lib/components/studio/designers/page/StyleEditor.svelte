@@ -15,7 +15,7 @@
   import IconPicker from "./IconPicker.svelte";
   import BoxModelEditor from "./BoxModelEditor.svelte";
   import TypographyEditor from "./TypographyEditor.svelte";
-  import Icon from "$lib/page-kit/Icon.svelte";
+  import Icon from "$lib/bos-ui/page-kit/Icon.svelte";
 
   /**
    * @type {{
@@ -641,7 +641,7 @@
                   style={`background: ${swatch(token)};`}
                   title={token}
                   onclick={() => onSet("iconColor", token)}
-                />
+                ></button>
               {/each}
             </div>
             <div class="flex items-center gap-1.5">

@@ -1,0 +1,439 @@
+// =============================================================================
+// BOS Fresh Supply Package: 04_packing_dispatch_and_weighing.bos
+// Target: Catch-Weight Scale Packing, Crate Tare Deduction, Dispatch & Delivery
+// =============================================================================
+
+// -----------------------------------------------------------------------------
+// 1. Dispatch Challan Header & Lines
+// -----------------------------------------------------------------------------
+
+table DispatchChallanHeader {
+    caption = "Dispatch Delivery Challan";
+
+    challanNo: String(20) {
+        caption = "Challan No.";
+    };
+    orderNo: String(20) {
+        caption = "Order No.";
+        relation = RestaurantOrderHeader.orderNo;
+    };
+    customerNo: String(20) {
+        caption = "Restaurant Code";
+        relation = RestaurantCustomer.customerNo;
+    };
+    deliveryDate: Date {
+        caption = "Delivery Date";
+    };
+    deliveryRoute: String(50) {
+        caption = "Delivery Route";
+    };
+    vehicleNumber: String(30) {
+        caption = "Delivery Vehicle / Tempo No.";
+        default = "Tempo-01";
+    };
+    cratesDeliveredCount: Integer {
+        caption = "Plastic Crates Delivered";
+        default = 0;
+    };
+    cratesReturnedCount: Integer {
+        caption = "Plastic Crates Collected Back";
+        default = 0;
+    };
+    status: String(30) {
+        caption = "Challan Status";
+        default = "Staging";
+    };
+    totalNetWeightKg: Decimal {
+        caption = "Total Delivered Net Weight (KG)";
+        default = 0.00;
+    };
+    totalBilledAmount: Decimal {
+        caption = "Total Billed Amount (INR)";
+        default = 0.00;
+    };
+    dynamicUpiPayload: String(250) {
+        caption = "NPCI Dynamic UPI QR Link";
+    };
+    chefSignoffName: String(80) {
+        caption = "Kitchen Executive Receiving Signature / Name";
+    };
+    deliveredAt: DateTime {
+        caption = "Timestamp of Kitchen Handover";
+    };
+
+    calcTotalDeliveredKg: Decimal {
+        caption = "Sum of Net Weight (KG)";
+        calcFormula = sum(DispatchChallanLine.deliveredNetWeightKg where (challanNo == challanNo));
+    };
+    calcTotalLineAmount: Decimal {
+        caption = "Sum of Line Amount (INR)";
+        calcFormula = sum(DispatchChallanLine.lineAmount where (challanNo == challanNo));
+    };
+
+    primaryKey(challanNo);
+    fieldgroup DropDown(challanNo, customerNo, deliveryDate, status);
+    fieldgroup Brick(challanNo, customerNo, deliveryDate, totalBilledAmount);
+}
+
+table DispatchChallanLine {
+    caption = "Dispatch Challan Line";
+
+    challanNo: String(20) {
+        caption = "Challan No.";
+        relation = DispatchChallanHeader.challanNo;
+    };
+    lineNo: Integer {
+        caption = "Line No.";
+    };
+    itemNo: String(20) {
+        caption = "Produce Code";
+        relation = ProduceItem.itemNo;
+    };
+    itemDescription: String(100) {
+        caption = "Produce Name";
+    };
+    orderedQty: Decimal {
+        caption = "Ordered Quantity";
+        default = 0.00;
+    };
+    crateTareKg: Decimal {
+        caption = "Crate Tare Weight (KG)";
+        default = 1.850;
+    };
+    scaleGrossWeightKg: Decimal {
+        caption = "Gross Scale Weight (KG)";
+        default = 0.00;
+    };
+    deliveredNetWeightKg: Decimal {
+        caption = "Delivered Net Weight (KG)";
+        default = 0.00;
+    };
+    unitPrice: Decimal {
+        caption = "Delivered Rate (₹/KG)";
+        default = 0.00;
+    };
+    rejectedQtyKg: Decimal {
+        caption = "Rejected at Kitchen (KG)";
+        default = 0.00;
+    };
+    rejectionReason: Enum(RejectionReason) {
+        caption = "Kitchen Rejection Reason";
+        default = "None";
+    };
+    netBillableWeightKg: Decimal {
+        caption = "Net Billable Weight (KG)";
+        default = 0.00;
+    };
+    lineAmount: Decimal {
+        caption = "Line Amount (INR)";
+        default = 0.00;
+    };
+
+    primaryKey(challanNo, lineNo);
+    fieldgroup DropDown(challanNo, lineNo, itemNo, deliveredNetWeightKg);
+}
+
+tablelogic DispatchChallanLineLogic for DispatchChallanLine {
+    validate scaleGrossWeightKg(val) {
+        if (val !== undefined && val !== null && Number(val) < 0) {
+            throw new Error("Gross scale weight cannot be negative.");
+        }
+    }
+
+    validate rejectedQtyKg(val) {
+        if (val !== undefined && val !== null && Number(val) < 0) {
+            throw new Error("Rejected quantity cannot be negative.");
+        }
+    }
+
+    onInsert(rec, ctx) {
+        if (!rec.lineNo) {
+            const topLines = DispatchChallanLine.findMany({
+                where: { challanNo: rec.challanNo },
+                orderBy: { lineNo: "desc" },
+                take: 1,
+                select: ["lineNo"]
+            }) || [];
+            const maxLine = topLines.length > 0 ? (Number(topLines[0].lineNo) || 0) : 0;
+            rec.lineNo = maxLine + 1000;
+        }
+
+        const gross = ctx.decimal(rec.scaleGrossWeightKg || 0);
+        const tare = ctx.decimal(rec.crateTareKg || 0);
+        let net = gross.gt(tare) ? gross.sub(tare) : ctx.decimal(0);
+        rec.deliveredNetWeightKg = net.round(3).toString();
+
+        const rejected = ctx.decimal(rec.rejectedQtyKg || 0);
+        const billable = net.gt(rejected) ? net.sub(rejected) : ctx.decimal(0);
+        rec.netBillableWeightKg = billable.round(3).toString();
+        rec.lineAmount = billable.mul(ctx.decimal(rec.unitPrice || 0)).round(2).toString();
+    }
+
+    onModify(rec, xRec, ctx) {
+        const gross = ctx.decimal(rec.scaleGrossWeightKg || 0);
+        const tare = ctx.decimal(rec.crateTareKg || 0);
+        let net = gross.gt(tare) ? gross.sub(tare) : ctx.decimal(0);
+        rec.deliveredNetWeightKg = net.round(3).toString();
+
+        const rejected = ctx.decimal(rec.rejectedQtyKg || 0);
+        const billable = net.gt(rejected) ? net.sub(rejected) : ctx.decimal(0);
+        rec.netBillableWeightKg = billable.round(3).toString();
+        rec.lineAmount = billable.mul(ctx.decimal(rec.unitPrice || 0)).round(2).toString();
+    }
+}
+
+// -----------------------------------------------------------------------------
+// 2. Codeunit: DispatchAndDeliveryEngine
+// -----------------------------------------------------------------------------
+
+codeunit DispatchAndDeliveryEngine {
+    GenerateChallanFromOrder(orderNo: string): any {
+        // Enforce DBI-06 deterministic lock ordering: Header first before child lines
+        const order = RestaurantOrderHeader.lockRequired(orderNo, "Order not found: " + orderNo);
+        const customer = RestaurantCustomer.require(order.customerNo, "Customer not found: " + order.customerNo);
+        const setup = FreshSupplySetup.require("PRIMARY", "Platform setup missing.");
+
+        const challanId = "DC-" + orderNo;
+        const challanHeader = DispatchChallanHeader.insert({
+            challanNo: challanId,
+            orderNo: orderNo,
+            customerNo: order.customerNo,
+            deliveryDate: order.deliveryDate,
+            deliveryRoute: customer.deliveryRoute || "Route-Default",
+            vehicleNumber: "Tempo-01",
+            cratesDeliveredCount: 0,
+            cratesReturnedCount: 0,
+            status: "Weighed",
+            totalNetWeightKg: 0,
+            totalBilledAmount: 0,
+            dynamicUpiPayload: "",
+            chefSignoffName: ""
+        });
+
+        const orderLines = RestaurantOrderLine.findMany({
+            where: { orderNo: orderNo },
+            orderBy: { lineNo: "asc" }
+        }) || [];
+
+        let totalChallanAmount = ctx.decimal(0);
+        let totalChallanNetWeight = ctx.decimal(0);
+
+        for (let i = 0; i < orderLines.length; i++) {
+            const ol = orderLines[i];
+            const produce = ProduceItem.findFirst({ where: { itemNo: ol.itemNo } });
+            const tare = produce && produce.standardCrateTareKg ? ctx.decimal(produce.standardCrateTareKg) : ctx.decimal(1.850);
+            const netWeight = ctx.decimal(ol.estimatedNetWeightKg || ol.orderedQuantity || 0);
+            const grossWeight = netWeight.add(tare);
+
+            // Fetch dynamic price calculated for that day
+            let unitRate = ctx.decimal(ol.unitPrice || 0);
+            if (unitRate.lte(0)) {
+                try {
+                    const priceRes = ctx.call("DailyPricingEngine", "CalculatePrice", {
+                        itemNo: ol.itemNo,
+                        customerNo: order.customerNo,
+                        targetDate: String(order.deliveryDate)
+                    });
+                    unitRate = ctx.decimal(priceRes);
+                } catch (e) {
+                    unitRate = ctx.decimal(50.0); // fallback safe rate
+                }
+            }
+
+            const lineAmt = netWeight.mul(unitRate).round(2);
+            totalChallanAmount = totalChallanAmount.add(lineAmt);
+            totalChallanNetWeight = totalChallanNetWeight.add(netWeight);
+
+            DispatchChallanLine.insert({
+                challanNo: challanId,
+                lineNo: (i + 1) * 1000,
+                itemNo: ol.itemNo,
+                itemDescription: ol.itemDescription,
+                orderedQty: ol.orderedQuantity,
+                crateTareKg: tare.toString(),
+                scaleGrossWeightKg: grossWeight.round(3).toString(),
+                deliveredNetWeightKg: netWeight.round(3).toString(),
+                unitPrice: unitRate.toString(),
+                rejectedQtyKg: 0,
+                rejectionReason: "None",
+                netBillableWeightKg: netWeight.round(3).toString(),
+                lineAmount: lineAmt.toString()
+            });
+
+            ol.isDelivered = true;
+            RestaurantOrderLine.modify(ol);
+        }
+
+        challanHeader.totalNetWeightKg = totalChallanNetWeight.round(3).toString();
+        challanHeader.totalBilledAmount = totalChallanAmount.round(2).toString();
+        DispatchChallanHeader.modify(challanHeader);
+
+        order.status = "Packing";
+        RestaurantOrderHeader.modify(order);
+
+        ctx.ui.message("Challan " + challanId + " generated with " + orderLines.length + " produce lines.");
+        return challanHeader;
+    }
+
+    ProcessDeliveryHandover(challanNo: string, cratesDelivered: number, cratesReturned: number, chefSignoffName: string): any {
+        const challan = DispatchChallanHeader.lockRequired(challanNo, "Challan not found: " + challanNo);
+        const setup = FreshSupplySetup.require("PRIMARY", "Platform setup missing.");
+
+        challan.cratesDeliveredCount = cratesDelivered || 0;
+        challan.cratesReturnedCount = cratesReturned || 0;
+        challan.chefSignoffName = chefSignoffName || "Kitchen Manager";
+        challan.status = "Delivered";
+
+        // Generate dynamic NPCI Bharat UPI QR string
+        if (setup.enableDynamicUpiQr) {
+            const vpa = setup.upiVpaAddress || "freshproduce@icici";
+            const payee = encodeURIComponent(setup.upiPayeeName || "Fresh Produce Enterprise");
+            const amt = challan.totalBilledAmount || "0.00";
+            challan.dynamicUpiPayload = "upi://pay?pa=" + vpa + "&pn=" + payee + "&am=" + amt + "&tr=" + challanNo + "&cu=INR";
+        }
+
+        DispatchChallanHeader.modify(challan);
+
+        // Update matching order header
+        if (challan.orderNo) {
+            const order = RestaurantOrderHeader.findFirst({ where: { orderNo: challan.orderNo } });
+            if (order) {
+                order.status = "Delivered";
+                RestaurantOrderHeader.modify(order);
+            }
+        }
+
+        ctx.ui.message("Delivery handover confirmed for challan " + challanNo);
+        return challan;
+    }
+}
+
+// -----------------------------------------------------------------------------
+// 3. UI Pages: Packing Worksheet & Dispatch Document
+// -----------------------------------------------------------------------------
+
+page DispatchChallanSubform for DispatchChallanLine {
+    pageType = ListPart;
+    caption = "Challan Weighing Lines";
+
+    layout {
+        area(Content) {
+            repeater(Lines) {
+                field(lineNo) { editable = false; }
+                field(itemNo) { editable = false; }
+                field(itemDescription) { editable = false; }
+                field(orderedQty) { editable = false; }
+                field(crateTareKg) { caption = "Tare (KG)"; }
+                field(scaleGrossWeightKg) { caption = "Gross (KG)"; }
+                field(deliveredNetWeightKg) { caption = "Delivered Net (KG)"; editable = false; }
+                field(unitPrice) { caption = "Rate (₹)"; }
+                field(rejectedQtyKg) { caption = "Rejected (KG)"; }
+                field(rejectionReason);
+                field(netBillableWeightKg) { caption = "Billable Net (KG)"; editable = false; }
+                field(lineAmount) { caption = "Amount (₹)"; editable = false; }
+            }
+        }
+    }
+}
+
+page DispatchChallanDocument for DispatchChallanHeader {
+    pageType = Document;
+    caption = "Dispatch & Delivery Challan";
+
+    layout {
+        area(Content) {
+            group(General) {
+                caption = "Delivery Info";
+                field(challanNo) { required = true; }
+                field(orderNo);
+                field(customerNo);
+                field(deliveryDate);
+                field(deliveryRoute);
+                field(vehicleNumber);
+                field(status) { editable = false; }
+            }
+            group(Lines) {
+                caption = "Produce Items & Catch-Weight Scales";
+                part(ChallanLines; DispatchChallanSubform) {
+                    link { challanNo = rec.challanNo; }
+                }
+            }
+            group(CratesAndSettlement) {
+                caption = "Crate Custody & Payment QR";
+                field(cratesDeliveredCount);
+                field(cratesReturnedCount);
+                field(chefSignoffName);
+                field(totalNetWeightKg) { editable = false; }
+                field(totalBilledAmount) { editable = false; }
+                field(dynamicUpiPayload) { editable = false; }
+            }
+        }
+    }
+
+    actions {
+        area(Processing) {
+            action(ConfirmHandover) {
+                caption = "Confirm Delivery Handover";
+                icon = "Truck";
+                primary = true;
+                onAction(rec, ctx) {
+                    ctx.call("DispatchAndDeliveryEngine", "ProcessDeliveryHandover", {
+                        challanNo: rec.challanNo,
+                        cratesDelivered: rec.cratesDeliveredCount,
+                        cratesReturned: rec.cratesReturnedCount,
+                        chefSignoffName: rec.chefSignoffName
+                    });
+                }
+            }
+        }
+    }
+}
+
+page DispatchChallanList for DispatchChallanHeader {
+    pageType = Worksheet;
+    cardPage = DispatchChallanDocument;
+    caption = "Daily Dispatch & Delivery Challans";
+    insertAllowed = true;
+    modifyAllowed = true;
+    deleteAllowed = true;
+
+    layout {
+        area(Content) {
+            repeater(Grid) {
+                field(challanNo);
+                field(customerNo);
+                field(deliveryDate);
+                field(deliveryRoute);
+                field(status);
+                field(cratesDeliveredCount);
+                field(cratesReturnedCount);
+                field(totalBilledAmount);
+            }
+        }
+    }
+}
+
+page PackingAndWeighingWorksheet for DispatchChallanLine {
+    pageType = Worksheet;
+    caption = "Morning Packing & Catch-Weight Entry Worksheet";
+    insertAllowed = true;
+    modifyAllowed = true;
+    deleteAllowed = true;
+
+    layout {
+        area(Content) {
+            repeater(WeighingGrid) {
+                field(challanNo);
+                field(itemNo);
+                field(itemDescription);
+                field(orderedQty);
+                field(crateTareKg);
+                field(scaleGrossWeightKg);
+                field(deliveredNetWeightKg);
+                field(unitPrice);
+                field(netBillableWeightKg);
+                field(lineAmount);
+            }
+        }
+    }
+}

@@ -1,0 +1,31 @@
+// ============================================================================
+// ReportExtension exemplar: adds a remit-to note band to TaxInvoiceSample without editing base.
+// ============================================================================
+
+reportextension TaxInvoiceSampleRemit extends TaxInvoiceSample {
+    rendering {
+        layout(TaxInvoiceRemit) {
+            type: BosLayout;
+            caption: "Tax Invoice Sample + Remit Note";
+            bands {
+                pageFooter(height: "14mm") {
+                    label(RemitNote) {
+                        x: "10mm";
+                        y: "2mm";
+                        width: "180mm";
+                        height: "5mm";
+                        caption: "Remit to: HDFC Bank · A/C 50200012345678 · IFSC HDFC0001234 (extension)";
+                        fontSize: "7pt";
+                    }
+                    checkbox(PaidStamp) {
+                        x: "170mm";
+                        y: "8mm";
+                        width: "12mm";
+                        height: "5mm";
+                        sourceExpr: "=paid";
+                    }
+                }
+            }
+        }
+    }
+}

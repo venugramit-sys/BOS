@@ -270,6 +270,35 @@
   let rowStart = $derived(view.rowCount === 0 ? 0 : pagination.pageIndex * pagination.pageSize + 1);
   let rowEnd = $derived(Math.min(view.rowCount, (pagination.pageIndex + 1) * pagination.pageSize));
 
+  const VIRTUAL_THRESHOLD = 80;
+  const DT_ROW_HEIGHT = 34;
+  const DT_OVERSCAN = 12;
+  let vScrollTop = $state(0);
+  let vViewportHeight = $state(520);
+
+  let centerVirtual = $derived.by(() => {
+    const rowsList = view.center;
+    if (rowsList.length <= VIRTUAL_THRESHOLD) {
+      return {
+        rows: rowsList.map((row, index) => ({ row, index })),
+        topPad: 0,
+        bottomPad: 0,
+      };
+    }
+    const start = Math.max(0, Math.floor(vScrollTop / DT_ROW_HEIGHT) - DT_OVERSCAN);
+    const count = Math.ceil(vViewportHeight / DT_ROW_HEIGHT) + DT_OVERSCAN * 2;
+    const end = Math.min(rowsList.length, start + count);
+    const sliced = [];
+    for (let i = start; i < end; i++) {
+      sliced.push({ row: rowsList[i], index: i });
+    }
+    return {
+      rows: sliced,
+      topPad: start * DT_ROW_HEIGHT,
+      bottomPad: Math.max(0, (rowsList.length - end) * DT_ROW_HEIGHT),
+    };
+  });
+
   function listedRows() {
     return [...view.top, ...view.center, ...view.bottom];
   }
@@ -541,12 +570,23 @@
     walk(table.getFilteredRowModel().rows);
     if (aggregate === "count") return formatValue(values.length, { kind: "number", decimals: 0 });
     if (aggregate === "uniqueCount") return formatValue(new Set(values.map((value) => String(value ?? ""))).size, { kind: "number", decimals: 0 });
-    const nums = values.map(Number).filter((value) => !Number.isNaN(value));
-    if (!nums.length) return "";
-    if (aggregate === "sum") return formatValue(nums.reduce((sum, value) => sum + value, 0), column.columnDef.meta);
-    if (aggregate === "mean") return formatValue(nums.reduce((sum, value) => sum + value, 0) / nums.length, column.columnDef.meta);
-    if (aggregate === "min") return formatValue(Math.min(...nums), column.columnDef.meta);
-    if (aggregate === "max") return formatValue(Math.max(...nums), column.columnDef.meta);
+    let min = Infinity;
+    let max = -Infinity;
+    let sum = 0;
+    let count = 0;
+    for (const raw of values) {
+      const n = Number(raw);
+      if (Number.isNaN(n)) continue;
+      if (n < min) min = n;
+      if (n > max) max = n;
+      sum += n;
+      count += 1;
+    }
+    if (count === 0) return "";
+    if (aggregate === "sum") return formatValue(sum, column.columnDef.meta);
+    if (aggregate === "mean") return formatValue(sum / count, column.columnDef.meta);
+    if (aggregate === "min") return formatValue(min, column.columnDef.meta);
+    if (aggregate === "max") return formatValue(max, column.columnDef.meta);
     return "";
   }
 </script>
@@ -584,6 +624,7 @@
       <Checkbox
         checked={Boolean(value)}
         disabled={meta.editable === false}
+        aria-label={meta.label || String(column.columnDef.header || column.id || "Toggle")}
         onCheckedChange={(next) => writeCell(row, column, next)}
       />
     </span>
@@ -693,7 +734,7 @@
         >
           {#if meta.kind === "selection"}
             <span data-stop-row>
-              <Checkbox checked={row.getIsSelected()} onCheckedChange={(next) => row.toggleSelected(next)} />
+              <Checkbox checked={row.getIsSelected()} aria-label="Select row" onCheckedChange={(next) => row.toggleSelected(next)} />
             </span>
           {:else if meta.kind === "expansion"}
             {#if row.getCanExpand()}
@@ -795,6 +836,12 @@
     aria-colcount={visibleColumns.length}
     aria-busy={loading || undefined}
     onkeydown={onGridKeydown}
+    onscroll={(e) => {
+      if (view.center.length > VIRTUAL_THRESHOLD) {
+        vScrollTop = e.currentTarget.scrollTop;
+        vViewportHeight = e.currentTarget.clientHeight || 520;
+      }
+    }}
   >
     <table class="border-collapse text-xs" style={`width:${Math.max(view.totalSize, 640)}px;min-width:100%`}>
       <thead class="sticky top-0 z-20 bg-slate-50 dark:bg-slate-900">
@@ -822,6 +869,7 @@
                     <Checkbox
                       checked={view.allPageSelected}
                       indeterminate={!view.allPageSelected && view.somePageSelected}
+                      aria-label="Select all rows"
                       onCheckedChange={(next) => table.toggleAllPageRowsSelected(next)}
                     />
                   {:else if column.columnDef.meta?.kind === "expansion"}
@@ -898,11 +946,15 @@
       </thead>
       <tbody>
         {#if loading && view.rowCount === 0}
-          <tr>
-            <td colspan={Math.max(visibleColumns.length, 1)} class="py-16 text-center text-slate-500">
-              <Spinner label="Loading records" />
-            </td>
-          </tr>
+          {#each [0, 1, 2, 3, 4] as skeletonRow (skeletonRow)}
+            <tr class="animate-pulse border-b border-slate-100 dark:border-slate-800/70" aria-busy="true">
+              {#each visibleColumns as col, ci (col.id)}
+                <td class="h-9 px-2 align-middle">
+                  <div class={`h-3 rounded bg-slate-200/80 dark:bg-slate-800 ${ci === 0 ? "w-4/5" : "w-2/3"}`}></div>
+                </td>
+              {/each}
+            </tr>
+          {/each}
         {:else if view.rowCount === 0}
           <tr>
             <td colspan={Math.max(visibleColumns.length, 1)}>
@@ -917,9 +969,19 @@
           {#each view.top as row (row.id)}
             {@render recordRow(row, false)}
           {/each}
-          {#each view.center as row, index (row.id)}
+          {#if centerVirtual.topPad > 0}
+            <tr aria-hidden="true">
+              <td colspan={Math.max(visibleColumns.length, 1)} style={`height:${centerVirtual.topPad}px;padding:0;border:0`}></td>
+            </tr>
+          {/if}
+          {#each centerVirtual.rows as { row, index } (row.id)}
             {@render recordRow(row, index % 2 === 1)}
           {/each}
+          {#if centerVirtual.bottomPad > 0}
+            <tr aria-hidden="true">
+              <td colspan={Math.max(visibleColumns.length, 1)} style={`height:${centerVirtual.bottomPad}px;padding:0;border:0`}></td>
+            </tr>
+          {/if}
           {#each view.bottom as row (row.id)}
             {@render recordRow(row, false)}
           {/each}
@@ -983,6 +1045,7 @@
           <Checkbox
             checked={column.getIsVisible()}
             disabled={!column.getCanHide()}
+            aria-label={`Toggle ${column.columnDef.header || column.id}`}
             onCheckedChange={(next) => column.toggleVisibility(next)}
           />
           <span class="min-w-0 flex-1 truncate text-xs text-slate-700 dark:text-slate-200">{column.columnDef.header || column.id}</span>

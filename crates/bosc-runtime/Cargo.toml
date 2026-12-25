@@ -11,7 +11,9 @@ bosc-analyzer = { path = "../bosc-analyzer" }
 bosc-ir = { path = "../bosc-ir" }
 bosc-codegen-db = { path = "../bosc-codegen-db" }
 bosc-codegen-svelte = { path = "../bosc-codegen-svelte" }
+bosc-designer = { path = "../bosc-designer" }
 sqlx.workspace = true
+tokio-postgres = { workspace = true }
 tokio = { workspace = true }
 tokio-stream = { version = "0.1", features = ["sync"] }
 futures-util = "0.3"
@@ -24,19 +26,49 @@ tracing.workspace = true
 async-trait.workspace = true
 dashmap.workspace = true
 axum = { workspace = true, features = ["macros"] }
+tower = { workspace = true }
 tower-http.workspace = true
 rust_decimal.workspace = true
 sha2 = "0.10"
-argon2 = "0.5"
+p256 = { version = "0.13", features = ["ecdsa"] }
+ed25519-dalek.workspace = true
 bcrypt = { workspace = true }
+argon2 = { workspace = true }
+rsa = { workspace = true }
+base64 = { workspace = true }
 crc32fast.workspace = true
+flate2 = "1.0"
 memmap2.workspace = true
 arc-swap.workspace = true
-rquickjs = { version = "0.14", features = ["classes", "properties"] }
-wasmi.workspace = true
+rquickjs = { version = "0.14", features = ["classes", "properties", "parallel"] }
+wasmtime = { workspace = true, optional = true }
+moka.workspace = true
+sea-query.workspace = true
+sonic-rs.workspace = true
+zen-expression.workspace = true
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+lettre.workspace = true
 toml.workspace = true
+sqlparser = { version = "0.64", default-features = false, features = ["std", "visitor"] }
+qrcode = "0.14"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+fontdue = "0.9"
+ttf-parser = "0.25"
 
+[features]
+# Slim by default (no Wasmtime). Full/compute nodes: `--features wasm` (or `full`).
+default = []
+wasm = ["dep:wasmtime"]
+full = ["wasm"]
+# Local-only in-memory mailbox for OTP/reset/claim links and GET /api/dev/mailbox.
+# Release builds must leave this off.
+dev-mailbox = []
 
 [dev-dependencies]
+regex.workspace = true
 tower = { version = "0.5", features = ["util"] }
+criterion = { version = "0.5", features = ["html_reports"] }
+
+[[bench]]
+name = "procedure_hot_path"
+harness = false

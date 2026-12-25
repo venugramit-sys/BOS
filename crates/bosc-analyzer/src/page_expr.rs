@@ -132,9 +132,11 @@ fn lex(src: &str) -> Result<Vec<(Tok, usize)>, ExprError> {
     let mut out = Vec::new();
     let mut i = 0;
     while i < bytes.len() {
-        let c = bytes[i] as char;
-        if c.is_ascii_whitespace() {
-            i += 1;
+        let Some(c) = src[i..].chars().next() else {
+            break;
+        };
+        if c.is_whitespace() {
+            i += c.len_utf8();
             continue;
         }
         let start = i;
@@ -195,17 +197,11 @@ fn lex(src: &str) -> Result<Vec<(Tok, usize)>, ExprError> {
             }
             continue;
         }
-        let two = src.get(i..i + 2).unwrap_or("");
-        let op: Option<&'static str> = match two {
-            "||" => Some("||"),
-            "&&" => Some("&&"),
-            "==" => Some("=="),
-            "!=" => Some("!="),
-            "<>" => Some("!="),
-            "<=" => Some("<="),
-            ">=" => Some(">="),
-            _ => None,
-        };
+        let rest = &src[i..];
+        let op: Option<&'static str> = ["||", "&&", "==", "!=", "<>", "<=", ">="]
+            .into_iter()
+            .find(|op| rest.starts_with(op))
+            .map(|op| if op == "<>" { "!=" } else { op });
         if let Some(op) = op {
             out.push((Tok::Op(op), start));
             i += 2;
@@ -437,12 +433,7 @@ pub fn from_bos(expr: &Expr) -> Result<PExpr, String> {
         Expr::NullLit => PExpr::Null,
         Expr::BoolLit(b) => PExpr::Bool(*b),
         Expr::IntLit(n) => PExpr::Num(n.to_string()),
-        Expr::FloatLit(f) => {
-            if !f.is_finite() {
-                return Err("numeric literal is not finite".into());
-            }
-            PExpr::Num(f.to_string())
-        }
+        Expr::DecimalLit(d) => PExpr::Num(d.clone()),
         Expr::StringLit(s) => PExpr::Str(s.clone()),
         Expr::Ident(s) => match s.as_str() {
             "true" => PExpr::Bool(true),
@@ -765,5 +756,12 @@ mod tests {
     fn numbers_stay_exact() {
         let out = compile_source("rec.amount > 0.1 - -2", &mut resolver).unwrap();
         assert_eq!(out.js, "(fx.cmp(rec[\"amount\"], fx.sub(fx.num(\"0.1\"), fx.num(\"-2\"))) > 0)");
+    }
+
+    #[test]
+    fn handles_nested_parens_and_escaped_quotes() {
+        let out = compile_source("((rec.status == \"A\\\"B\")) && !(rec.amount < -1.25)", &mut resolver).unwrap();
+        assert!(out.js.contains("A\\\"B"));
+        assert!(out.js.contains("-1.25"));
     }
 }

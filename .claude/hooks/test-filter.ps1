@@ -1,8 +1,8 @@
-﻿# Runs the given test command, prints only failure/summary lines, preserves exit code.
+# Runs the given test command, prints only failure/summary lines, preserves exit code.
 $line = $args -join ' '
 $lines = & cmd.exe /d /c "$line 2>&1"
 $code = $LASTEXITCODE
-$pat = '(^error(\[|:)|^warning: unused|FAILED|panicked|^failures:|^---- |test result:|assertion|left:|right:|npm ERR!|\bnot ok\b|\bFAIL\b|Error:|✗|×)'
+$pat = '(^error(\[|:)|^warning(\[|:)|FAILED|panicked|^failures:|^---- |test result:|assertion|left:|right:|npm ERR!|\bnot ok\b|\bFAIL\b|Error:|✗|×)'
 $keep = New-Object System.Collections.Generic.List[string]
 for ($i = 0; $i -lt $lines.Count; $i++) {
   if ([string]$lines[$i] -match $pat) { $end = [Math]::Min($i + 6, $lines.Count - 1); for ($j = $i; $j -le $end; $j++) { $keep.Add([string]$lines[$j]) }; $i = $end }

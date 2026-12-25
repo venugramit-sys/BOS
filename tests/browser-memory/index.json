@@ -1,7 +1,7 @@
 {
   "version": "1.0.0",
   "description": "BOS Persistent Browser Test Memory & Regression Store",
-  "updatedAt": "2026-10-26T14:08:37.995Z",
+  "updatedAt": "2026-11-04T16:20:00.000Z",
   "scenarios": [
     {
       "id": "BM-001-AUTH-AND-DB-MANAGER",
@@ -46,6 +46,50 @@
       "durationMs": 5996,
       "stepsCount": 11,
       "improvementsCount": 2
+    },
+    {
+      "id": "BM-005-TABLE-OBJECT-LIFECYCLE",
+      "name": "Table Object Lifecycle: Discover, Design, Apply, Scaffold, Runtime CRUD, Conflict & Delete",
+      "persona": "EnterpriseDeveloper",
+      "category": "UI Studio & Table Designer",
+      "lastRunAt": "2026-11-04T09:06:30.000Z",
+      "status": "FAILED",
+      "durationMs": null,
+      "stepsCount": 27,
+      "improvementsCount": 10
+    },
+    {
+      "id": "BM-006-POST-FIX-REGRESSION",
+      "name": "Post-Fix Regression (Waves 1-5): Create Module, User Fidelity, Event Safety, Table Logic Nav, Datasheet, Preview/Apply, Role CRUD, Scaffold Discoverability",
+      "persona": "EnterpriseDeveloper",
+      "category": "UI Studio & Table Designer",
+      "lastRunAt": "2026-11-04T11:12:00.000Z",
+      "status": "PARTIAL",
+      "durationMs": null,
+      "stepsCount": 23,
+      "improvementsCount": 10
+    },
+    {
+      "id": "BM-007-FRESH-DB-PARTIALS",
+      "name": "Fresh-DB re-verify of BM-006 PARTIALs + card Save P0",
+      "persona": "EnterpriseDeveloper",
+      "category": "UI Studio & Table Designer",
+      "lastRunAt": "2026-11-04T12:10:00.000Z",
+      "status": "FAILED",
+      "durationMs": null,
+      "stepsCount": 21,
+      "improvementsCount": 9
+    },
+    {
+      "id": "BM-008-PAGE-OBJECT-LIFECYCLE",
+      "name": "Page object lifecycle: Design -> Code -> Apply -> Runtime (+ pageextension, table binding)",
+      "persona": "EnterpriseDeveloper",
+      "category": "UI Studio & Page Designer",
+      "lastRunAt": "2026-11-04T16:20:00.000Z",
+      "status": "PARTIAL",
+      "durationMs": null,
+      "stepsCount": 30,
+      "improvementsCount": 17
     }
   ]
 }

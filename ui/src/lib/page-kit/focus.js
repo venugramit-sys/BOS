@@ -114,26 +114,6 @@ export function handleEnterpriseFormKeyDown(e, container, { onPrimary = null } =
       return;
     }
 
-    // If pressing Enter in a password field, immediately submit primary action (best-in-class login UX)
-    const isPasswordField = active.tagName === 'INPUT' && (active.type === 'password' || active.name === 'password');
-    if (isPasswordField) {
-      const footer = container.querySelector?.('.bos-page-footer') || container;
-      const primaryBtn =
-        footer.querySelector('button.bos-btn-primary') ||
-        footer.querySelector('button[variant="primary"]') ||
-        footer.querySelector('button[type="submit"]') ||
-        footer.querySelector('button:not([disabled]):not([tabindex="-1"])');
-
-      if (primaryBtn && isControlVisible(primaryBtn)) {
-        if (onPrimary) {
-          onPrimary();
-        } else {
-          primaryBtn.click();
-        }
-        return;
-      }
-    }
-
     // Normal Enter: advance to next editable field
     if (currentIndex !== -1 && currentIndex < editables.length - 1) {
       focusElement(editables[currentIndex + 1]);

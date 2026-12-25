@@ -1,5 +1,5 @@
 <script>
-  import { Badge, Button, DataTable, Kbd, toastStore } from "$lib/bos-ui/index.js";
+  import { Badge, Button, DataTable, Kbd, toastStore, ToastViewport } from "$lib/bos-ui/index.js";
 
   let rows = $state([
     { id: "C-1001", name: "Northwind Traders", city: "Seattle", status: "Open", salesperson: "Ann Berg", balance: 12840.5, creditLimit: 25000, blocked: false, shipComplete: true, posted: "2026-10-02" },
@@ -102,6 +102,7 @@
 </script>
 
 <div class="space-y-8">
+  <ToastViewport />
   <div class="space-y-2">
     <h2 class="text-xl font-bold text-slate-900 dark:text-slate-100">Data table</h2>
     <p class="text-xs text-slate-500 dark:text-slate-400">

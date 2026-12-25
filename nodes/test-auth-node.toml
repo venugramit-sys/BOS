@@ -21,8 +21,8 @@ storage_strategy = "shared_rls"
 connection_timeout_seconds = 10
 
 [defaults]
-default_tenant = "DEFAULT_TENANT"
-default_company = "MAIN_COMPANY"
+default_tenant = "DEFAULT"
+default_company = "MAIN"
 
 [nas_worker]
 enabled = true

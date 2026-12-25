@@ -21,8 +21,10 @@ package-lock.json
 *.d
 *.log
 logs/
+*.bospkg
 # Non-source / stale material
 stale-docs/
+stale-docs-2/
 scratch/
 data/
-reports/qa_iter0_screens/
+reports/

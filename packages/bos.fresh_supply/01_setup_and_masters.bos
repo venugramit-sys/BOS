@@ -1,0 +1,461 @@
+// =============================================================================
+// BOS Fresh Supply Package: 01_setup_and_masters.bos
+// Target: Indian HoReCa Fresh Produce Supply (2-3 User Micro-Enterprise)
+// Enums, Mandatory Setup Singleton, Produce Master, and Restaurant Master
+// =============================================================================
+
+// -----------------------------------------------------------------------------
+// 1. Domain Enums
+// -----------------------------------------------------------------------------
+
+enum ProduceCategory {
+    RootVegetable;
+    LeafyGreen;
+    FruitVegetable;
+    Allium;
+    HerbSpice;
+    Exotic;
+}
+
+enum BaseUoM {
+    KG;
+    Bunch;
+    Piece;
+    Sack;
+    Crate;
+}
+
+enum QualityGrade {
+    GradeA;
+    GradeB;
+    Commercial;
+}
+
+enum CustomerPriceTier {
+    TierA_FineDine;
+    TierB_CasualDining;
+    TierC_QuickService;
+}
+
+enum FreshOrderStatus {
+    Draft;
+    Confirmed;
+    Aggregated;
+    Packing;
+    Dispatched;
+    Delivered;
+    Invoiced;
+    Cancelled;
+}
+
+enum RejectionReason {
+    None;
+    QualitySpoilage;
+    WeightShortage;
+    GradeMismatch;
+    TransitDamage;
+    ExcessDelivery;
+}
+
+enum CrateMovementType {
+    Issue;
+    Return;
+    DamageWriteOff;
+    AuditCorrection;
+}
+
+// -----------------------------------------------------------------------------
+// 2. Mandatory Module Setup Singleton
+// -----------------------------------------------------------------------------
+
+table FreshSupplySetup {
+    caption = "Fresh Produce Supply Setup";
+    tableType = Setup;
+    dataPerCompany = false;
+
+    primaryKeyCode: String(10) {
+        caption = "Primary Key Code";
+        default = "PRIMARY";
+    };
+    defaultWastageTolerancePct: Decimal {
+        caption = "Default Wastage & Spoilage Buffer %";
+        default = 5.00;
+    };
+    crateDepositRate: Decimal {
+        caption = "Returnable Crate Security Deposit Rate (INR)";
+        default = 350.00;
+    };
+    maxCrateHoldingDays: Integer {
+        caption = "Maximum Days Restaurant Can Hold Crates Before Alert";
+        default = 3;
+    };
+    mandiCutoffTime: String(10) {
+        caption = "Morning APMC Mandi Procurement Cut-off Time (HH:MM)";
+        default = "06:30";
+    };
+    orderSeriesCode: String(20) {
+        caption = "Order Number Series Code";
+        default = "SO-FRESH";
+    };
+    challanSeriesCode: String(20) {
+        caption = "Delivery Challan Series Code";
+        default = "DC-FRESH";
+    };
+    invoiceSeriesCode: String(20) {
+        caption = "Tax Invoice Series Code";
+        default = "INV-FRESH";
+    };
+    mandiIndentSeriesCode: String(20) {
+        caption = "Mandi Purchase Indent Series Code";
+        default = "IND-MANDI";
+    };
+    whatsappBusinessNumber: String(20) {
+        caption = "WhatsApp Cloud API Business Number";
+        default = "";
+    };
+    enableDynamicUpiQr: Boolean {
+        caption = "Generate Dynamic NPCI Bharat QR on Delivery Slip";
+        default = true;
+    };
+    upiVpaAddress: String(50) {
+        caption = "UPI VPA Merchant ID (pa)";
+        default = "freshproduce@icici";
+    };
+    upiPayeeName: String(100) {
+        caption = "UPI Payee Registered Business Name (pn)";
+        default = "Fresh Produce Supply Enterprise";
+    };
+
+    primaryKey(primaryKeyCode);
+}
+
+page FreshSupplySetupCard for FreshSupplySetup {
+    pageType = Card;
+    caption = "Fresh Produce Platform Setup";
+    insertAllowed = false;
+    deleteAllowed = false;
+
+    layout {
+        area(Content) {
+            group(GeneralPoliciesFastTab) {
+                caption = "Procurement & Operating Policies";
+                field(mandiCutoffTime);
+                field(defaultWastageTolerancePct);
+            }
+            group(CratesFastTab) {
+                caption = "Plastic Crate Custody & Deposit Controls";
+                field(crateDepositRate);
+                field(maxCrateHoldingDays);
+            }
+            group(NumberSeriesFastTab) {
+                caption = "Document Number Series";
+                field(orderSeriesCode);
+                field(challanSeriesCode);
+                field(invoiceSeriesCode);
+                field(mandiIndentSeriesCode);
+            }
+            group(CommunicationAndPaymentFastTab) {
+                caption = "WhatsApp API & Dynamic UPI Settlement";
+                field(whatsappBusinessNumber);
+                field(enableDynamicUpiQr);
+                field(upiVpaAddress);
+                field(upiPayeeName);
+            }
+        }
+    }
+
+    actions {
+        area(Processing) {
+            action(SavePolicies) {
+                caption = "Save Platform Setup";
+                icon = "Check";
+                primary = true;
+                onAction(rec, ctx) {
+                    ctx.ui.message("Fresh produce operational policies updated successfully.");
+                }
+            }
+        }
+    }
+}
+
+// -----------------------------------------------------------------------------
+// 3. Master Table: ProduceItem
+// -----------------------------------------------------------------------------
+
+table ProduceItem {
+    caption = "Produce Master";
+
+    itemNo: String(20) {
+        caption = "Item Code";
+    };
+    commonName: String(100) {
+        caption = "Vegetable / Produce Name";
+    };
+    botanicalOrTradeName: String(100) {
+        caption = "Trade / Botanical Name";
+    };
+    regionalAliases: String(250) {
+        caption = "Regional Aliases (Hindi, Marathi, Kannada, Tamil, Telugu)";
+    };
+    category: Enum(ProduceCategory) {
+        caption = "Produce Category";
+    };
+    baseUom: Enum(BaseUoM) {
+        caption = "Base Unit of Measure";
+    };
+    isCatchWeight: Boolean {
+        caption = "Is Variable Scale Catch-Weight Produce";
+        default = true;
+    };
+    standardCrateTareKg: Decimal {
+        caption = "Standard Empty Crate Tare Weight (KG)";
+        default = 1.850;
+    };
+    defaultMarginPct: Decimal {
+        caption = "Default Retail/Restaurant Margin %";
+        default = 15.00;
+    };
+    spoilageAllowancePct: Decimal {
+        caption = "Standard Transit & Trimming Spoilage %";
+        default = 3.00;
+    };
+    shelfLifeDays: Integer {
+        caption = "Ambient Shelf Life in Days";
+        default = 2;
+    };
+    isActive: Boolean {
+        caption = "Is Active Item";
+        default = true;
+    };
+
+    primaryKey(itemNo);
+    fieldgroup DropDown(itemNo, commonName, category);
+    fieldgroup Brick(itemNo, commonName, baseUom, defaultMarginPct);
+}
+
+tablelogic ProduceItemLogic for ProduceItem {
+    validate itemNo(val) {
+        if (!val || val.trim().length === 0) {
+            throw new Error("Produce Item Code is mandatory.");
+        }
+    }
+
+    validate commonName(val) {
+        if (!val || val.trim().length === 0) {
+            throw new Error("Produce Common Name cannot be blank.");
+        }
+    }
+
+    onInsert(rec, ctx) {
+        if (!rec.category) {
+            rec.category = "RootVegetable";
+        }
+        if (!rec.baseUom) {
+            rec.baseUom = "KG";
+        }
+        if (rec.isActive === undefined || rec.isActive === null) {
+            rec.isActive = true;
+        }
+    }
+}
+
+page ProduceItemCard for ProduceItem {
+    pageType = Card;
+    caption = "Produce Master Card";
+
+    layout {
+        area(Content) {
+            group(General) {
+                caption = "Produce Identity";
+                field(itemNo) { required = true; }
+                field(commonName) { required = true; }
+                field(botanicalOrTradeName);
+                field(regionalAliases) {
+                    caption = "WhatsApp Match Aliases (e.g. Alu, Batata, Potato)";
+                }
+                field(category);
+                field(isActive);
+            }
+            group(WeighingAndPackaging) {
+                caption = "Catch-Weight & Packing Parameters";
+                field(baseUom);
+                field(isCatchWeight);
+                field(standardCrateTareKg);
+                field(shelfLifeDays);
+            }
+            group(PricingAndMargins) {
+                caption = "Default Margins & Spoilage";
+                field(defaultMarginPct);
+                field(spoilageAllowancePct);
+            }
+        }
+    }
+}
+
+page ProduceItemList for ProduceItem {
+    pageType = Worksheet;
+    cardPage = ProduceItemCard;
+    caption = "Produce Catalog";
+    insertAllowed = true;
+    modifyAllowed = true;
+    deleteAllowed = true;
+
+    layout {
+        area(Content) {
+            repeater(ProduceList) {
+                field(itemNo);
+                field(commonName);
+                field(category);
+                field(baseUom);
+                field(isCatchWeight);
+                field(defaultMarginPct);
+                field(isActive);
+            }
+        }
+    }
+}
+
+// -----------------------------------------------------------------------------
+// 4. Master Table: RestaurantCustomer
+// -----------------------------------------------------------------------------
+
+table RestaurantCustomer {
+    caption = "Restaurant Customer Account";
+
+    customerNo: String(20) {
+        caption = "Customer Code";
+    };
+    restaurantName: String(100) {
+        caption = "Restaurant Brand Name";
+    };
+    outletBranch: String(50) {
+        caption = "Outlet / Branch Location";
+    };
+    contactPerson: String(80) {
+        caption = "Chef / Kitchen Manager Name";
+    };
+    contactPhone: String(20) {
+        caption = "Direct Phone Number";
+    };
+    whatsappNumber: String(20) {
+        caption = "WhatsApp Ordering Mobile Number";
+    };
+    deliveryRoute: String(50) {
+        caption = "Morning Delivery Route Cluster";
+    };
+    deliveryDropSlot: String(30) {
+        caption = "Expected Delivery Time Slot (e.g. 06:30-07:30 AM)";
+    };
+    priceTier: Enum(CustomerPriceTier) {
+        caption = "Contracted Pricing Tier";
+    };
+    creditLimitAmount: Decimal {
+        caption = "Approved Credit Limit (INR)";
+        default = 25000.00;
+    };
+    paymentTermsDays: Integer {
+        caption = "Credit Terms in Days (Rolling Settlement)";
+        default = 7;
+    };
+    customMarginPct: Decimal {
+        caption = "Custom Tier Margin Override % (0 = Use Tier Standard)";
+        default = 0.00;
+    };
+    freightSurchargePerKg: Decimal {
+        caption = "Special Delivery Freight Surcharge per KG (INR)";
+        default = 0.00;
+    };
+    isBlocked: Boolean {
+        caption = "Account Blocked from Ordering";
+        default = false;
+    };
+
+    primaryKey(customerNo);
+    fieldgroup DropDown(customerNo, restaurantName, outletBranch);
+    fieldgroup Brick(customerNo, restaurantName, deliveryRoute, priceTier);
+}
+
+tablelogic RestaurantCustomerLogic for RestaurantCustomer {
+    validate customerNo(val) {
+        if (!val || val.trim().length === 0) {
+            throw new Error("Customer code cannot be blank.");
+        }
+    }
+
+    validate restaurantName(val) {
+        if (!val || val.trim().length === 0) {
+            throw new Error("Restaurant name cannot be blank.");
+        }
+    }
+
+    validate whatsappNumber(val) {
+        if (val && !/^[0-9+ -]{10,15}$/.test(val)) {
+            throw new Error("Invalid WhatsApp mobile number format.");
+        }
+    }
+
+    onInsert(rec, ctx) {
+        if (!rec.priceTier) {
+            rec.priceTier = "TierB_CasualDining";
+        }
+        if (rec.isBlocked === undefined || rec.isBlocked === null) {
+            rec.isBlocked = false;
+        }
+    }
+}
+
+page RestaurantCustomerCard for RestaurantCustomer {
+    pageType = Card;
+    caption = "Restaurant Customer Account Card";
+
+    layout {
+        area(Content) {
+            group(General) {
+                caption = "Restaurant Brand & Contact";
+                field(customerNo) { required = true; }
+                field(restaurantName) { required = true; }
+                field(outletBranch);
+                field(contactPerson);
+                field(contactPhone);
+                field(whatsappNumber) { required = true; }
+                field(isBlocked);
+            }
+            group(Logistics) {
+                caption = "Delivery Route & Drop Windows";
+                field(deliveryRoute);
+                field(deliveryDropSlot);
+            }
+            group(CreditAndCommercials) {
+                caption = "Pricing Tier & Credit Terms";
+                field(priceTier);
+                field(customMarginPct);
+                field(freightSurchargePerKg);
+                field(creditLimitAmount);
+                field(paymentTermsDays);
+            }
+        }
+    }
+}
+
+page RestaurantCustomerList for RestaurantCustomer {
+    pageType = Worksheet;
+    cardPage = RestaurantCustomerCard;
+    caption = "Restaurant Accounts";
+    insertAllowed = true;
+    modifyAllowed = true;
+    deleteAllowed = true;
+
+    layout {
+        area(Content) {
+            repeater(CustomerList) {
+                field(customerNo);
+                field(restaurantName);
+                field(outletBranch);
+                field(deliveryRoute);
+                field(priceTier);
+                field(creditLimitAmount);
+                field(isBlocked);
+            }
+        }
+    }
+}

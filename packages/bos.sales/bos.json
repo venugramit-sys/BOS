@@ -1,0 +1,8 @@
+{
+  "package_id": "bos.sales",
+  "name": "BOS Sales Quotes & Orders",
+  "version": "0.1.0",
+  "publisher": "BOS Core Architecture Team",
+  "description": "Minimal sales vertical for salesperson onboarding aha (first quote/order). Depends on bos.core number series SO / SI_POST.",
+  "dependencies": ["bos.core"]
+}

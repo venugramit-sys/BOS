@@ -77,6 +77,7 @@ impl TestDb {
         self.engine
             .compile_script(CompileScriptRequest {
                 script: script.to_string(),
+                scripts: Vec::new(),
                 package_name: Some("it.pkg".to_string()),
                 apply: true,
                 allow_destructive,
@@ -121,6 +122,9 @@ fn script_method(name: &str, script: &str) -> MethodIR {
         actions: vec![],
         script: Some(script.to_string()),
         is_pushdown: false,
+        is_wasm: false,
+        wasm_bytes: None,
+        ..Default::default()
     }
 }
 
@@ -132,6 +136,8 @@ fn codeunit(name: &str, methods: Vec<MethodIR>) -> CodeunitIR {
         is_exposed: true,
         is_transactional: true,
         is_pushdown: false,
+        is_wasm: false,
+        wasm_bytes: None,
         execution_mode: None,
         max_fuel: None,
         methods,

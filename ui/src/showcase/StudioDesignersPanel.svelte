@@ -21,9 +21,11 @@
     Eye
   } from "lucide-svelte";
   import { Button, Badge, Banner, Tabs, Toolbar } from "$lib/bos-ui/index.js";
-  import StateMachineDesigner from "$lib/components/studio/designers/StateMachineDesigner.svelte";
-  import PermissionSetDesigner from "$lib/components/studio/designers/PermissionSetDesigner.svelte";
-  import QueryDesigner from "$lib/components/studio/designers/QueryDesigner.svelte";
+  import {
+    StateMachineDesigner,
+    PermissionSetDesigner,
+    QueryDesigner
+  } from "$lib/bos-ui/designers/index.js";
   import { studioStore } from "$lib/components/studio/stores/studioStore.svelte.js";
 
   // Active designer tab: 'statemachine' | 'permissionset' | 'query'

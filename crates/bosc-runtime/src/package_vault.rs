@@ -11,6 +11,16 @@ pub struct PackageVault;
 impl PackageVault {
     /// Ensure the authoritative _bos_sys_package_vault table exists
     pub async fn ensure_vault_table(pool: &PgPool) -> Result<(), RuntimeError> {
+        let exists: bool = sqlx::query_scalar(
+            r#"SELECT to_regclass('public."_bos_sys_package_vault"') IS NOT NULL"#,
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap_or(false);
+        if exists {
+            return Ok(());
+        }
+
         let ddl = r#"
             CREATE TABLE IF NOT EXISTS "_bos_sys_package_vault" (
                 "package_id" VARCHAR(100) NOT NULL,
@@ -26,6 +36,42 @@ impl PackageVault {
             CREATE INDEX IF NOT EXISTS "idx_bos_vault_pkg" ON "_bos_sys_package_vault" ("package_id", "installed_at" DESC);
         "#;
         sqlx::raw_sql(ddl).execute(pool).await?;
+        Ok(())
+    }
+
+    /// Store a verified package bundle using an existing database connection/transaction
+    pub async fn store_package_conn(
+        conn: &mut sqlx::PgConnection,
+        manifest: &PackageManifestIR,
+        merkle_root: &str,
+        signature: Option<&str>,
+        bundle_bytes: &[u8],
+        artifacts_json: serde_json::Value,
+    ) -> Result<(), RuntimeError> {
+        let sql = r#"
+            INSERT INTO "_bos_sys_package_vault" (
+                "package_id", "version", "publisher", "merkle_root", "signature", "bundle_bytes", "artifacts_json", "installed_at"
+            ) VALUES ($1, $2, $3, $4, $5, $6, $7, NOW())
+            ON CONFLICT ("package_id", "version") DO UPDATE SET
+                "publisher" = EXCLUDED."publisher",
+                "merkle_root" = EXCLUDED."merkle_root",
+                "signature" = EXCLUDED."signature",
+                "bundle_bytes" = EXCLUDED."bundle_bytes",
+                "artifacts_json" = EXCLUDED."artifacts_json",
+                "installed_at" = NOW();
+        "#;
+
+        sqlx::query(sql)
+            .bind(&manifest.package_id)
+            .bind(&manifest.version)
+            .bind(&manifest.publisher)
+            .bind(merkle_root)
+            .bind(signature)
+            .bind(bundle_bytes)
+            .bind(artifacts_json)
+            .execute(conn)
+            .await?;
+
         Ok(())
     }
 
@@ -151,9 +197,7 @@ impl PackageVault {
 
         let bytecode_dir = staging_dir.join("bytecode");
         let schema_dir = staging_dir.join("schema");
-        fs::create_dir_all(&bytecode_dir).map_err(|e| {
-            RuntimeError::Internal(format!("Failed to create staging bytecode dir: {}", e))
-        })?;
+        crate::BytecodeCache::mark_node_trusted(&bytecode_dir)?;
         fs::create_dir_all(&schema_dir).map_err(|e| {
             RuntimeError::Internal(format!("Failed to create staging schema dir: {}", e))
         })?;
@@ -162,7 +206,7 @@ impl PackageVault {
         if let Ok(artifacts) = serde_json::from_value::<PackageArtifactsIR>(artifacts_val.clone()) {
             for b in &artifacts.bytecodes {
                 let out_file = bytecode_dir.join(format!("{}.qbc", b.name));
-                let envelope = b.to_binary_envelope();
+                let envelope = b.try_to_binary_envelope().map_err(RuntimeError::Internal)?;
                 fs::write(&out_file, &envelope).map_err(|e| {
                     RuntimeError::Internal(format!(
                         "Failed to write recovered bytecode {:?}: {}",

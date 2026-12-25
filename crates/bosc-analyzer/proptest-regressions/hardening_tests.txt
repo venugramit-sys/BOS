@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc dc40d662c04fbaf331cd6071b5056af0f585dcba9ab81a1e44954d503519f1a1 # shrinks to f = "!(!((Customer.no == status)))"

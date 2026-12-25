@@ -1,0 +1,8 @@
+{
+  "package_id": "bos.report_samples",
+  "name": "BOS Report Samples",
+  "version": "1.0.0",
+  "publisher": "BOS",
+  "description": "Demo tax-invoice, sales-register, and matrix layouts (logo, QR, bands, nested/matrix tablix, TransHeader/Footer). Not a compliance engine — Layer 1 sales packs should rebind dataitems later.",
+  "dependencies": ["bos.core"]
+}

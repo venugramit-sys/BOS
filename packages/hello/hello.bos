@@ -1,0 +1,106 @@
+// Minimal HelloWorld vertical for Milestone 7 developability Quickstart.
+// Build:  bosc package build packages/hello -o packages/hello/hello.bospkg
+// Install: bosc package install packages/hello/hello.bospkg --db postgres://postgres:postgres@127.0.0.1:5432/bos_dev
+
+table HelloSetup {
+    caption = "Hello Setup";
+    tableType = Setup;
+    dataPerCompany = false;
+
+    primaryKeyCode: String(10) {
+        caption = "Primary Key";
+        default = "PRIMARY";
+        notNull = true;
+    };
+    welcomeMessage: String(100) {
+        caption = "Welcome Message";
+        default = "Hello from BOS";
+    };
+
+    primaryKey(primaryKeyCode);
+}
+
+page HelloSetupCard for HelloSetup {
+    pageType = Card;
+    caption = "Hello Setup";
+    insertAllowed = false;
+    deleteAllowed = false;
+
+    layout {
+        area(Content) {
+            group(General) {
+                caption = "General";
+                field(welcomeMessage);
+            }
+            group(Policies) {
+                caption = "Policies";
+            }
+            group(Defaults) {
+                caption = "Defaults";
+            }
+            group(Numbering) {
+                caption = "Numbering";
+            }
+        }
+    }
+}
+
+table HelloItem {
+    caption = "Hello Item";
+
+    code: String(20) {
+        caption = "Code";
+        notNull = true;
+    };
+    description: String(100) {
+        caption = "Description";
+    };
+
+    primaryKey(code);
+}
+
+page HelloItemCard for HelloItem {
+    pageType = Card;
+    caption = "Hello Item Card";
+
+    layout {
+        area(Content) {
+            group(General) {
+                caption = "General";
+                field(code);
+                field(description);
+            }
+        }
+    }
+}
+
+page HelloItemList for HelloItem {
+    pageType = Worksheet;
+    cardPage = HelloItemCard;
+    caption = "Hello Items";
+
+    layout {
+        area(Content) {
+            repeater(Lines) {
+                field(code);
+                field(description);
+            }
+        }
+    }
+}
+
+codeunit HelloUpgrade {
+    /// Versioned upgrade stub for 1.0 → 1.1+ (Milestone 7).
+    procedure onUpgrade(fromVersion: String, toVersion: String): boolean {
+        return true;
+    }
+}
+
+permissionset HelloUser {
+    caption = "Hello User";
+    permissions = {
+        HelloSetup = R;
+        HelloItem = RIM;
+    };
+    execute = [HelloUpgrade];
+}

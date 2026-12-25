@@ -7,9 +7,11 @@
   import ControlKitPanel from "./ControlKitPanel.svelte";
   import DataTablePanel from "./DataTablePanel.svelte";
   import DatasheetPanel from "./DatasheetPanel.svelte";
+  import WorksheetPanel from "./WorksheetPanel.svelte";
   import PageSurfacePanel from "./PageSurfacePanel.svelte";
   import StudioDesignersPanel from "./StudioDesignersPanel.svelte";
-  import { AppShell, shell } from "$lib/components/shell/index.js";
+  import DialogsShowcasePanel from "./DialogsShowcasePanel.svelte";
+  import { AppShell, shell } from "$lib/bos-ui/shell/index.js";
   import { cn } from "$lib/utils.js";
   import {
     File,
@@ -49,7 +51,8 @@
     Calendar,
     CalendarDays,
     Clock,
-    Phone
+    Phone,
+    X
   } from "lucide-svelte";
 
   // Active showcase category
@@ -429,6 +432,16 @@
       >
         Go to Live App
       </a>
+
+      <!-- Close showcase: return to the AppShell -->
+      <a
+        href="/"
+        aria-label="Close showcase and return to the app"
+        title="Close showcase"
+        class="size-8 rounded-lg border border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 flex items-center justify-center cursor-pointer transition-colors"
+      >
+        <X class="size-4" />
+      </a>
     </div>
   </header>
 
@@ -475,6 +488,13 @@
             <span class="size-2 rounded-full bg-orange-500"></span>
           </button>
           <button
+            onclick={() => (activeCategory = "worksheet")}
+            class="w-full text-left px-3 py-2 rounded-lg text-xs font-medium flex items-center justify-between transition-colors cursor-pointer {activeCategory === 'worksheet' ? 'bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 font-semibold' : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'}"
+          >
+            <span>Worksheet (Enterprise)</span>
+            <span class="size-2 rounded-full bg-indigo-500"></span>
+          </button>
+          <button
             onclick={() => (activeCategory = "datasheet")}
             class="w-full text-left px-3 py-2 rounded-lg text-xs font-medium flex items-center justify-between transition-colors cursor-pointer {activeCategory === 'datasheet' ? 'bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 font-semibold' : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'}"
           >
@@ -516,6 +536,13 @@
             <span>Theme & Personalization</span>
             <span class="size-2 rounded-full bg-rose-500"></span>
           </button>
+          <button
+            onclick={() => (activeCategory = "dialogs-notifications")}
+            class="w-full text-left px-3 py-2 rounded-lg text-xs font-medium flex items-center justify-between transition-colors cursor-pointer {activeCategory === 'dialogs-notifications' ? 'bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 font-semibold' : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'}"
+          >
+            <span>Ask Dialogs & Toasts</span>
+            <span class="size-2 rounded-full bg-amber-500"></span>
+          </button>
         </nav>
       </div>
 
@@ -531,8 +558,8 @@
             <span class="text-[10px] font-mono">docs/28</span>
           </div>
           <div class="px-3 py-1.5 rounded flex items-center justify-between text-emerald-600 dark:text-emerald-400 font-medium">
-            <span>Argon2id & Storno</span>
-            <span class="text-[10px] font-mono">v19 PHC</span>
+            <span>Bcrypt & Storno</span>
+            <span class="text-[10px] font-mono">v0.17</span>
           </div>
         </div>
       </div>
@@ -551,6 +578,7 @@
           <option value="input">Input Field</option>
           <option value="combobox">Combobox / Lookup</option>
           <option value="date-picker">Date / Time Picker</option>
+          <option value="worksheet">Worksheet (Enterprise)</option>
           <option value="datasheet">Datasheet</option>
           <option value="data-table">Data table</option>
           <option value="control-kit">Studio control kit</option>
@@ -565,7 +593,7 @@
           <div>
             <h2 class="text-xl font-bold tracking-tight">BOS App Shell & Responsive Layout</h2>
             <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Source: <code class="px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-800 text-[11px] font-mono">$lib/components/shell</code>
+              Source: <code class="px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-800 text-[11px] font-mono">$lib/bos-ui/shell</code>
             </p>
           </div>
 
@@ -1902,6 +1930,8 @@
           </div>
         </div>
 
+      {:else if activeCategory === "worksheet"}
+        <WorksheetPanel />
       {:else if activeCategory === "datasheet"}
         <DatasheetPanel />
       {:else if activeCategory === "data-table"}
@@ -1912,6 +1942,8 @@
         <PageSurfacePanel />
       {:else if activeCategory === "studio-designers"}
         <StudioDesignersPanel />
+      {:else if activeCategory === "dialogs-notifications"}
+        <DialogsShowcasePanel />
       {:else if activeCategory === "theme"}
         <!-- ==== THEME & PERSONALIZATION STORE SHOWCASE ==== -->
         <div class="space-y-2 mb-6">

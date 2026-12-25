@@ -22,7 +22,8 @@
     activeValue = "",
     searchable = true,
     searchPlaceholder = "",
-    onValueChange = null
+    onValueChange = null,
+    ...restProps
   } = $props();
 
   const uid = $props.id();
@@ -30,6 +31,7 @@
   let surface = $derived(resolveSurface("field", { status: error ? "error" : status, density: "sm" }));
 
   let searchInputEl = $state(null);
+  let triggerEl = $state(null);
   let contentEl = $state(null);
   let searchQuery = $state("");
 
@@ -69,6 +71,18 @@
           }, 30);
         });
       }
+      if (typeof window !== "undefined") {
+        const handleOutsidePointerDown = (e) => {
+          const target = /** @type {Node | null} */ (e.target);
+          if (!target) return;
+          if (triggerEl?.contains(target) || contentEl?.contains(target)) return;
+          open = false;
+        };
+        window.addEventListener("pointerdown", handleOutsidePointerDown, true);
+        return () => {
+          window.removeEventListener("pointerdown", handleOutsidePointerDown, true);
+        };
+      }
     } else {
       searchQuery = "";
     }
@@ -95,6 +109,7 @@
     }}
   >
     <SelectPrimitive.Trigger
+      bind:ref={triggerEl}
       id={fieldId}
       class={cn(
         "w-full px-2 text-xs text-left text-slate-900 dark:text-slate-100 inline-flex items-center justify-between gap-2",
@@ -103,6 +118,7 @@
         className
       )}
       aria-invalid={error ? "true" : undefined}
+      {...restProps}
     >
       <span class={cn("truncate", !selectedLabel && "text-slate-400")}>
         {selectedLabel || placeholder}

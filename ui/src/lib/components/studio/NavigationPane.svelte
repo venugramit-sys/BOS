@@ -38,6 +38,10 @@
     Sparkles,
     Info,
     SlidersHorizontal,
+    Printer,
+    Upload,
+    Download,
+    MoreVertical,
   } from "lucide-svelte";
   import {
     Button,
@@ -45,21 +49,26 @@
     ContextMenu,
     EmptyState,
     Spinner,
+    SearchInput,
   } from "$lib/bos-ui/index.js";
   import { studioStore } from "./stores/studioStore.svelte.js";
+  import { isTemplateObject } from "./designers/page/pageTemplateCatalog.js";
 
   // Category filter tabs for meta-objects inside modules
   const CATEGORIES = [
     { id: "all", label: "All", icon: Boxes },
     { id: "table", label: "Tables", icon: Table, types: ["table"] },
     { id: "page", label: "Pages", icon: Layout, types: ["page"] },
+    { id: "report", label: "Reports", icon: Printer, types: ["report"] },
     { id: "codeunit", label: "Codeunits", icon: Cpu, types: ["codeunit"] },
     { id: "statemachine", label: "Workflows", icon: Workflow, types: ["statemachine"] },
     { id: "enum", label: "Enums", icon: GitBranch, types: ["enum"] },
     { id: "permissionset", label: "Security", icon: Shield, types: ["permissionset"] },
-    { id: "menu", label: "Menus", icon: ListFilter, types: ["menu"] },
+    { id: "navmenu", label: "NavMenus", icon: ListFilter, types: ["navmenu", "menu"] },
     { id: "query", label: "Queries", icon: ListFilter, types: ["query", "view"] },
-    { id: "extension", label: "Extensions", icon: Layers, types: ["pageextension", "tableextension", "enumextension", "tablelogicextension"] },
+    { id: "logic", label: "Logic", icon: Cpu, types: ["tablelogic"] },
+    { id: "extension", label: "Extensions", icon: Layers, types: ["pageextension", "tableextension", "enumextension", "tablelogicextension", "reportextension"] },
+    { id: "more", label: "More", icon: Boxes, types: ["job", "interface", "wasmplugin", "custommetadata", "feature"] },
   ];
 
   // Group definitions for meta-object types with enterprise color coding
@@ -72,6 +81,7 @@
       badgeColor: "bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 border-blue-200/60 dark:border-blue-800/60",
       types: ["table"],
     },
+
     {
       id: "page",
       label: "Pages",
@@ -113,12 +123,12 @@
       types: ["permissionset"],
     },
     {
-      id: "menu",
-      label: "Navigation Menus",
+      id: "navmenu",
+      label: "NavMenus",
       icon: ListFilter,
       iconColor: "text-emerald-600 dark:text-emerald-400",
       badgeColor: "bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border-emerald-200/60 dark:border-emerald-800/60",
-      types: ["menu"],
+      types: ["navmenu", "menu"],
     },
     {
       id: "query",
@@ -129,16 +139,63 @@
       types: ["query", "view"],
     },
     {
+      id: "report",
+      label: "Reports",
+      icon: Printer,
+      iconColor: "text-rose-600 dark:text-rose-400",
+      badgeColor: "bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 border-rose-200/60 dark:border-rose-800/60",
+      types: ["report"],
+    },
+    {
+      id: "logic",
+      label: "Table logic",
+      icon: Cpu,
+      iconColor: "text-emerald-600 dark:text-emerald-400",
+      badgeColor: "bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border-emerald-200/60 dark:border-emerald-800/60",
+      types: ["tablelogic"],
+    },
+    {
       id: "extension",
       label: "Extensions & Customizations",
       icon: Layers,
       iconColor: "text-purple-600 dark:text-purple-400",
       badgeColor: "bg-purple-50 dark:bg-purple-950/60 text-purple-700 dark:text-purple-300 border-purple-200/60 dark:border-purple-800/60",
-      types: ["pageextension", "tableextension", "enumextension", "tablelogicextension"],
+      types: ["pageextension", "tableextension", "enumextension", "tablelogicextension", "reportextension"],
+    },
+    {
+      id: "more",
+      label: "Jobs, interfaces, and metadata",
+      icon: Boxes,
+      iconColor: "text-slate-600 dark:text-slate-400",
+      badgeColor: "bg-slate-50 dark:bg-slate-950/60 text-slate-700 dark:text-slate-300 border-slate-200/60 dark:border-slate-800/60",
+      types: ["job", "interface", "wasmplugin", "custommetadata", "feature"],
     },
   ];
 
   let selectedCategory = $state("all");
+  let isCreateMenuOpen = $state(false);
+  let isFilterMenuOpen = $state(false);
+  let openModuleMenuId = $state(null);
+
+  const currentCategoryLabel = $derived(
+    CATEGORIES.find((c) => c.id === selectedCategory)?.label ?? "All"
+  );
+
+  const categoryCounts = $derived.by(() => {
+    const catalog = (studioStore.catalog || []).filter((obj) => {
+      if (isTemplateObject(obj)) return false;
+      return true;
+    });
+    const counts = { all: catalog.length };
+    for (const cat of CATEGORIES) {
+      if (cat.id === "all") continue;
+      counts[cat.id] = catalog.filter((obj) =>
+        cat.types?.includes(obj.object_type?.toLowerCase())
+      ).length;
+    }
+    return counts;
+  });
+
   let collapsedModules = $state({});
   let collapsedFeatures = $state({});
   let collapsedSubgroups = $state({});
@@ -433,11 +490,11 @@
         badgeStyle: "bg-red-50 dark:bg-red-950/60 text-red-700 dark:text-red-300 border-red-200/60 dark:border-red-800/60",
       };
     }
-    if (type === "menu") {
+    if (type === "navmenu" || type === "menu") {
       return {
         icon: ListFilter,
         color: "text-emerald-500/70 dark:text-emerald-400/70",
-        badge: "Menu",
+        badge: "NavMenu",
         badgeStyle: "bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border-emerald-200/60 dark:border-emerald-800/60",
       };
     }
@@ -447,6 +504,14 @@
         color: "text-orange-500/70 dark:text-orange-400/70",
         badge: item.definition?.status || "feature",
         badgeStyle: "bg-orange-50 dark:bg-orange-950/60 text-orange-700 dark:text-orange-300 border-orange-200/60 dark:border-orange-800/60",
+      };
+    }
+    if (type === "report") {
+      return {
+        icon: Printer,
+        color: "text-rose-500/70 dark:text-rose-400/70",
+        badge: item.sub_type || "Report",
+        badgeStyle: "bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 border-rose-200/60 dark:border-rose-800/60",
       };
     }
     if (type.includes("extension")) {
@@ -535,8 +600,9 @@
       return rawPkg;
     }
 
-    // 2. Associate catalog objects with target module
+    // 2. Associate catalog objects with target module (completely skip tablelogic and template objects)
     for (const obj of studioStore.catalog) {
+      if (isTemplateObject(obj)) continue;
       const targetPkgId = resolveTargetPackage(obj);
       if (!pkgMap.has(targetPkgId)) {
         pkgMap.set(targetPkgId, {
@@ -578,11 +644,9 @@
         if (g.id === "table") {
           const tableObjs = rawObjs.filter((o) => g.types.includes(o.object_type));
           for (const tbl of tableObjs) {
-            const companion = findCompanionLogic(tbl.name, rawObjs);
             const tblMatches = !query || tbl.name.toLowerCase().includes(query) || (tbl.caption && tbl.caption.toLowerCase().includes(query));
-            const compMatches = companion && (!query || companion.name.toLowerCase().includes(query));
-            if (tblMatches || compMatches) {
-              items.push({ ...tbl, companion });
+            if (tblMatches) {
+              items.push(tbl);
             }
           }
         } else {
@@ -620,9 +684,17 @@
       // 3. Extract distinct features defined in this module
       const featureDefsMap = new Map();
 
+      // Helper to check template feature
+      const isTemplateFeature = (fName, fCap = "") => {
+        const n = String(fName || "").toLowerCase();
+        const c = String(fCap || "").toLowerCase();
+        return n.includes("loginexperience") || c.includes("login experience") || n === "logintemplates";
+      };
+
       // Registered feature meta-objects
       for (const o of allObjs) {
         if (o.object_type === "feature") {
+          if (isTemplateFeature(o.name, o.caption) || isTemplateObject(o)) continue;
           featureDefsMap.set(o.name, {
             id: o.name,
             name: o.name,
@@ -638,6 +710,7 @@
       // Discovered feature references from object definitions
       for (const o of allObjs) {
         if (o.object_type !== "feature" && o.feature && !featureDefsMap.has(o.feature)) {
+          if (isTemplateFeature(o.feature) || isTemplateObject(o)) continue;
           featureDefsMap.set(o.feature, {
             id: o.feature,
             name: o.feature,
@@ -653,7 +726,7 @@
       // Distribute non-feature meta-objects to feature groups or unassigned
       const unassignedObjs = [];
       for (const o of allObjs) {
-        if (o.object_type === "feature") continue;
+        if (o.object_type === "feature" || isTemplateObject(o)) continue;
         if (o.feature && featureDefsMap.has(o.feature)) {
           featureDefsMap.get(o.feature).objects.push(o);
         } else {
@@ -664,6 +737,7 @@
       // Build structured feature groups
       const featureGroups = [];
       for (const [featId, featData] of featureDefsMap.entries()) {
+        if (isTemplateFeature(featId, featData.caption)) continue;
         const featMatches = !query || featId.toLowerCase().includes(query) || featData.caption.toLowerCase().includes(query);
         const groups = groupObjectsByType(featData.objects);
         const totalObjCount = featData.objects.length;
@@ -750,35 +824,142 @@
   ></button>
 
   <aside
-    class="fixed md:static inset-y-0 left-0 z-50 w-80 md:w-80 h-full border-r border-slate-200 dark:border-slate-800 bg-slate-50/90 dark:bg-slate-950/80 flex flex-col shrink-0 transition-transform duration-200 ease-in-out shadow-lg md:shadow-none"
+    class="fixed md:static inset-y-0 left-0 z-50 w-72 sm:w-80 md:w-80 max-w-[88vw] h-full border-r border-slate-200 dark:border-slate-800 bg-slate-50/90 dark:bg-slate-950/80 flex flex-col shrink-0 transition-transform duration-200 ease-in-out shadow-lg md:shadow-none"
   >
-    <!-- Top Header: Architecture Title & Actions -->
-    <div class="p-3 border-b border-slate-200/80 dark:border-slate-800/80 space-y-2.5 bg-white/60 dark:bg-slate-900/60 backdrop-blur-xs">
-      <div class="flex items-center justify-between">
-        <div class="flex items-center gap-2">
-          <div class="size-7 rounded-lg bg-indigo-600/10 dark:bg-indigo-400/10 text-indigo-600 dark:text-indigo-400 flex items-center justify-center">
-            <Boxes class="size-4" />
+    <!-- Top Header: Architecture Title, Quick Actions & Search -->
+    <div class="relative z-30 p-2.5 border-b border-slate-200/80 dark:border-slate-800/80 space-y-2 bg-white dark:bg-slate-900 select-none shadow-2xs">
+      <!-- Row 1: Title, Dynamic Badge & Action Toolbar -->
+      <div class="flex items-center justify-between gap-1.5">
+        <div class="flex items-center gap-1.5 min-w-0">
+          <div class="size-6 rounded-lg bg-indigo-600/10 dark:bg-indigo-400/10 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
+            <Boxes class="size-3.5" />
           </div>
-          <div>
-            <div class="flex items-center gap-1.5">
-              <span class="text-xs font-bold tracking-tight text-slate-900 dark:text-slate-100 uppercase">
-                BOS MODULES
-              </span>
-              <span class="text-[10px] font-bold px-1.5 py-0.2 rounded-full bg-indigo-100 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300">
-                {modules.length}
-              </span>
-            </div>
-            <p class="text-[10px] text-slate-400 dark:text-slate-500">
-              {studioStore.catalog.length} Meta-Objects registered
-            </p>
+          <div class="flex items-center gap-1.5 min-w-0">
+            <span class="text-xs font-bold tracking-tight text-slate-900 dark:text-slate-100 uppercase truncate">
+              Modules
+            </span>
+            <span
+              class="text-[10px] font-bold font-mono px-1.5 py-0.2 rounded-full bg-slate-200/70 dark:bg-slate-800 text-slate-600 dark:text-slate-300 shrink-0"
+              title={`${studioStore.catalog.length} meta-objects across ${modules.length} modules`}
+            >
+              {studioStore.catalog.length}
+            </span>
           </div>
         </div>
 
-        <div class="flex items-center gap-0.5">
+        <!-- Action Toolbar with Integrated "+ New" Dropdown -->
+        <div class="flex items-center gap-0.5 shrink-0">
+          <!-- Quick "+ New" Dropdown Capsule -->
+          <div class="relative">
+            <button
+              type="button"
+              class="h-6.5 px-2 rounded-md bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 text-white text-[11px] font-semibold flex items-center gap-1 shadow-2xs transition-all cursor-pointer"
+              onclick={() => (isCreateMenuOpen = !isCreateMenuOpen)}
+              title="Add Architecture Component (Module, Feature, or Object)"
+              aria-expanded={isCreateMenuOpen}
+            >
+              <Plus class="size-3 stroke-[2.5]" />
+              <span>New</span>
+              <ChevronDown class="size-2.5 opacity-80" />
+            </button>
+
+            {#if isCreateMenuOpen}
+              <div
+                class="fixed inset-0 z-40"
+                onclick={() => (isCreateMenuOpen = false)}
+                role="presentation"
+              ></div>
+              <div
+                class="absolute right-0 top-7.5 w-52 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 shadow-xl py-1 z-50 select-none animate-in fade-in zoom-in-95 duration-100"
+              >
+                <div class="px-3 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                  New Component
+                </div>
+                <button
+                  type="button"
+                  class="w-full px-3 py-1.5 flex items-center gap-2.5 text-xs text-slate-700 dark:text-slate-200 hover:bg-indigo-50 dark:hover:bg-indigo-950/60 hover:text-indigo-600 dark:hover:text-indigo-400 transition-colors text-left cursor-pointer"
+                  onclick={() => {
+                    isCreateMenuOpen = false;
+                    studioStore.openArchitectureModal("module");
+                  }}
+                >
+                  <Package class="size-3.5 text-indigo-500 shrink-0" />
+                  <div class="flex flex-col">
+                    <span class="font-semibold leading-tight">Module / Package</span>
+                    <span class="text-[10px] text-slate-400 leading-tight">Isolated .bospkg container</span>
+                  </div>
+                </button>
+                <div class="my-1 border-t border-slate-100 dark:border-slate-800"></div>
+                <div class="px-3 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                  Transfer
+                </div>
+                <button
+                  type="button"
+                  class="w-full px-3 py-1.5 flex items-center gap-2.5 text-xs text-slate-700 dark:text-slate-200 hover:bg-emerald-50 dark:hover:bg-emerald-950/60 hover:text-emerald-700 dark:hover:text-emerald-300 transition-colors text-left cursor-pointer"
+                  onclick={() => {
+                    isCreateMenuOpen = false;
+                    studioStore.openModuleTransfer("import");
+                  }}
+                >
+                  <Upload class="size-3.5 text-emerald-600 shrink-0" />
+                  <div class="flex flex-col">
+                    <span class="font-semibold leading-tight">Import Module</span>
+                    <span class="text-[10px] text-slate-400 leading-tight">Install .bos-module.json bundle</span>
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  class="w-full px-3 py-1.5 flex items-center gap-2.5 text-xs text-slate-700 dark:text-slate-200 hover:bg-sky-50 dark:hover:bg-sky-950/60 hover:text-sky-700 dark:hover:text-sky-300 transition-colors text-left cursor-pointer"
+                  onclick={() => {
+                    isCreateMenuOpen = false;
+                    studioStore.openModuleTransfer("export");
+                  }}
+                >
+                  <Download class="size-3.5 text-sky-600 shrink-0" />
+                  <div class="flex flex-col">
+                    <span class="font-semibold leading-tight">Export Module</span>
+                    <span class="text-[10px] text-slate-400 leading-tight">Download portable JSON bundle</span>
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  class="w-full px-3 py-1.5 flex items-center gap-2.5 text-xs text-slate-700 dark:text-slate-200 hover:bg-amber-50 dark:hover:bg-amber-950/60 hover:text-amber-600 dark:hover:text-amber-400 transition-colors text-left cursor-pointer"
+                  onclick={() => {
+                    isCreateMenuOpen = false;
+                    studioStore.openArchitectureModal("feature");
+                  }}
+                >
+                  <Sparkles class="size-3.5 text-amber-500 shrink-0" />
+                  <div class="flex flex-col">
+                    <span class="font-semibold leading-tight">Feature</span>
+                    <span class="text-[10px] text-slate-400 leading-tight">Domain capability group</span>
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  class="w-full px-3 py-1.5 flex items-center gap-2.5 text-xs text-slate-700 dark:text-slate-200 hover:bg-sky-50 dark:hover:bg-sky-950/60 hover:text-sky-600 dark:hover:text-sky-400 transition-colors text-left cursor-pointer"
+                  onclick={() => {
+                    isCreateMenuOpen = false;
+                    studioStore.openArchitectureModal("object");
+                  }}
+                >
+                  <Boxes class="size-3.5 text-sky-500 shrink-0" />
+                  <div class="flex flex-col">
+                    <span class="font-semibold leading-tight">Meta-Object</span>
+                    <span class="text-[10px] text-slate-400 leading-tight">Table, Page, Codeunit...</span>
+                  </div>
+                </button>
+              </div>
+            {/if}
+          </div>
+
+          <div class="h-3.5 w-px bg-slate-200 dark:bg-slate-800 mx-0.5"></div>
+
+          <!-- Collapse/Expand All -->
           <button
             type="button"
-            class="p-1 rounded text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-200/60 dark:hover:bg-slate-800 transition-colors"
-            title={allCollapsed ? "Expand All (Modules, Features & Groups)" : "Collapse All (Modules, Features & Groups)"}
+            class="p-1 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-200/60 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+            title={allCollapsed ? "Expand All" : "Collapse All"}
             onclick={toggleAll}
             aria-label="Toggle collapse/expand all"
           >
@@ -788,19 +969,24 @@
               <ChevronsDownUp class="size-3.5" />
             {/if}
           </button>
+
+          <!-- Refresh Catalog -->
           <button
             type="button"
-            class="p-1 rounded text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-200/60 dark:hover:bg-slate-800"
+            class="p-1 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-200/60 dark:hover:bg-slate-800 transition-colors cursor-pointer"
             title="Refresh Catalog"
             onclick={() => studioStore.loadCatalog()}
             aria-label="Refresh catalog"
           >
             <RefreshCw class={"size-3.5 " + (studioStore.isLoadingCatalog ? "animate-spin" : "")} />
           </button>
+
+          <!-- Collapse Navigation -->
           <button
             type="button"
-            class="p-1 rounded text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-200/60 dark:hover:bg-slate-800"
+            class="p-1 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-200/60 dark:hover:bg-slate-800 transition-colors cursor-pointer"
             onclick={() => studioStore.collapseNav()}
+            title="Collapse sidebar (Ctrl+B)"
             aria-label="Collapse navigation"
           >
             <ChevronLeft class="size-4" />
@@ -808,90 +994,111 @@
         </div>
       </div>
 
-      <!-- Quick Action: Guided Architecture Addition -->
-      <div class="space-y-1.5">
-        <Button
-          class="w-full justify-center text-xs h-8 shadow-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white gap-1.5"
-          size="sm"
-          icon={Plus}
-          onclick={() => studioStore.openArchitectureModal("module")}
-        >
-          Add Architecture Component...
-        </Button>
-
-        <div class="grid grid-cols-3 gap-1">
-          <button
-            type="button"
-            class="flex items-center justify-center gap-1 py-1 px-1 rounded text-[10px] font-semibold bg-white hover:bg-slate-100 dark:bg-slate-900 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 transition-colors border border-slate-200 dark:border-slate-800 shadow-2xs"
-            onclick={() => studioStore.openArchitectureModal("module")}
-            title="Create new Module / Package"
-          >
-            <Package class="size-3 text-indigo-500 shrink-0" />
-            <span class="truncate">+ Module</span>
-          </button>
-          <button
-            type="button"
-            class="flex items-center justify-center gap-1 py-1 px-1 rounded text-[10px] font-semibold bg-white hover:bg-slate-100 dark:bg-slate-900 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 transition-colors border border-slate-200 dark:border-slate-800 shadow-2xs"
-            onclick={() => studioStore.openArchitectureModal("feature")}
-            title="Create new Feature under module"
-          >
-            <Sparkles class="size-3 text-orange-500 shrink-0" />
-            <span class="truncate">+ Feature</span>
-          </button>
-          <button
-            type="button"
-            class="flex items-center justify-center gap-1 py-1 px-1 rounded text-[10px] font-semibold bg-white hover:bg-slate-100 dark:bg-slate-900 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 transition-colors border border-slate-200 dark:border-slate-800 shadow-2xs"
-            onclick={() => studioStore.openArchitectureModal("object")}
-            title="Create new Meta-Object"
-          >
-            <Boxes class="size-3 text-blue-500 shrink-0" />
-            <span class="truncate">+ Object</span>
-          </button>
+      <!-- Row 2: Search Input & Category Filter Dropdown (Beside Search) -->
+      <div class="flex items-center gap-1.5">
+        <!-- Real-Time Search Bar -->
+        <div class="flex-1 min-w-0">
+          <SearchInput
+            bind:value={studioStore.searchQuery}
+            placeholder="Filter modules, features, objects..."
+          />
         </div>
-      </div>
 
-      <!-- Real-Time Search Bar -->
-      <div class="relative">
-        <Search class="size-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
-        <input
-          type="search"
-          bind:value={studioStore.searchQuery}
-          placeholder="Filter modules, features, or objects..."
-          class="w-full text-xs pl-8 pr-7 py-1.5 rounded-md border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:ring-1 focus:ring-indigo-500"
-        />
-        {#if studioStore.searchQuery}
+        <!-- Category Filter Popover Trigger (Beside Search Input) -->
+        <div class="relative shrink-0">
           <button
             type="button"
-            class="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
-            onclick={() => (studioStore.searchQuery = "")}
-            aria-label="Clear search"
+            class={"h-7.5 px-2 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 transition-all shadow-2xs cursor-pointer " +
+              (selectedCategory !== "all"
+                ? "bg-indigo-50 dark:bg-indigo-950/70 border-indigo-300 dark:border-indigo-700 text-indigo-700 dark:text-indigo-300 font-semibold"
+                : "bg-white dark:bg-slate-900 border-slate-200/90 dark:border-slate-800/90 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white")}
+            onclick={() => (isFilterMenuOpen = !isFilterMenuOpen)}
+            title={`Filter by Category (Current: ${currentCategoryLabel})`}
+            aria-expanded={isFilterMenuOpen}
+            aria-label="Filter objects by category"
           >
-            <X class="size-3" />
+            <Filter class="size-3.5" />
+            <span class="hidden sm:inline text-[11px] truncate max-w-[80px]">{currentCategoryLabel}</span>
+            <span
+              class={
+                "text-[10px] font-mono px-1 py-0.2 rounded-full " +
+                (selectedCategory !== "all"
+                  ? "bg-indigo-200/70 dark:bg-indigo-900 text-indigo-800 dark:text-indigo-200 font-bold"
+                  : "bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400")
+              }
+            >
+              {categoryCounts[selectedCategory] ?? 0}
+            </span>
+            <ChevronDown class="size-2.5 opacity-70" />
           </button>
-        {/if}
-      </div>
 
-      <!-- Category Filter Chips -->
-      <div class="flex items-center gap-1 overflow-x-auto pb-0.5 no-scrollbar">
-        {#each CATEGORIES as cat (cat.id)}
-          <button
-            type="button"
-            class={
-              "px-2 py-0.5 rounded text-[11px] font-medium whitespace-nowrap transition-colors " +
-              (selectedCategory === cat.id
-                ? "bg-indigo-600 text-white shadow-xs font-semibold"
-                : "bg-slate-200/60 dark:bg-slate-800 text-slate-600 dark:text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-700")
-            }
-            onclick={() => (selectedCategory = cat.id)}
-          >
-            {cat.label}
-          </button>
-        {/each}
+          {#if isFilterMenuOpen}
+            <div
+              class="fixed inset-0 z-40"
+              onclick={() => (isFilterMenuOpen = false)}
+              role="presentation"
+            ></div>
+            <div
+              class="absolute right-0 top-8.5 w-56 max-h-80 overflow-y-auto bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 shadow-xl py-1 z-50 select-none animate-in fade-in zoom-in-95 duration-100"
+            >
+              <div class="px-3 py-1.5 flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-slate-400 border-b border-slate-100 dark:border-slate-800/80 mb-0.5">
+                <span>Category Filter</span>
+                {#if selectedCategory !== "all"}
+                  <button
+                    type="button"
+                    class="text-indigo-600 dark:text-indigo-400 hover:underline capitalize cursor-pointer text-[10px]"
+                    onclick={() => {
+                      selectedCategory = "all";
+                      isFilterMenuOpen = false;
+                    }}
+                  >
+                    Reset
+                  </button>
+                {/if}
+              </div>
+
+              {#each CATEGORIES as cat (cat.id)}
+                {@const count = categoryCounts[cat.id] ?? 0}
+                {@const isSelected = selectedCategory === cat.id}
+                {@const CatIcon = cat.icon}
+                <button
+                  type="button"
+                  class={"w-full px-3 py-1.5 flex items-center justify-between gap-2 text-xs transition-colors text-left cursor-pointer " +
+                    (isSelected
+                      ? "bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 font-semibold"
+                      : "text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white")}
+                  onclick={() => {
+                    selectedCategory = cat.id;
+                    isFilterMenuOpen = false;
+                  }}
+                >
+                  <span class="flex items-center gap-2 min-w-0">
+                    <CatIcon class={"size-3.5 shrink-0 " + (isSelected ? "text-indigo-600 dark:text-indigo-400" : "text-slate-400 dark:text-slate-500")} />
+                    <span class="truncate">{cat.label}</span>
+                  </span>
+                  <div class="flex items-center gap-1.5 shrink-0">
+                    <span
+                      class={"text-[10px] font-mono px-1.5 py-0.2 rounded-full shrink-0 " +
+                        (isSelected
+                          ? "bg-indigo-200/70 dark:bg-indigo-900 text-indigo-800 dark:text-indigo-200 font-bold"
+                          : "bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400")}
+                    >
+                      {count}
+                    </span>
+                    {#if isSelected}
+                      <Check class="size-3 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                    {/if}
+                  </div>
+                </button>
+              {/each}
+            </div>
+          {/if}
+        </div>
       </div>
     </div>
 
     <!-- Modules, Features & Objects Tree List -->
-    <div class="flex-1 min-h-0 overflow-y-auto px-2 py-2 space-y-1.5 focus:outline-none">
+    <div class="relative z-0 flex-1 min-h-0 overflow-y-auto px-2 py-2 space-y-1.5 focus:outline-none">
       {#if studioStore.isLoadingCatalog && studioStore.catalog.length === 0}
         <div class="py-12 flex flex-col items-center justify-center gap-2.5 text-xs text-slate-400">
           <Spinner size="md" />
@@ -923,110 +1130,150 @@
               {@const isModExpanded = !collapsedModules[mod.id] || Boolean(studioStore.searchQuery)}
               <div class="rounded-lg border border-slate-200/90 dark:border-slate-800/90 bg-white dark:bg-slate-900/70 overflow-hidden shadow-2xs">
                 <!-- Production-Grade Module Section Header -->
-                <div class="group px-3 py-2 hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors">
-                  <!-- Row 1: Module Identity, Badges & Elevated Action Dock -->
-                  <div class="flex items-center justify-between gap-2">
+                <div class="px-3 py-2 hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors">
+                  <!-- Row 1: Module Identity, Badges & Dropdown Action Menu -->
+                  <div class="flex items-center justify-between gap-1.5">
                     <button
                       type="button"
                       data-module-id={mod.id}
-                      class="flex items-center gap-2 min-w-0 flex-1 text-left cursor-pointer focus:outline-none"
+                      class="flex items-center gap-1.5 min-w-0 flex-1 text-left cursor-pointer focus:outline-none"
                       onclick={() => toggleModule(mod.id)}
                       aria-expanded={isModExpanded}
                     >
-                      <span class={"p-0.5 rounded text-slate-400 group-hover:text-slate-600 dark:group-hover:text-slate-200 transition-transform duration-150 " + (isModExpanded ? "rotate-90" : "")}>
+                      <span class={"p-0.5 rounded text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition-transform duration-150 shrink-0 " + (isModExpanded ? "rotate-90" : "")}>
                         <ChevronRight class="size-3.5" />
                       </span>
                       <Package class={"size-4 shrink-0 " + (mod.isCore ? "text-indigo-600 dark:text-indigo-400" : "text-emerald-600 dark:text-emerald-400")} />
-                      <span class="text-xs font-bold font-mono text-slate-900 dark:text-slate-100 tracking-tight truncate">
+                      <span class="text-xs font-bold font-mono text-slate-900 dark:text-slate-100 tracking-tight shrink-0">
                         {mod.id}
                       </span>
-                    </button>
-
-                    <!-- Right Controls: Elevated Floating Action Capsule & Counter -->
-                    <div class="flex items-center gap-1.5 shrink-0">
-                      <!-- Hover Actions Dock: Distinct floating pill with background, subtle border, shadow, and clear button targets -->
-                      <div class="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-all duration-150 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 shadow-xs rounded-md px-1 py-0.5">
-                        <button
-                          type="button"
-                          class="p-1 rounded hover:bg-orange-100/70 dark:hover:bg-orange-950/70 text-slate-500 hover:text-orange-600 dark:text-slate-400 dark:hover:text-orange-400 transition-colors"
-                          title="Add Feature"
-                          onclick={(e) => {
-                            e.stopPropagation();
-                            studioStore.openArchitectureModal("feature", mod.id);
-                          }}
-                          aria-label="Add feature to module"
-                        >
-                          <Sparkles class="size-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          class="p-1 rounded hover:bg-indigo-100/70 dark:hover:bg-indigo-950/70 text-slate-500 hover:text-indigo-600 dark:text-slate-400 dark:hover:text-indigo-400 transition-colors"
-                          title="Add Meta-Object"
-                          onclick={(e) => {
-                            e.stopPropagation();
-                            studioStore.openArchitectureModal("object", mod.id);
-                          }}
-                          aria-label="Add object to module"
-                        >
-                          <Plus class="size-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          class="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200 transition-colors"
-                          title="Module Details"
-                          onclick={(e) => {
-                            e.stopPropagation();
-                            studioStore.openDetailCard("module", mod);
-                          }}
-                          aria-label="Inspect module"
-                        >
-                          <Info class="size-3.5" />
-                        </button>
-                        <div class="h-3 w-px bg-slate-200 dark:bg-slate-700 mx-0.5"></div>
-                        <!-- Module Level Collapse All -->
-                        <button
-                          type="button"
-                          class="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200 transition-colors"
-                          title={isModuleFeaturesCollapsed(mod) ? `Expand all in ${mod.id}` : `Collapse all in ${mod.id}`}
-                          onclick={(e) => toggleModuleCollapseAll(mod, e)}
-                          aria-label="Toggle collapse all in module"
-                        >
-                          {#if isModuleFeaturesCollapsed(mod)}
-                            <ChevronsUpDown class="size-3.5" />
-                          {:else}
-                            <ChevronsDownUp class="size-3.5" />
-                          {/if}
-                        </button>
-                      </div>
-
-                      <!-- Count Badge -->
-                      <span class="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-mono border border-slate-200/80 dark:border-slate-700/80 min-w-5 text-center">
-                        {mod.visibleCount}
-                      </span>
-                    </div>
-                  </div>
-
-                  <!-- Row 2: Full-Length Description + Metadata Tags (CORE & Version) -->
-                  <div class="mt-1 w-full pl-6 pr-1 flex items-center justify-between gap-2">
-                    <button
-                      type="button"
-                      class="min-w-0 flex-1 text-left cursor-pointer focus:outline-none"
-                      onclick={() => toggleModule(mod.id)}
-                    >
-                      <p class="text-[11px] font-medium text-slate-600 dark:text-slate-400 leading-snug line-clamp-2">
-                        {mod.name && mod.name !== mod.id ? mod.name : 'Core system components and business logic'}
-                      </p>
-                    </button>
-                    <div class="flex items-center gap-1.5 shrink-0">
                       {#if mod.isCore}
-                        <span class="text-[9px] font-bold px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/80 text-indigo-700 dark:text-indigo-300 border border-indigo-200/60 dark:border-indigo-800/60 uppercase tracking-wider">
+                        <span class="text-[9px] font-bold px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/80 text-indigo-700 dark:text-indigo-300 border border-indigo-200/60 dark:border-indigo-800/60 uppercase tracking-wider shrink-0">
                           CORE
                         </span>
                       {/if}
-                      <span class="text-[9px] font-mono text-slate-400 dark:text-slate-500 bg-slate-100 dark:bg-slate-800/80 px-1.5 py-0.5 rounded border border-slate-200/60 dark:border-slate-700/60">
+                      <span class="text-[9px] font-mono text-slate-400 dark:text-slate-500 bg-slate-100 dark:bg-slate-800/80 px-1.5 py-0.5 rounded border border-slate-200/60 dark:border-slate-700/60 shrink-0">
                         v{mod.version}
                       </span>
+                    </button>
+
+                    <!-- Right Controls: Counter & Dropdown Action Menu Trigger -->
+                    <div class="flex items-center gap-1 shrink-0">
+                      <!-- Count Badge -->
+                      <span class="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-mono border border-slate-200/80 dark:border-slate-700/80 min-w-5 text-center shrink-0">
+                        {mod.visibleCount}
+                      </span>
+
+                      <!-- Module Action Dropdown Trigger -->
+                      <div class="relative shrink-0">
+                        <button
+                          type="button"
+                          class="p-1 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                          title={`Actions for ${mod.id}`}
+                          onclick={(e) => {
+                            e.stopPropagation();
+                            openModuleMenuId = openModuleMenuId === mod.id ? null : mod.id;
+                          }}
+                          aria-label={`Actions for module ${mod.id}`}
+                          aria-expanded={openModuleMenuId === mod.id}
+                        >
+                          <MoreVertical class="size-3.5" />
+                        </button>
+
+                        {#if openModuleMenuId === mod.id}
+                          <div
+                            class="fixed inset-0 z-40"
+                            onclick={(e) => {
+                              e.stopPropagation();
+                              openModuleMenuId = null;
+                            }}
+                            role="presentation"
+                          ></div>
+                          <div
+                            class="absolute right-0 top-7 w-48 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 shadow-xl py-1 z-50 select-none animate-in fade-in zoom-in-95 duration-100"
+                            onclick={(e) => e.stopPropagation()}
+                          >
+                            <div class="px-3 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                              Module Actions
+                            </div>
+                            <button
+                              type="button"
+                              class="w-full px-3 py-1.5 flex items-center gap-2 text-xs text-slate-700 dark:text-slate-200 hover:bg-orange-50 dark:hover:bg-orange-950/60 hover:text-orange-600 dark:hover:text-orange-400 transition-colors text-left cursor-pointer"
+                              onclick={() => {
+                                openModuleMenuId = null;
+                                studioStore.openArchitectureModal("feature", mod.id);
+                              }}
+                            >
+                              <Sparkles class="size-3.5 text-orange-500 shrink-0" />
+                              <span>Add Feature</span>
+                            </button>
+                            <button
+                              type="button"
+                              class="w-full px-3 py-1.5 flex items-center gap-2 text-xs text-slate-700 dark:text-slate-200 hover:bg-indigo-50 dark:hover:bg-indigo-950/60 hover:text-indigo-600 dark:hover:text-indigo-400 transition-colors text-left cursor-pointer"
+                              onclick={() => {
+                                openModuleMenuId = null;
+                                studioStore.openArchitectureModal("object", mod.id);
+                              }}
+                            >
+                              <Plus class="size-3.5 text-indigo-500 shrink-0" />
+                              <span>Add Meta-Object</span>
+                            </button>
+                            <button
+                              type="button"
+                              class="w-full px-3 py-1.5 flex items-center gap-2 text-xs text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100 transition-colors text-left cursor-pointer"
+                              onclick={() => {
+                                openModuleMenuId = null;
+                                studioStore.openDetailCard("module", mod);
+                              }}
+                            >
+                              <Info class="size-3.5 text-slate-500 shrink-0" />
+                              <span>Module Details</span>
+                            </button>
+                            <button
+                              type="button"
+                              class="w-full px-3 py-1.5 flex items-center gap-2 text-xs text-slate-700 dark:text-slate-200 hover:bg-sky-50 dark:hover:bg-sky-950/60 hover:text-sky-600 dark:hover:text-sky-400 transition-colors text-left cursor-pointer"
+                              onclick={() => {
+                                openModuleMenuId = null;
+                                studioStore.openModuleTransfer("export", mod.id);
+                              }}
+                            >
+                              <Download class="size-3.5 text-sky-500 shrink-0" />
+                              <span>Export Module</span>
+                            </button>
+                            <div class="my-1 border-t border-slate-100 dark:border-slate-800"></div>
+                            <button
+                              type="button"
+                              class="w-full px-3 py-1.5 flex items-center gap-2 text-xs text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors text-left cursor-pointer"
+                              onclick={(e) => {
+                                openModuleMenuId = null;
+                                toggleModuleCollapseAll(mod, e);
+                              }}
+                            >
+                              {#if isModuleFeaturesCollapsed(mod)}
+                                <ChevronsUpDown class="size-3.5 text-slate-500 shrink-0" />
+                                <span>Expand All in Module</span>
+                              {:else}
+                                <ChevronsDownUp class="size-3.5 text-slate-500 shrink-0" />
+                                <span>Collapse All in Module</span>
+                              {/if}
+                            </button>
+                          </div>
+                        {/if}
+                      </div>
                     </div>
+                  </div>
+
+                  <!-- Row 2: Full-Length Clean Module Description -->
+                  <div class="mt-1 w-full pl-6 pr-1">
+                    <button
+                      type="button"
+                      class="w-full text-left cursor-pointer focus:outline-none"
+                      onclick={() => toggleModule(mod.id)}
+                    >
+                      <p class="text-[11px] font-normal text-slate-500 dark:text-slate-400 leading-snug line-clamp-2 hover:text-slate-700 dark:hover:text-slate-300 transition-colors">
+                        {mod.name && mod.name !== mod.id ? mod.name : 'Core system components and business logic'}
+                      </p>
+                    </button>
                   </div>
                 </div>
 
@@ -1208,51 +1455,6 @@
                                               </div>
                                             </div>
                                           </div>
-
-                                          <!-- Nested Companion TableLogic -->
-                                          {#if item.companion}
-                                            {@const comp = item.companion}
-                                            {@const isCompSelected = selectedId === (comp.id || comp.name)}
-                                            <div
-                                              class={
-                                                "group relative ml-3 flex items-center justify-between px-2 py-1 rounded text-[11px] cursor-pointer transition-colors border " +
-                                                (isCompSelected
-                                                  ? "bg-emerald-50/90 dark:bg-emerald-950/50 border-emerald-200 dark:border-emerald-800 text-emerald-900 dark:text-emerald-200 font-medium"
-                                                  : "border-transparent hover:bg-slate-200/60 dark:hover:bg-slate-800/60 text-slate-600 dark:text-slate-400")
-                                              }
-                                              role="treeitem"
-                                              aria-selected={isCompSelected}
-                                              tabindex="0"
-                                              onclick={() => openObject(comp, "code", mod.id)}
-                                              oncontextmenu={() => handleSelect(comp, mod.id)}
-                                              onkeydown={(e) => {
-                                                if (e.key === "Enter") openObject(comp, "code", mod.id);
-                                              }}
-                                            >
-                                              <div class="flex items-center gap-1.5 min-w-0 pr-1 flex-1">
-                                                <Cpu class="size-3 text-emerald-500/70 dark:text-emerald-400/70 shrink-0 opacity-65 group-hover:opacity-100 transition-opacity" />
-                                                <span class="truncate font-mono text-[10px] text-slate-600 dark:text-slate-400 group-hover:text-emerald-800 dark:group-hover:text-emerald-200">
-                                                  {comp.name}
-                                                </span>
-                                              </div>
-                                              <div class="flex items-center gap-1 shrink-0 ml-auto">
-                                                <div class="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity shrink-0">
-                                                  <button
-                                                    type="button"
-                                                    class="p-0.5 rounded hover:bg-slate-300 dark:hover:bg-slate-700 text-slate-500 hover:text-slate-900 dark:hover:text-slate-100"
-                                                    title="View Code (Ctrl+Enter)"
-                                                    onclick={(e) => {
-                                                      e.stopPropagation();
-                                                      openObject(comp, "code", mod.id);
-                                                    }}
-                                                    aria-label="View logic code"
-                                                  >
-                                                    <FileCode class="size-3" />
-                                                  </button>
-                                                </div>
-                                              </div>
-                                            </div>
-                                          {/if}
                                         {/each}
                                       </div>
                                     {/if}
@@ -1400,51 +1602,6 @@
                                             </div>
                                           </div>
                                         </div>
-
-                                        <!-- Nested Companion TableLogic -->
-                                        {#if item.companion}
-                                          {@const comp = item.companion}
-                                          {@const isCompSelected = selectedId === (comp.id || comp.name)}
-                                          <div
-                                            class={
-                                              "group relative ml-3 flex items-center justify-between px-2 py-1 rounded text-[11px] cursor-pointer transition-colors border " +
-                                              (isCompSelected
-                                                ? "bg-emerald-50/90 dark:bg-emerald-950/50 border-emerald-200 dark:border-emerald-800 text-emerald-900 dark:text-emerald-200 font-medium"
-                                                : "border-transparent hover:bg-slate-200/60 dark:hover:bg-slate-800/60 text-slate-600 dark:text-slate-400")
-                                            }
-                                            role="treeitem"
-                                            aria-selected={isCompSelected}
-                                            tabindex="0"
-                                            onclick={() => openObject(comp, "code", mod.id)}
-                                            oncontextmenu={() => handleSelect(comp, mod.id)}
-                                            onkeydown={(e) => {
-                                              if (e.key === "Enter") openObject(comp, "code", mod.id);
-                                            }}
-                                          >
-                                            <div class="flex items-center gap-1.5 min-w-0 pr-1 flex-1">
-                                              <Cpu class="size-3 text-emerald-500/70 dark:text-emerald-400/70 shrink-0 opacity-65 group-hover:opacity-100 transition-opacity" />
-                                              <span class="truncate font-mono text-[10px] text-slate-600 dark:text-slate-400 group-hover:text-emerald-800 dark:group-hover:text-emerald-200">
-                                                {comp.name}
-                                              </span>
-                                            </div>
-                                            <div class="flex items-center gap-1 shrink-0 ml-auto">
-                                              <div class="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity shrink-0">
-                                                <button
-                                                  type="button"
-                                                  class="p-0.5 rounded hover:bg-slate-300 dark:hover:bg-slate-700 text-slate-500 hover:text-slate-900 dark:hover:text-slate-100"
-                                                  title="View Code (Ctrl+Enter)"
-                                                  onclick={(e) => {
-                                                    e.stopPropagation();
-                                                    openObject(comp, "code", mod.id);
-                                                  }}
-                                                  aria-label="View logic code"
-                                                >
-                                                  <FileCode class="size-3" />
-                                                </button>
-                                              </div>
-                                            </div>
-                                          </div>
-                                        {/if}
                                       {/each}
                                     </div>
                                   {/if}
@@ -1554,51 +1711,6 @@
                                       </div>
                                     </div>
                                   </div>
-
-                                  <!-- Nested Companion TableLogic -->
-                                  {#if item.companion}
-                                    {@const comp = item.companion}
-                                    {@const isCompSelected = selectedId === (comp.id || comp.name)}
-                                    <div
-                                      class={
-                                        "group relative ml-3 flex items-center justify-between px-2 py-1 rounded text-[11px] cursor-pointer transition-colors border " +
-                                        (isCompSelected
-                                          ? "bg-emerald-50/90 dark:bg-emerald-950/50 border-emerald-200 dark:border-emerald-800 text-emerald-900 dark:text-emerald-200 font-medium"
-                                          : "border-transparent hover:bg-slate-200/60 dark:hover:bg-slate-800/60 text-slate-600 dark:text-slate-400")
-                                      }
-                                      role="treeitem"
-                                      aria-selected={isCompSelected}
-                                      tabindex="0"
-                                      onclick={() => openObject(comp, "code", mod.id)}
-                                      oncontextmenu={() => handleSelect(comp, mod.id)}
-                                      onkeydown={(e) => {
-                                        if (e.key === "Enter") openObject(comp, "code", mod.id);
-                                      }}
-                                    >
-                                      <div class="flex items-center gap-1.5 min-w-0 pr-1 flex-1">
-                                        <Cpu class="size-3 text-emerald-500/70 dark:text-emerald-400/70 shrink-0 opacity-65 group-hover:opacity-100 transition-opacity" />
-                                        <span class="truncate font-mono text-[10px] text-slate-600 dark:text-slate-400 group-hover:text-emerald-800 dark:group-hover:text-emerald-200">
-                                          {comp.name}
-                                        </span>
-                                      </div>
-                                      <div class="flex items-center gap-1 shrink-0 ml-auto">
-                                        <div class="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity shrink-0">
-                                          <button
-                                            type="button"
-                                            class="p-0.5 rounded hover:bg-slate-300 dark:hover:bg-slate-700 text-slate-500 hover:text-slate-900 dark:hover:text-slate-100"
-                                            title="View Code (Ctrl+Enter)"
-                                            onclick={(e) => {
-                                              e.stopPropagation();
-                                              openObject(comp, "code", mod.id);
-                                            }}
-                                            aria-label="View logic code"
-                                          >
-                                            <FileCode class="size-3" />
-                                          </button>
-                                        </div>
-                                      </div>
-                                    </div>
-                                  {/if}
                                 {/each}
                               </div>
                             {/if}

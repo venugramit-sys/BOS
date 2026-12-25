@@ -1,0 +1,55 @@
+# =============================================================================
+# BOS Headless NAS Worker Node Config (Multi-Node Docker / Cloud Simulation)
+# Processes outbox events, scheduled jobs, and background batch tasks only.
+# Credentials and URLs are resolved from environment variables at startup.
+# =============================================================================
+
+[node]
+id = "${BOS_NODE_ID:-node-nas-01}"
+name = "${BOS_NODE_NAME:-BOS NAS Worker Node}"
+role = "nas_worker"
+
+[network]
+host = "0.0.0.0"
+port = 3000
+cors_origins = ["http://localhost:8080", "http://127.0.0.1:8080", "http://localhost:3000"]
+
+[ui]
+enabled = false
+static_dir = "../ui-dist"
+index_file = "index.html"
+
+[database]
+# Secure non-superuser application pool via PgBouncer; direct PostgreSQL for owner/LISTEN.
+url = "${DATABASE_URL:-postgres://bos_app@pgbouncer:6432/bos_prod}"
+app_url = "${DATABASE_APP_URL:-postgres://bos_app@pgbouncer:6432/bos_prod}"
+owner_url = "${DATABASE_OWNER_URL:-postgres://postgres@postgres:5432/bos_prod}"
+listen_url = "${DATABASE_LISTEN_URL:-postgres://postgres@postgres:5432/bos_prod}"
+min_pool_size = 1
+max_pool_size = 8
+storage_strategy = "shared_rls"
+connection_timeout_seconds = 10
+
+[defaults]
+default_tenant = "DEFAULT"
+default_company = "MAIN"
+
+[nas_worker]
+enabled = true
+poll_interval_ms = 1000
+batch_size = 50
+process_outbox = true
+process_job_queue = true
+
+[security]
+maintenance_mode = false
+emergency_username = "emergency.admin"
+emergency_name = "Emergency Maintenance Administrator"
+emergency_roles = ["SUPER", "Admin", "Global Admin"]
+auto_fallback_on_auth_failure = false
+
+[pages]
+enabled = false
+artifact_dir = "../data/page-artifacts"
+compiler_workers = 0
+seed_dirs = ["/home/bos/app/packages"]

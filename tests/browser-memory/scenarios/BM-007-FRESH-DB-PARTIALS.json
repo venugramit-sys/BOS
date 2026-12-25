@@ -1,0 +1,68 @@
+{
+  "id": "BM-007-FRESH-DB-PARTIALS",
+  "name": "Fresh-DB re-verify of BM-006 PARTIALs + card Save P0 (Module, User fidelity, Events, Role CRUD, Table apply/scaffold, QaBm007Card Save, Datasheet)",
+  "description": "Re-run of BM-006 PARTIAL areas plus the untested card Save P0 against live BOS Studio. Card Save FAILS silently (per-company table, no active company context). A destructive Select-Environment-Context 'Apply & Switch' moved the server to the wrong DB and left admin unable to sign in; step 20 (Datasheet) could not be run.",
+  "category": "UI Studio & Table Designer",
+  "persona": "EnterpriseDeveloper",
+  "viewport": { "name": "Cursor in-app browser, native 951x736 CSS px (1440 emulation used briefly to reveal Preview, then cleared)", "width": 951, "height": 736 },
+  "theme": "light",
+  "targetUrl": "http://localhost:5173/studio",
+  "credentials": { "username": "admin", "note": "password in env/prior memory; login REJECTED at end of run (see NEW P0)" },
+  "environmentNotes": [
+    "DB was NOT fresh: qa.bm006 / QaBm006 from BM-006 existed, plus stale localStorage drafts (QaWidgetCard:new, RoleCard:new). Everything for BM-007 (qa.bm007 / QaBm007) was created new.",
+    "Catalog 177 objects at start, 178 after QaBm007, 180 via API after scaffolding.",
+    "Active DB at start was bos_dev (contains qa_bm007 table). 'Apply & Switch' in Select Environment Context switched the server to 'postgres' (empty catalog, 'current transaction is aborted', pages 404). Recovered with POST /api/databases/switch {\"name\":\"bos_dev\"} (keys 'database'/'db_name' are ignored and default to postgres). Catalog came back (meta objects ~557 KB) but the session was invalidated and POST /api/auth/login admin/Boss@123 now returns 401 INVALID_CREDENTIALS on bos_dev. Needs manual recovery/reseed by the environment owner.",
+    "Screenshots were copied from the temp screenshot dir to tests/browser-memory/screenshots/."
+  ],
+  "steps": [
+    { "id": 1, "phase": "A", "action": "Sign in as admin", "expected": "Workspace lands", "result": "PASS", "notes": "Landed in workspace shell. No active company context persisted (no bos_environment in localStorage after fresh sign-in).", "screenshot": "BM-007_A1_landing.png" },
+    { "id": 2, "phase": "A", "action": "Open BOS Studio, note catalog count / cold start", "expected": "Catalog loads", "result": "PASS", "notes": "177 objects; cold 'Querying BOS meta-object catalog...' spinner still ~15-20s (P3).", "screenshot": "BM-007_A2_studio_landing.png" },
+    { "id": 3, "phase": "B", "action": "New Module qa.bm007 / QA BM007 / 0.0.1, Save Module", "expected": "Module Created", "result": "PASS", "notes": "Banner 'Module Created'. Save Module button clipped below fold at 951x736 (needed scroll). Dialog retains stale values on reopen (P3).", "screenshot": "BM-007_B5_module_created.png" },
+    { "id": 4, "phase": "C", "action": "User Design: captions, Keys>=2, FlowField activeSessionCount, Per company OFF", "expected": "All present", "result": "PASS", "notes": "13 captioned fields, Keys=3, FlowField count(UserSession...) badge, Per company unchecked.", "screenshot": "BM-007_C1_user_design.png, BM-007_C2_user_table_properties.png, BM-007_C3_user_flowfield.png" },
+    { "id": 5, "phase": "C", "action": "User Code view: caption, dataPerCompany, computed, key(, tableType", "expected": "All in source", "result": "PARTIAL", "notes": "caption/dataPerCompany/computed/key( present. tableType still missing from the editor text (API source_script has it). STILL BROKEN (BM-006).", "screenshot": "BM-007_C4_user_code.png" },
+    { "id": 6, "phase": "C", "action": "Footer error count / BOS1002", "expected": "0 errors", "result": "FAIL", "notes": "Footer 1 Error: BOS1002 'Expected CloseBrace, found Assign' at line 53, col 55 on computed = count(UserSession where { username = username && session_state = session_state }). STILL BROKEN (BM-006 P1).", "screenshot": "BM-007_C4_user_code.png" },
+    { "id": 7, "phase": "D", "action": "User Properties > Events > On Insert build", "expected": "User draft not dirtied", "result": "PASS", "notes": "User tab not dirty after click; no stub appended.", "screenshot": "BM-007_D1_events_before_click.png, BM-007_D3_user_not_dirty.png" },
+    { "id": 8, "phase": "D", "action": "Inspect UserLogic tab", "expected": "Real source, target User", "result": "FAIL", "notes": "Editor shows fabricated stub 'tablelogic UserLogic for ApiKey { onInsert(rec) { ctx.ui.toast(\"ApiKey created\",\"info\"); } }'. STILL BROKEN (BM-006 P1).", "screenshot": "BM-007_D2_userlogic_tab.png" },
+    { "id": 9, "phase": "D", "action": "Close UserLogic tab without Apply", "expected": "No dirty prompt", "result": "PASS", "notes": "Closed without Apply." },
+    { "id": 10, "phase": "D", "action": "API source_script emptiness for UserLogic", "expected": "Non-empty", "result": "FAIL", "notes": "GET /api/meta/objects/UserLogic: source_script '' while definition.target_table = 'User'. Root cause of step 8. STILL BROKEN." },
+    { "id": 11, "phase": "E", "action": "Roles > New, code 'bm 007' + name, Save", "expected": "Clean inline validation error", "result": "PARTIAL", "notes": "Inline error on Role Code but still leaks \"Business logic exception in 'role.onInsert' (Error) ... [stack: at <anonymous> (eval_script:83:15)]\". STILL BROKEN (BM-006 P2). First Save click gave no visible feedback (unverified, P3).", "screenshot": "BM-007_E1_role_invalid_code.png, BM-007_E2_role_invalid_code_error.png" },
+    { "id": 12, "phase": "E", "action": "Create BM007_T", "expected": "Success", "result": "PASS", "notes": "Record created toast.", "screenshot": "BM-007_E3_role_created.png" },
+    { "id": 13, "phase": "E", "action": "Delete BM007_T with confirm", "expected": "No toastStore error", "result": "PASS", "notes": "Confirm -> Yes; no toastStore error; card closed. effect_update_depth_exceeded logged on delete (NEW).", "screenshot": "BM-007_E4_role_delete_confirm.png, BM-007_E5_after_role_delete.png" },
+    { "id": 14, "phase": "E", "action": "Cleanup", "expected": "Role gone", "result": "PASS", "notes": "Role list back to ADMIN, SUPER." },
+    { "id": 15, "phase": "F", "action": "New Table QaBm007 (Code String20 PK, Description String50)", "expected": "Designer", "result": "PASS", "notes": "Grid new-row typing is not committed and leaves a ghost 'Code' row; used property sheet fills instead (NEW P2).", "screenshot": "BM-007_F1_preview_dialog.png" },
+    { "id": 16, "phase": "F", "action": "Preview then Save & Apply", "expected": "Applied", "result": "PASS", "notes": "Preview dialog shown (only visible when viewport >~1000px; SQL rendered as truncated paragraph, P2/P3 still open). Apply banner OK.", "screenshot": "BM-007_F1_preview_dialog.png, BM-007_F2_applied.png" },
+    { "id": 17, "phase": "F", "action": "Scaffold Pages", "expected": "List + Card auto-open", "result": "PASS", "notes": "QaBm007List and QaBm007Card tabs opened.", "screenshot": "BM-007_F3_scaffold_tabs.png" },
+    { "id": 18, "phase": "F", "action": "Workspace Ctrl+K for QaBm007 / QA BM007", "expected": "Pages found", "result": "FAIL", "notes": "No matching commands even after reload; manifest contains the pages; palette indexed 65 of 67 manifest pages (bos_cached_meta_objects lacks QaBm007 - hypothesis: stale cache). STILL BROKEN (BM-006 P2).", "screenshot": "BM-007_F4_workspace_palette_qabm007.png" },
+    { "id": 19, "phase": "F", "action": "Open QaBm007Card (new), Code=T1, Description=fresh, Save", "expected": "Row persists", "result": "FAIL", "notes": "POST /api/entities/qa_bm007 -> 400 (_company_id NOT NULL violation; table is per-company/shared_rls). Error is tagged target:'infield' on a non-existent field so the UI shows nothing; Unsaved pill stays. GET /api/entities/qa_bm007 -> 0 records. effect_update_depth_exceeded fired 3x on opening List/Card and 3x per field fill (PageFrame:78 registerPage <-> PageFrame:81 unregisterPage loop on shellStore.pageRegistry) but did not block the network call this time (BM-005: no network at all). Proximate cause: no active company context after fresh sign-in. Retry with company context blocked by the environment-context P0.", "screenshot": "BM-007_G1_qabm007_list.png, BM-007_G2_qabm007_card_new.png, BM-007_G3_card_save_result.png" },
+    { "id": 20, "phase": "G", "action": "User Datasheet: Full Name / Failed Attempts non-blank", "expected": "Populated", "result": "NOT RUN", "notes": "Blocked: admin could not sign in again after the wrong-DB switch (POST /api/auth/login 401 INVALID_CREDENTIALS on bos_dev and on postgres). BM-006 observed PASS." },
+    { "id": 21, "phase": "extra", "action": "Select Environment Context > Apply & Switch", "expected": "Switch to company in current DB", "result": "FAIL", "notes": "DB list shows 'No databases detected', default DB = postgres, Apply & Switch moved server to postgres: empty catalog, 'current transaction is aborted', LoginPage/pages 404, sessions invalidated.", "screenshot": "BM-007_G4_env_context_no_company.png, BM-007_G5_after_switch_backend_broken.png, BM-007_G6_after_recovery_main_company.png" }
+  ],
+  "fixedSinceBM006": [
+    "Module create works on fresh run",
+    "User design fidelity retained (captions, 3 keys, FlowField, Per company OFF)",
+    "Events click does not dirty the User draft",
+    "Role create/delete without toastStore error",
+    "Table apply + scaffold auto-open List/Card"
+  ],
+  "stillBrokenFromBM006": [
+    "P1 UserLogic editor shows fabricated 'for ApiKey' stub; API source_script empty, definition.target_table = User",
+    "P1 BOS1002 Expected CloseBrace, found Assign (Ln53 Col55) on User computed formula",
+    "P2 Code view omits tableType",
+    "P2 Role onInsert error leaks 'Business logic exception ... [stack: ...]'",
+    "P2 Scaffolded pages not in workspace Ctrl+K palette",
+    "P2/P3 Preview hidden <~1000px; preview SQL truncated paragraph"
+  ],
+  "improvementsLog": [
+    "NEW P0: Select Environment Context > Apply & Switch defaults DB to 'postgres' when DB list is empty ('No databases detected'); switching wrecks the backend (empty catalog, aborted transaction, 404 pages) and invalidates sessions. Default to the current DB, disable Apply when no DB is selected, never switch to a DB without the BOS schema. POST /api/databases/switch silently falls back to 'postgres' for unknown keys (only 'name' is honoured) - reject unknown payloads with 400.",
+    "NEW P0: After the wrong-DB switch and recovery to bos_dev, admin/Boss@123 returns 401 INVALID_CREDENTIALS on both DBs; environment needs manual recovery/reseed. Switch endpoint must not alter auth state or session store.",
+    "NEW P0/P1: Card Save on a per-company table with no active company context fails silently: 400 _company_id NOT NULL, error targets non-existent field (target:'infield') so the UI shows nothing. Auto-bind the user's default company at sign-in, and surface unmapped field errors as a banner/toast.",
+    "NEW P1: effect_update_depth_exceeded recurs on page open, per field edit and role delete: PageFrame.svelte:78 $effect -> PageSurface.svelte:87 onRegisterPage -> shellStore.registerPage (set pageRegistry :478) with cleanup PageFrame.svelte:81 -> onUnregisterPage -> unregisterPage (:526). Effect reads+writes pageRegistry; use untrack()/stable keyed registration.",
+    "NEW P2: Opening a tablelogic tab fires ~80 duplicate GET /api/meta/objects/* plus compile; dedupe/cache.",
+    "NEW P2: Designer grid new-row typing is not committed and leaves a ghost row; Add field orphans it.",
+    "NEW P2: Palette indexes 65 of 67 manifest pages; bos_cached_meta_objects missing QaBm007 - invalidate cache after apply/scaffold.",
+    "NEW P3: List search column defaults to Description instead of PK; new-card tab starts isDirty:true; Studio New Module dialog retains stale values; environment dialog DB list empty; first Save click on invalid role code gave no visible feedback (unverified).",
+    "Carry-over: see stillBrokenFromBM006."
+  ],
+  "lastResult": "PARTIAL/FAILED - Card Save FAIL; 4 BM-006 partials still broken; step 20 not run (login lost)",
+  "cleanupNotes": "Created qa.bm007 module and QaBm007 table/List/Card in the live DB (not removed). BM007_T role created and deleted. Server active DB left on bos_dev. admin login currently rejected; browser tabs unlocked."
+}

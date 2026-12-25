@@ -27,7 +27,8 @@ test("table fields become locked calculated columns and editable entry columns",
     { name: "id", dataType: "UUID", isPrimaryKey: true },
     { name: "quantity", caption: "Quantity", dataType: "Decimal(18, 2)" },
     { name: "amount", dataType: "Decimal(18, 2)", flowField: { method: "sum" } },
-    { name: "posted", dataType: "Boolean" }
+    { name: "posted", dataType: "Boolean" },
+    { name: "unitPrice", caption: "Unit Price", dataType: "Decimal(18, 2)" }
   ]);
   assert.equal(columns[0].editable, false);
   assert.equal(columns[1].label, "Quantity");
@@ -36,6 +37,8 @@ test("table fields become locked calculated columns and editable entry columns",
   assert.equal(columns[2].editable, false);
   assert.equal(columns[2].hint, "Calculated");
   assert.equal(columns[3].editor, "checkbox");
+  assert.equal(columns[4].key, "unit_price");
+  assert.equal(columns[4].fieldName, "unitPrice");
 });
 
 test("posting date shorthand t becomes today", () => {

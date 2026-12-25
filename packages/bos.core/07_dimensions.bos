@@ -22,19 +22,12 @@ enum DimensionValueType {
 table Dimension {
     caption = "Analytical Dimension";
 
-    code: String(20) {
-        caption = "Dimension Code";
-    };
-    name: String(50) {
-        caption = "Dimension Name";
-    };
-    description: String(100) {
+    code: Code!* "Dimension Code";
+    name: Name "Dimension Name";
+    description: Description(100) {
         caption = "Description";
     };
-    isBlocked: Boolean {
-        caption = "Blocked";
-        default = false;
-    };
+    isBlocked: Boolean = false "Blocked";
 
     primaryKey(code);
 }
@@ -55,6 +48,7 @@ table DimensionValue {
         caption = "Value Name";
     };
     valueType: Enum(DimensionValueType) {
+        caption = "Value Type";
         default = "Standard";
     };
     indentation: Integer {
@@ -67,6 +61,7 @@ table DimensionValue {
     };
 
     primaryKey(id);
+    key(dimensionCode);
 }
 
 table DimensionSet {
@@ -87,6 +82,7 @@ table DimensionSet {
     };
 
     primaryKey(id);
+    key(setHash);
 }
 
 table DimensionSetEntry {
@@ -106,10 +102,13 @@ table DimensionSetEntry {
     };
 
     primaryKey(id);
+    key(dimensionSetId);
 }
 
 table DimensionSetup {
     caption = "Dimension Global Configuration";
+    tableType = Setup;
+    dataPerCompany = false;
 
     primaryKeyCode: String(20) {
         caption = "Primary Key Code";
@@ -131,6 +130,27 @@ table DimensionSetup {
     primaryKey(primaryKeyCode);
 }
 
+table DimensionCombination {
+    caption = "Dimension Combination Rule";
+
+    id: UUID {
+        caption = "Rule Identifier";
+    };
+    dimension1Code: String(20) {
+        caption = "Primary Dimension Code";
+    };
+    dimension2Code: String(20) {
+        caption = "Secondary Dimension Code";
+    };
+    combinationStatus: String(20) {
+        caption = "Combination Status";
+        default = "Blocked";
+    };
+
+    primaryKey(id);
+}
+
+
 // ----------------------------------------------------------------------------
 // 3. TABLE LOGIC COMPANIONS (Dimensions)
 // ----------------------------------------------------------------------------
@@ -147,7 +167,11 @@ tablelogic DimensionLogic for Dimension {
     }
 
     onDelete(rec, ctx) {
-        const values = DimensionValue.findMany({ where: { dimensionCode: rec.code } });
+        const values = DimensionValue.findMany({
+            where: { dimensionCode: rec.code },
+            select: ["id"],
+            take: 1
+        });
         if (values && values.length > 0) {
             throw new Error(`Cannot delete Dimension '${rec.code}' because Dimension Values exist for it.`);
         }
@@ -215,7 +239,7 @@ codeunit DimensionManagement {
     }
 
     GetOrCreateDimensionSetId(dimensionPairs: any): any {
-        const pairs = (rec && rec.dimensionPairs !== undefined) ? rec.dimensionPairs : dimensionPairs;
+        const pairs = dimensionPairs;
         if (!pairs || !Array.isArray(pairs) || pairs.length === 0) {
             return null;
         }
@@ -232,22 +256,23 @@ codeunit DimensionManagement {
                 }
             }
         }
-        const cleanPairs = [];
         const sortedCodes = Object.keys(pairMap).sort();
-        for (let i = 0; i < sortedCodes.length; i++) {
-            const dCode = sortedCodes[i];
-            const vCode = pairMap[dCode];
-            try {
-                const dim = Dimension.get(dCode);
-                if (dim && dim.isBlocked) {
-                    throw new Error(`Dimension Error: Dimension '${dCode}' is blocked for posting.`);
+        if (sortedCodes.length === 0) return null;
+        try {
+            const dims = Dimension.findMany({
+                where: { code: { in: sortedCodes } },
+                select: ["code", "isBlocked"],
+                take: sortedCodes.length
+            }) || [];
+            for (let i = 0; i < dims.length; i++) {
+                if (dims[i] && dims[i].isBlocked) {
+                    throw new Error(`Dimension Error: Dimension '${dims[i].code}' is blocked for posting.`);
                 }
-            } catch (e) {
-                if (e.message && e.message.includes("blocked")) throw e;
             }
-            cleanPairs.push({ code: dCode, val: vCode });
+        } catch (e) {
+            if (e.message && e.message.includes("blocked")) throw e;
         }
-        if (cleanPairs.length === 0) return null;
+        const cleanPairs = sortedCodes.map(dCode => ({ code: dCode, val: pairMap[dCode] }));
 
         // Compute canonical hash string
         let hashSource = "";
@@ -278,13 +303,23 @@ codeunit DimensionManagement {
             entryCount: cleanPairs.length
         });
 
+        const entryRows = [];
         for (let i = 0; i < cleanPairs.length; i++) {
-            DimensionSetEntry.insert({
+            entryRows.push({
                 id: ctx.crypto.uuidv7(),
                 dimensionSetId: newSetId,
                 dimensionCode: cleanPairs[i].code,
                 dimensionValueCode: cleanPairs[i].val
             });
+        }
+        if (entryRows.length > 0) {
+            if (typeof DimensionSetEntry.insertMany === "function") {
+                DimensionSetEntry.insertMany(entryRows);
+            } else {
+                for (let i = 0; i < entryRows.length; i++) {
+                    DimensionSetEntry.insert(entryRows[i]);
+                }
+            }
         }
 
         return newSetId;
@@ -302,7 +337,8 @@ codeunit DimensionManagement {
 // ----------------------------------------------------------------------------
 
 page DimensionList for Dimension {
-    pageType = List;
+    pageType = Worksheet;
+    cardPage = DimensionCard;
     caption = "Analytical Dimensions";
 
     layout {
@@ -365,7 +401,7 @@ page DimensionCard for Dimension {
 }
 
 page DimensionValueList for DimensionValue {
-    pageType = List;
+    pageType = Worksheet;
     caption = "Dimension Value Hierarchy";
 
     layout {
@@ -373,9 +409,11 @@ page DimensionValueList for DimensionValue {
             repeater(ValRepeater) {
                 field(dimensionCode) {
                     caption = "Dimension";
+                    required = true;
                 }
                 field(code) {
                     caption = "Value Code";
+                    required = true;
                 }
                 field(name) {
                     caption = "Value Name";
@@ -394,6 +432,8 @@ page DimensionValueList for DimensionValue {
 page DimensionSetupCard for DimensionSetup {
     pageType = Card;
     caption = "Global Dimension Setup";
+    insertAllowed = false;
+    deleteAllowed = false;
 
     layout {
         area(Content) {

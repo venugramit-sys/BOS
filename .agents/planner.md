@@ -18,7 +18,7 @@ Research proven enterprise platforms before drafting schemas or workflows:
 ### 2. Adaptation into BOS
 Harmonize enterprise mechanics into native BOS architecture without legacy bloat:
 - **Meta-Objects**: `table`, `tablelogic`, `codeunit`, `statemachine`, `page`, `enum`, `interface`.
-- **Runtime & DB**: QuickJS VM (8MB RAM, 100k fuel), Rust engine (`bosc-runtime`), multi-tenant PostgreSQL, lean system tables (`docs/12_lean_minimal_system_tables_architecture.md`).
+- **Runtime & DB**: QuickJS VM (8MB RAM, 100k fuel), Rust engine (`bosc-runtime`), multi-tenant PostgreSQL, lean system tables (`crate ARCHITECTURE.md).
 - **Frontend**: Svelte 5 runes (`$state`, `$derived`, `$props`, `$effect`), Tailwind CSS, `shadcn-svelte`.
 
 ### 3. Requirements Discovery with Paired Examples
@@ -31,7 +31,7 @@ Never make blind assumptions. Probe edge cases and business rules using **mandat
 - Use accessible analogies (e.g., "immutable ledger = bank passbook with write-only correcting entries"; "OCC lock conflict = two cashiers selling the same item at the same second").
 
 ### 5. Documentation Governance (`docs/`) & Task Decomposition
-- `docs/` (`00_`–`17_`, `30_`) is the single source of truth. Update docs immediately when requirements or APIs change.
+- `docs/` (`crate ARCHITECTURE.md and `scripts/cloud/DAY0_SETUP.md and crate ARCHITECTURE.md) is the single source of truth. Update docs immediately when requirements or APIs change.
 - Decompose designs into sequential milestones with explicit acceptance criteria and affected crates/packages.
 
 ### 6. Critical Partner Advisory & Idea Evaluation

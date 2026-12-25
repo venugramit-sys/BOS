@@ -1,0 +1,151 @@
+# ==============================================================================
+# BOS (Business Operating System) - Single Linux VM Simulation (2 vCPU / 4-8 GB)
+# Mimics E2E / Azure B2pls_v2 / OCI / Lightsail for 1-5 user companies
+# ==============================================================================
+
+services:
+  postgres:
+    image: postgres:18-alpine
+    container_name: bos_sim_postgres
+    restart: unless-stopped
+    cpus: "1.5"
+    mem_limit: 1700m
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-bos_prod}
+      POSTGRES_APP_PASSWORD: ${POSTGRES_APP_PASSWORD:?POSTGRES_APP_PASSWORD must be set in .env}
+      PGDATA: /var/lib/postgresql/data
+      TZ: Asia/Kolkata
+    volumes:
+      - postgres_sim_data:/var/lib/postgresql/data
+      - ${POSTGRES_CONF:-./scripts/cloud/postgres-tuning-4gb.conf}:/etc/postgresql/postgresql.conf:ro
+      - ./scripts/cloud/init-db.sh:/docker-entrypoint-initdb.d/init-db.sh:ro
+    command: postgres -c config_file=/etc/postgresql/postgresql.conf -c listen_addresses=*
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-bos_prod}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - bos_sim_net
+
+  pgbouncer:
+    image: edoburu/pgbouncer:v1.26.1-p0
+    container_name: bos_sim_pgbouncer
+    restart: unless-stopped
+    cpus: "0.5"
+    mem_limit: 128m
+    environment:
+      - DB_USER=${POSTGRES_APP_USER:-bos_app}
+      - DB_PASSWORD=${POSTGRES_APP_PASSWORD:?POSTGRES_APP_PASSWORD must be set in .env}
+      - DB_HOST=postgres
+      - DB_PORT=5432
+      - DB_NAME=${POSTGRES_DB:-bos_prod}
+      - LISTEN_PORT=6432
+      - POOL_MODE=transaction
+      - MAX_CLIENT_CONN=500
+      - DEFAULT_POOL_SIZE=20
+      - MIN_POOL_SIZE=2
+      - RESERVE_POOL_SIZE=5
+      - MAX_DB_CONNECTIONS=40
+      - MAX_PREPARED_STATEMENTS=200
+      - AUTH_TYPE=scram-sha-256
+      - IGNORE_STARTUP_PARAMETERS=extra_float_digits
+    expose:
+      - "6432"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - bos_sim_net
+
+  bos-bootstrap:
+    image: bos/business-operating-system:latest
+    container_name: bos_sim_bootstrap
+    restart: "no"
+    entrypoint: ["/bin/sh", "/usr/local/bin/bos-bootstrap.sh"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      - DATABASE_OWNER_URL=postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}@postgres:5432/${POSTGRES_DB:-bos_prod}
+      - POSTGRES_APP_USER=${POSTGRES_APP_USER:-bos_app}
+      - BOS_STORAGE_STRATEGY=shared_rls
+      - TZ=Asia/Kolkata
+    volumes:
+      - ./scripts/cloud/bos-bootstrap.sh:/usr/local/bin/bos-bootstrap.sh:ro
+      - ./packages:/home/bos/app/packages:ro
+    networks:
+      - bos_sim_net
+
+  bos-app:
+    image: bos/business-operating-system:latest
+    container_name: bos_sim_app
+    restart: unless-stopped
+    cpus: "1.5"
+    mem_limit: 1500m
+    depends_on:
+      postgres:
+        condition: service_healthy
+      pgbouncer:
+        condition: service_started
+      bos-bootstrap:
+        condition: service_completed_successfully
+    expose:
+      - "3000"
+    environment:
+      - BOS_ENV=production
+      - DATABASE_URL=postgres://${POSTGRES_APP_USER:-bos_app}:${POSTGRES_APP_PASSWORD:?POSTGRES_APP_PASSWORD must be set in .env}@pgbouncer:6432/${POSTGRES_DB:-bos_prod}
+      - DATABASE_APP_URL=postgres://${POSTGRES_APP_USER:-bos_app}:${POSTGRES_APP_PASSWORD:?POSTGRES_APP_PASSWORD must be set in .env}@pgbouncer:6432/${POSTGRES_DB:-bos_prod}
+      - DATABASE_OWNER_URL=postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}@postgres:5432/${POSTGRES_DB:-bos_prod}
+      - DATABASE_LISTEN_URL=postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}@postgres:5432/${POSTGRES_DB:-bos_prod}
+      - BOS_CORS_ORIGINS=http://localhost:8080,http://127.0.0.1:8080,http://localhost:3000
+      - PORT=3000
+      - RUST_LOG=info
+      - TZ=Asia/Kolkata
+    volumes:
+      - bos_sim_app_data:/home/bos/app/data
+      - ./packages:/home/bos/app/packages:ro
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3000/api/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    networks:
+      - bos_sim_net
+
+  caddy:
+    image: caddy:2.8-alpine
+    container_name: bos_sim_caddy
+    restart: unless-stopped
+    cpus: "0.5"
+    mem_limit: 128m
+    ports:
+      - "8080:80"
+    volumes:
+      - ./Caddyfile.sim:/etc/caddy/Caddyfile:ro
+      - caddy_sim_data:/data
+      - caddy_sim_config:/config
+    depends_on:
+      bos-app:
+        condition: service_healthy
+    networks:
+      - bos_sim_net
+
+volumes:
+  postgres_sim_data:
+    name: bos_sim_postgres_data
+  bos_sim_app_data:
+    name: bos_sim_app_data
+  caddy_sim_data:
+    name: bos_sim_caddy_data
+  caddy_sim_config:
+    name: bos_sim_caddy_config
+
+networks:
+  bos_sim_net:
+    name: bos_sim_net
+    driver: bridge

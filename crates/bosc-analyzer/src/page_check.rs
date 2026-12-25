@@ -19,19 +19,20 @@ use crate::page_resolver::{compile_page, ModelCatalog};
 
 fn diag(severity: &str, code: &str, message: String, span: &Span, width: usize, hint: Option<String>) -> CompilerDiagnosticIR {
     CompilerDiagnosticIR {
-        severity: severity.to_string(),
+        severity: DiagnosticSeverity::from(severity),
         code: code.to_string(),
         message,
-        line: span.line,
-        column: span.column,
-        end_line: span.line,
-        end_column: span.column + width.max(1),
+        line: span.line as usize,
+        column: span.column as usize,
+        end_line: span.line as usize,
+        end_column: span.column as usize + width.max(1),
         hint,
+        ..Default::default()
     }
 }
 
-const STYLE_KEYS: &[&str] = &[
-    "background", "backgroundColor", "bg", "textColor", "color", "foreground", "borderColor", "border", "borderWidth",
+pub const STYLE_KEYS: &[&str] = &[
+    "theme", "background", "backgroundColor", "bg", "textColor", "color", "foreground", "borderColor", "border", "borderWidth",
     "radius", "borderRadius", "rounded", "shadow", "elevation", "density", "padding", "emphasis", "style", "icon", "image",
     "fontSize", "textSize", "size", "fontWeight", "weight", "textAlign", "align", "letterSpacing", "charSpace",
     "lineHeight", "textTransform", "transform", "textDecoration", "decoration", "borderStyle", "margin", "gap",
@@ -233,6 +234,7 @@ fn check_style_block(props: &[Property], owner: &str, out: &mut Vec<CompilerDiag
                 Emphasis::parse(&text).is_none().then(|| format!("emphasis '{text}' must be one of {}", Emphasis::names().join(", ")))
             }
             "icon" | "image" => normalize_icon_name(&text).is_none().then(|| format!("'{text}' is not a valid icon name")),
+            "theme" => None,
             other => Some(format!("'{other}' is not a style property; use one of {}", STYLE_KEYS.join(", "))),
         };
         if let Some(message) = problem {
@@ -339,53 +341,113 @@ fn collect_action_spans(actions: &[PageActionDef], out: &mut HashMap<String, Spa
     }
 }
 
-/// Runs both passes over every page and page extension of the program.
-pub(crate) fn check_pages(program: &Program, model: &ModelIR) -> Vec<CompilerDiagnosticIR> {
-    let mut out = Vec::new();
-    let mut spans: HashMap<String, (Span, HashMap<String, Span>)> = HashMap::new();
+/// Runs both passes over every page and page extension of the program, resolving references
+/// against `model` first and then `extra_models` (e.g., the live database catalog).
+pub fn check_pages_with_catalog(
+    program: &Program,
+    model: &ModelIR,
+    extra_models: &[&ModelIR],
+) -> Vec<CompilerDiagnosticIR> {
+    check_pages_units_with_catalog(&[(None, program)], model, extra_models)
+}
 
-    for item in &program.items {
-        match item {
-            Item::Page(p) => {
-                check_style_block(&p.style, &format!("page {}", p.name), &mut out);
-                p.controls.iter().for_each(|c| check_control(c, &mut out));
-                check_actions(&p.actions, &mut out);
-                let mut map = HashMap::new();
-                collect_spans(&p.controls, "", &mut map);
-                collect_action_spans(&p.actions, &mut map);
-                spans.insert(p.name.to_ascii_lowercase(), (p.span.clone(), map));
+/// Runs both passes across all parsed compilation units of a package, attributing each diagnostic
+/// to the file defining the page or page extension and compiling each page once.
+pub fn check_pages_units_with_catalog(
+    units: &[(Option<&str>, &Program)],
+    model: &ModelIR,
+    extra_models: &[&ModelIR],
+) -> Vec<CompilerDiagnosticIR> {
+    check_pages_units(units, model, extra_models, false)
+}
+
+/// Like [`check_pages_units_with_catalog`], but resolves against a closed catalog: unresolved tables,
+/// pages and fields are errors instead of warnings. Used by the publish path.
+pub fn check_pages_units_closed(
+    units: &[(Option<&str>, &Program)],
+    model: &ModelIR,
+    extra_models: &[&ModelIR],
+) -> Vec<CompilerDiagnosticIR> {
+    check_pages_units(units, model, extra_models, true)
+}
+
+fn check_pages_units(
+    units: &[(Option<&str>, &Program)],
+    model: &ModelIR,
+    extra_models: &[&ModelIR],
+    closed: bool,
+) -> Vec<CompilerDiagnosticIR> {
+    let mut out = Vec::new();
+    let mut spans: HashMap<String, (Option<String>, Span, HashMap<String, Span>)> = HashMap::new();
+
+    for (unit_file, program) in units {
+        let mut unit_out = Vec::new();
+        let file_label = unit_file.map(str::to_string);
+        for item in &program.items {
+            match item {
+                Item::Page(p) => {
+                    check_style_block(&p.style, &format!("page {}", p.name), &mut unit_out);
+                    p.controls.iter().for_each(|c| check_control(c, &mut unit_out));
+                    check_actions(&p.actions, &mut unit_out);
+                    let mut map = HashMap::new();
+                    collect_spans(&p.controls, "", &mut map);
+                    collect_action_spans(&p.actions, &mut map);
+                    spans.insert(p.name.to_ascii_lowercase(), (file_label.clone(), p.span.clone(), map));
+                }
+                Item::PageExtension(pe) => {
+                    check_style_block(&pe.style, &format!("pageextension {}", pe.name), &mut unit_out);
+                    pe.controls.iter().for_each(|c| check_control(c, &mut unit_out));
+                    check_actions(&pe.actions, &mut unit_out);
+                    let mut map = HashMap::new();
+                    collect_spans(&pe.controls, "", &mut map);
+                    collect_action_spans(&pe.actions, &mut map);
+                    spans.insert(pe.name.to_ascii_lowercase(), (file_label.clone(), pe.span.clone(), map));
+                }
+                _ => {}
             }
-            Item::PageExtension(pe) => {
-                check_style_block(&pe.style, &format!("pageextension {}", pe.name), &mut out);
-                pe.controls.iter().for_each(|c| check_control(c, &mut out));
-                check_actions(&pe.actions, &mut out);
-                let mut map = HashMap::new();
-                collect_spans(&pe.controls, "", &mut map);
-                collect_action_spans(&pe.actions, &mut map);
-                spans.insert(pe.name.to_ascii_lowercase(), (pe.span.clone(), map));
-            }
-            _ => {}
         }
+        for d in &mut unit_out {
+            if d.file.is_none() {
+                d.file = file_label.clone();
+            }
+        }
+        out.extend(unit_out);
     }
 
-    let catalog = ModelCatalog::new(vec![model]);
+    let mut models = Vec::with_capacity(1 + extra_models.len());
+    models.push(model);
+    models.extend_from_slice(extra_models);
+    let catalog = if closed { ModelCatalog::new(models).closed() } else { ModelCatalog::new(models) };
     for page in &model.pages {
         let mut exts: Vec<PageExtensionIR> =
             model.page_extensions.iter().filter(|e| e.target_page.eq_ignore_ascii_case(&page.name)).cloned().collect();
         sort_extensions_for_merge(&mut exts, |_| 0);
         let result = compile_page(page, &exts, &catalog);
         for d in result.diagnostics {
-            let (object_span, map) = match spans.get(&d.object.to_ascii_lowercase()).or_else(|| spans.get(&page.name.to_ascii_lowercase())) {
+            let (obj_file, object_span, map) = match spans.get(&d.object.to_ascii_lowercase()).or_else(|| spans.get(&page.name.to_ascii_lowercase())) {
                 Some(entry) => entry,
+                None if closed => {
+                    out.push(diag(d.severity.as_str(), &d.code, d.message, &Span::new(0, 0, 1, 1), 4, d.hint));
+                    continue;
+                }
                 None => continue,
             };
             // Merged controls keep their base path; fall back to the object (page/extension) span.
             let span = d
                 .path
                 .as_deref()
-                .and_then(|p| map.get(p).or_else(|| spans.get(&page.name.to_ascii_lowercase()).and_then(|(_, m)| m.get(p))))
+                .and_then(|p| map.get(p).or_else(|| spans.get(&page.name.to_ascii_lowercase()).and_then(|(_, _, m)| m.get(p))))
                 .unwrap_or(object_span);
-            out.push(diag(d.severity.as_str(), &d.code, d.message, span, d.path.as_deref().map(|p| p.len().min(40)).unwrap_or(4), d.hint));
+            let mut item_diag = diag(
+                d.severity.as_str(),
+                &d.code,
+                d.message,
+                span,
+                d.path.as_deref().map(|p| p.len().min(40)).unwrap_or(4),
+                d.hint,
+            );
+            item_diag.file = obj_file.clone();
+            out.push(item_diag);
         }
     }
 
@@ -393,9 +455,11 @@ pub(crate) fn check_pages(program: &Program, model: &ModelIR) -> Vec<CompilerDia
     for ext in &model.page_extensions {
         if ext.is_customization && !model.pages.iter().any(|p| p.name.eq_ignore_ascii_case(&ext.target_page)) {
             let (_, ds) = crate::page_resolver::enforce_customization_whitelist(ext);
-            if let Some((span, _)) = spans.get(&ext.name.to_ascii_lowercase()) {
+            if let Some((ext_file, span, _)) = spans.get(&ext.name.to_ascii_lowercase()) {
                 for d in ds {
-                    out.push(diag("error", &d.code, d.message, span, ext.name.len(), d.hint));
+                    let mut item_diag = diag("error", &d.code, d.message, span, ext.name.len(), d.hint);
+                    item_diag.file = ext_file.clone();
+                    out.push(item_diag);
                 }
             }
         }

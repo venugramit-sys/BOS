@@ -1,0 +1,16 @@
+{
+  "package_id": "bos.fresh_supply",
+  "name": "Fresh Produce Supply & Restaurant Distribution",
+  "version": "1.0.0",
+  "publisher": "BOS Agriculture & HoReCa Ecosystem",
+  "description": "Enterprise micro-business operating module for fresh vegetable & produce distributors supplying local restaurants (HoReCa) in India. Features dynamic morning APMC Mandi spot pricing, catch-weight weighing with crate tare deduction, returnable plastic crate custody tracking, daily transit & sorting wastage reconciliation, WhatsApp order ingestion, and NPCI dynamic UPI QR payment integration.",
+  "dependencies": [
+    "bos.core"
+  ],
+  "optional_features": [
+    "dynamic_upi_qr",
+    "whatsapp_notifications",
+    "crate_deposit_billing",
+    "bluetooth_scale_ingestion"
+  ]
+}

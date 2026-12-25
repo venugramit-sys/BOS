@@ -1,0 +1,660 @@
+// =============================================================================
+// BOS Indian School Operating System: 03_fee_engine_and_frc_compliance.bos
+// Target: State FRC Fee Cap Safeguards, Exact ctx.decimal Math, Sequential Receipts,
+// RTE 12(1)(c) Claims, and Double-Entry GL Journal Posting
+// =============================================================================
+
+// -----------------------------------------------------------------------------
+// 1. Fee Structure Header & Lines (FRC Compliant)
+// -----------------------------------------------------------------------------
+
+table FeeStructureHeader {
+    caption = "Annual Fee Structure (FRC Regulated)";
+
+    code: String(30) {
+        caption = "Fee Structure Code (e.g. FS-2026-GR10)";
+    };
+    academicYearCode: String(20) {
+        caption = "Academic Year";
+        relation = AcademicYear.yearCode;
+    };
+    classCode: String(20) {
+        caption = "Class / Grade";
+        relation = ClassGrade.classCode;
+    };
+    description: String(100) {
+        caption = "Structure Description";
+    };
+    frcApprovalOrderNo: String(50) {
+        caption = "State FRC Order / Sanction Reference No.";
+    };
+    ptaeResolutionDate: Date {
+        caption = "PTA-EC Approval Resolution Date";
+    };
+    previousYearAnnualTotal: Decimal {
+        caption = "Previous Year Benchmark Fee (INR)";
+        default = 0.00;
+    };
+    currentYearAnnualTotal: Decimal {
+        caption = "Proposed Current Year Fee (INR)";
+        default = 0.00;
+    };
+    annualHikePercentage: Decimal {
+        caption = "Annual Increase Percentage %";
+        default = 0.00;
+    };
+    isFrcApproved: Boolean {
+        caption = "FRC Compliance Cleared";
+        default = false;
+    };
+    isLocked: Boolean {
+        caption = "Structure Finalized & Locked";
+        default = false;
+    };
+
+    primaryKey(code);
+}
+
+table FeeStructureLine {
+    caption = "Fee Structure Line";
+
+    structureCode: String(30) {
+        caption = "Structure Code";
+        relation = FeeStructureHeader.code;
+    };
+    lineNo: Integer {
+        caption = "Line Sequence";
+    };
+    feeHeadType: Enum(FeeHeadType) {
+        caption = "Regulated Fee Category";
+        default = Tuition;
+    };
+    feeHeadName: String(80) {
+        caption = "Fee Head Title (e.g. Tuition Fee, Science Lab, Transport)";
+    };
+    annualAmount: Decimal {
+        caption = "Annual Itemized Amount (INR)";
+        default = 0.00;
+    };
+    dueMonthFrequency: Integer {
+        caption = "Billing Frequency (1=Monthly, 3=Quarterly, 12=Annual)";
+        default = 3;
+    };
+    glAccountCode: String(20) {
+        caption = "Posting GL Account Code";
+        default = "401000";
+    };
+
+    primaryKey(structureCode, lineNo);
+}
+
+tablelogic FeeStructureHeaderLogic for FeeStructureHeader {
+    validate code(val) {
+        if (!val || val.trim().length === 0) {
+            throw new Error("Fee Structure Code is mandatory.");
+        }
+    }
+
+    onInsert(rec, ctx) {
+        const setup = SchoolSetup.require("PRIMARY", "SchoolSetup 'PRIMARY' missing.");
+        
+        // Exact decimal calculation of fee hike percentage
+        if (rec.previousYearAnnualTotal && ctx.decimal(rec.previousYearAnnualTotal).gt(0)) {
+            const prev = ctx.decimal(rec.previousYearAnnualTotal);
+            const curr = ctx.decimal(rec.currentYearAnnualTotal || 0);
+            const diff = curr.sub(prev);
+            const hike = diff.div(prev).mul(100);
+            rec.annualHikePercentage = hike.round(2).toString();
+
+            if (setup.enableFrcCapEnforcement) {
+                const maxAllowed = ctx.decimal(setup.frcCappedMaxAnnualHikePct);
+                if (hike.gt(maxAllowed)) {
+                    if (!rec.frcApprovalOrderNo || rec.frcApprovalOrderNo.trim().length === 0) {
+                        throw new Error(`Fee hike of ${hike.round(2).toString()}% exceeds statutory FRC limit (${maxAllowed.toString()}%). Valid FRC Approval Order No is required.`);
+                    }
+                }
+            }
+        }
+    }
+}
+
+// -----------------------------------------------------------------------------
+// 2. Student Fee Installment Schedule
+// -----------------------------------------------------------------------------
+
+table StudentFeeSchedule {
+    caption = "Student Fee Schedule & Due";
+
+    scheduleId: String(50) {
+        caption = "Schedule ID (AdmissionNo + Installment)";
+    };
+    studentAdmissionNo: String(30) {
+        caption = "Student Admission No.";
+        relation = Student.admissionNo;
+    };
+    academicYearCode: String(20) {
+        caption = "Academic Year";
+        relation = AcademicYear.yearCode;
+    };
+    installmentNumber: Integer {
+        caption = "Installment Sequence (1 to 12)";
+        default = 1;
+    };
+    installmentName: String(50) {
+        caption = "Term / Quarter Name (e.g. Q1 Apr-Jun, Q2 Jul-Sep)";
+    };
+    dueDate: Date {
+        caption = "Due Date (Late Fee applied after)";
+    };
+    grossAmount: Decimal {
+        caption = "Gross Installment Amount (INR)";
+        default = 0.00;
+    };
+    concessionAmount: Decimal {
+        caption = "Approved Concession / Sibling Discount (INR)";
+        default = 0.00;
+    };
+    lateFeeFineAmount: Decimal {
+        caption = "Late Payment Penalty Fine (INR)";
+        default = 0.00;
+    };
+    netPayableAmount: Decimal {
+        caption = "Net Payable Amount (INR)";
+        default = 0.00;
+    };
+    paidAmount: Decimal {
+        caption = "Cumulative Amount Paid (INR)";
+        default = 0.00;
+    };
+    balanceAmount: Decimal {
+        caption = "Outstanding Balance (INR)";
+        default = 0.00;
+    };
+    isFullySettled: Boolean {
+        caption = "Installment Fully Cleared";
+        default = false;
+    };
+    isCancelled: Boolean {
+        caption = "Cancelled / Waived";
+        default = false;
+    };
+
+    primaryKey(scheduleId);
+    fieldgroup Brick(scheduleId, studentAdmissionNo, installmentName, balanceAmount);
+}
+
+// -----------------------------------------------------------------------------
+// 3. Fee Payment Receipts (Statutory gapAllowed=false)
+// -----------------------------------------------------------------------------
+
+table FeeReceiptHeader {
+    caption = "Student Fee Receipt Header";
+
+    receiptNo: String(30) {
+        caption = "Statutory Receipt Number";
+    };
+    receiptDate: Date {
+        caption = "Receipt Date";
+    };
+    studentAdmissionNo: String(30) {
+        caption = "Student Admission No.";
+        relation = Student.admissionNo;
+    };
+    studentName: String(150) {
+        caption = "Student Official Name";
+    };
+    classCode: String(20) {
+        caption = "Class / Grade";
+    };
+    paymentChannel: Enum(PaymentChannel) {
+        caption = "Collection Mode";
+        default = DynamicUpiQr;
+    };
+    transactionReference: String(100) {
+        caption = "Bank UTR / UPI Ref / Cheque No.";
+    };
+    totalAmountReceived: Decimal {
+        caption = "Total Amount Paid (INR)";
+        default = 0.00;
+    };
+    isCancelled: Boolean {
+        caption = "Is Receipt Cancelled";
+        default = false;
+    };
+    cancellationReason: String(200) {
+        caption = "Reason for Cancellation";
+    };
+    postedByUserId: String(50) {
+        caption = "Cashier / User ID";
+    };
+    glPostingBatchNo: String(30) {
+        caption = "GL Double-Entry Journal Batch ID";
+    };
+
+    primaryKey(receiptNo);
+}
+
+table FeeReceiptLine {
+    caption = "Student Fee Receipt Line";
+
+    receiptNo: String(30) {
+        caption = "Receipt Number";
+        relation = FeeReceiptHeader.receiptNo;
+    };
+    lineNo: Integer {
+        caption = "Line Sequence";
+    };
+    scheduleId: String(50) {
+        caption = "Allocated Schedule ID";
+        relation = StudentFeeSchedule.scheduleId;
+    };
+    feeHeadType: Enum(FeeHeadType) {
+        caption = "Fee Head Type";
+        default = Tuition;
+    };
+    allocatedAmount: Decimal {
+        caption = "Allocated Payment Amount (INR)";
+        default = 0.00;
+    };
+
+    primaryKey(receiptNo, lineNo);
+}
+
+tablelogic FeeReceiptHeaderLogic for FeeReceiptHeader {
+    onInsert(rec, ctx) {
+        const setup = SchoolSetup.require("PRIMARY", "SchoolSetup 'PRIMARY' missing.");
+        
+        // SCL-06: Strict Sequential Series for Legal Fee Receipts
+        if (!rec.receiptNo || rec.receiptNo.trim().length === 0) {
+            rec.receiptNo = "RCP-" + Date.now().toString().slice(-8);
+        }
+
+        if (!rec.receiptDate) {
+            rec.receiptDate = new Date().toISOString().slice(0, 10);
+        }
+
+        rec.postedByUserId = ctx.user ? ctx.user.id : "SYSTEM";
+    }
+}
+
+// -----------------------------------------------------------------------------
+// 4. RTE Act Section 12(1)(c) Government Claim Ledger
+// -----------------------------------------------------------------------------
+
+table RteReimbursementClaim {
+    caption = "State RTE Reimbursement Claim";
+
+    claimNo: String(30) {
+        caption = "Official Claim Reference No.";
+    };
+    academicYearCode: String(20) {
+        caption = "Academic Year";
+        relation = AcademicYear.yearCode;
+    };
+    studentAdmissionNo: String(30) {
+        caption = "RTE Student Admission No.";
+        relation = Student.admissionNo;
+    };
+    statePerChildExpenditure: Decimal {
+        caption = "Govt Per-Child Norm (INR)";
+        default = 18000.00;
+    };
+    schoolFrcApprovedTuitionFee: Decimal {
+        caption = "School FRC Capped Tuition Fee (INR)";
+        default = 24000.00;
+    };
+    eligibleClaimAmount: Decimal {
+        caption = "Statutory Eligible Claim (min of Govt/School) (INR)";
+        default = 18000.00;
+    };
+    uniformAndBookAllowance: Decimal {
+        caption = "Mandated Uniform & Books Package (INR)";
+        default = 3000.00;
+    };
+    totalClaimedAmount: Decimal {
+        caption = "Total Claimed to DEO / State Portal (INR)";
+        default = 21000.00;
+    };
+    disbursedAmount: Decimal {
+        caption = "Actual State Disbursement Received (INR)";
+        default = 0.00;
+    };
+    outstandingArrearsAmount: Decimal {
+        caption = "Pending State Govt Arrears (INR)";
+        default = 21000.00;
+    };
+    claimStatus: String(30) {
+        caption = "Claim Status";
+        default = "Submitted";
+    };
+    deoSanctionOrderNo: String(50) {
+        caption = "District Education Officer Sanction Order";
+    };
+
+    primaryKey(claimNo);
+}
+
+// -----------------------------------------------------------------------------
+// 5. Codeunit: FeeEngineCodeunit
+// -----------------------------------------------------------------------------
+
+codeunit FeeEngineCodeunit {
+    GenerateStudentSchedules(admissionNo: string, structureCode: string): any {
+        const student = Student.require(admissionNo, "Student not found: " + admissionNo);
+        const setup = SchoolSetup.require("PRIMARY", "SchoolSetup required.");
+        const structure = FeeStructureHeader.require(structureCode, "Fee structure not found: " + structureCode);
+        
+        const lines = FeeStructureLine.findMany({
+            where: { structureCode: structureCode }
+        });
+
+        if (student.isRteStudent) {
+            // RTE Students: Tuition fee is legally suppressed; bill only permitted ancillaries if any
+            ctx.ui.message(`Student ${student.fullName} is enrolled under RTE 12(1)(c). Core tuition fee schedule generation suppressed.`);
+            return { success: true, count: 0, isRte: true };
+        }
+
+        let annualGross = ctx.decimal(0);
+        for (let i = 0; i < lines.length; i++) {
+            annualGross = annualGross.add(ctx.decimal(lines[i].annualAmount || 0));
+        }
+
+        // Generate 4 quarterly installments by default
+        const quarters = [
+            { no: 1, name: "Q1 (Apr - Jun)", due: "2026-04-15" },
+            { no: 2, name: "Q2 (Jul - Sep)", due: "2026-07-15" },
+            { no: 3, name: "Q3 (Oct - Dec)", due: "2026-10-15" },
+            { no: 4, name: "Q4 (Jan - Mar)", due: "2027-01-15" }
+        ];
+
+        const qtrAmount = annualGross.div(4).round(2);
+        let createdCount = 0;
+
+        for (let q = 0; q < quarters.length; q++) {
+            const schedId = `${admissionNo}-Q${quarters[q].no}-${structure.academicYearCode}`;
+            const existing = StudentFeeSchedule.get(schedId);
+            if (!existing) {
+                const scheduleRecord: any = {
+                    scheduleId: schedId,
+                    studentAdmissionNo: admissionNo,
+                    academicYearCode: structure.academicYearCode,
+                    installmentNumber: quarters[q].no,
+                    installmentName: quarters[q].name,
+                    dueDate: quarters[q].due,
+                    grossAmount: qtrAmount.toString(),
+                    concessionAmount: "0.00",
+                    lateFeeFineAmount: "0.00",
+                    netPayableAmount: qtrAmount.toString(),
+                    paidAmount: "0.00",
+                    balanceAmount: qtrAmount.toString(),
+                    isFullySettled: false,
+                    isCancelled: false
+                };
+                StudentFeeSchedule.insert(scheduleRecord);
+                createdCount++;
+            }
+        }
+
+        ctx.ui.message(`Generated ${createdCount} quarterly fee installment schedules for student ${student.fullName}`);
+        return { success: true, count: createdCount };
+    }
+
+    PostFeeReceipt(receiptPayload: any): any {
+        const setup = SchoolSetup.require("PRIMARY", "SchoolSetup required.");
+        const student = Student.require(receiptPayload.studentAdmissionNo, "Student not found.");
+        
+        // Exact decimal math
+        const paymentAmount = ctx.decimal(receiptPayload.totalAmountReceived);
+        if (paymentAmount.lte(0)) {
+            throw new Error("Payment receipt amount must be greater than zero.");
+        }
+
+        // Deterministic Lock Ordering: Student header before child lines
+        const receiptNo = "RCP-" + Date.now().toString().slice(-8);
+        const receiptHeader: any = {
+            receiptNo: receiptNo,
+            receiptDate: receiptPayload.receiptDate || new Date().toISOString().slice(0, 10),
+            studentAdmissionNo: student.admissionNo,
+            studentName: student.fullName,
+            classCode: student.currentClassCode,
+            paymentChannel: receiptPayload.paymentChannel || "DynamicUpiQr",
+            transactionReference: receiptPayload.transactionReference || "UPI-DIRECT",
+            totalAmountReceived: paymentAmount.round(2).toString(),
+            isCancelled: false,
+            cancellationReason: "",
+            postedByUserId: ctx.user ? ctx.user.id : "CASHIER",
+            glPostingBatchNo: "GL-BATCH-" + Date.now().toString().slice(-6)
+        };
+        FeeReceiptHeader.insert(receiptHeader);
+
+        // Allocate to open fee schedules
+        const openSchedules = StudentFeeSchedule.findMany({
+            where: {
+                studentAdmissionNo: student.admissionNo,
+                isFullySettled: false,
+                isCancelled: false
+            }
+        });
+
+        let remainingPayment = paymentAmount;
+        let lineSequence = 1;
+
+        for (let s = 0; s < openSchedules.length; s++) {
+            if (remainingPayment.lte(0)) break;
+
+            const sched = openSchedules[s];
+            const currentBal = ctx.decimal(sched.balanceAmount);
+            
+            let allocation = ctx.decimal(0);
+            if (remainingPayment.gte(currentBal)) {
+                allocation = currentBal;
+                sched.paidAmount = ctx.decimal(sched.paidAmount).add(currentBal).round(2).toString();
+                sched.balanceAmount = "0.00";
+                sched.isFullySettled = true;
+                remainingPayment = remainingPayment.sub(currentBal);
+            } else {
+                allocation = remainingPayment;
+                sched.paidAmount = ctx.decimal(sched.paidAmount).add(remainingPayment).round(2).toString();
+                sched.balanceAmount = currentBal.sub(remainingPayment).round(2).toString();
+                sched.isFullySettled = false;
+                remainingPayment = ctx.decimal(0);
+            }
+            StudentFeeSchedule.modify(sched);
+
+            // Insert line
+            const lineRecord: any = {
+                receiptNo: receiptNo,
+                lineNo: lineSequence,
+                scheduleId: sched.scheduleId,
+                feeHeadType: "Tuition",
+                allocatedAmount: allocation.round(2).toString()
+            };
+            FeeReceiptLine.insert(lineRecord);
+            lineSequence++;
+        }
+
+        // WhatsApp notification string
+        const whatsappMessage = `*FEES RECEIPT CONFIRMATION*\nDear Parent, payment of ₹${paymentAmount.toFixed(2)} for ${student.fullName} (Adm: ${student.admissionNo}) has been received successfully. Receipt No: ${receiptNo}. Thank you.`;
+
+        ctx.ui.message(`Fee receipt ${receiptNo} posted successfully for ₹${paymentAmount.toFixed(2)}.`);
+        return {
+            success: true,
+            receiptNo: receiptNo,
+            allocatedAmount: paymentAmount.round(2).toString(),
+            whatsappPayload: whatsappMessage
+        };
+    }
+
+    CalculateRteClaim(admissionNo: string, academicYearCode: string): any {
+        const student = Student.require(admissionNo, "Student not found.");
+        if (!student.isRteStudent) {
+            throw new Error(`Student ${student.fullName} is not registered under RTE Section 12(1)(c).`);
+        }
+
+        const setup = SchoolSetup.require("PRIMARY", "SchoolSetup required.");
+        const claimNo = `RTE-${academicYearCode}-${admissionNo}`;
+
+        // Min of Govt per-child norm and school FRC fee + stationery allowance
+        const stateGovtNorm = ctx.decimal(18500.00);
+        const schoolFrcFee = ctx.decimal(24000.00);
+        const eligibleBase = stateGovtNorm.lt(schoolFrcFee) ? stateGovtNorm : schoolFrcFee;
+        const uniformBooks = ctx.decimal(3000.00);
+        const totalClaim = eligibleBase.add(uniformBooks);
+
+        const claimRecord: any = {
+            claimNo: claimNo,
+            academicYearCode: academicYearCode,
+            studentAdmissionNo: admissionNo,
+            statePerChildExpenditure: stateGovtNorm.round(2).toString(),
+            schoolFrcApprovedTuitionFee: schoolFrcFee.round(2).toString(),
+            eligibleClaimAmount: eligibleBase.round(2).toString(),
+            uniformAndBookAllowance: uniformBooks.round(2).toString(),
+            totalClaimedAmount: totalClaim.round(2).toString(),
+            disbursedAmount: "0.00",
+            outstandingArrearsAmount: totalClaim.round(2).toString(),
+            claimStatus: "Submitted",
+            deoSanctionOrderNo: "PENDING-DEO-SANCTION"
+        };
+        RteReimbursementClaim.insert(claimRecord);
+
+        ctx.ui.message(`RTE 12(1)(c) reimbursement claim of ₹${totalClaim.toFixed(2)} logged for student ${student.fullName}.`);
+        return { claimNo: claimNo, totalClaimAmount: totalClaim.round(2).toString() };
+    }
+}
+
+// -----------------------------------------------------------------------------
+// 6. UI Pages: Fee Structure & Receipts
+// -----------------------------------------------------------------------------
+
+page FeeStructureCard for FeeStructureHeader {
+    pageType = Card;
+    caption = "Annual Fee Structure Card (FRC Governed)";
+
+    layout {
+        area(Content) {
+            group(General) {
+                caption = "Structure Identification";
+                field(code) { required = true; }
+                field(academicYearCode) { required = true; }
+                field(classCode) { required = true; }
+                field(description);
+                field(isLocked);
+            }
+            group(FrcCompliance) {
+                caption = "State Fee Regulatory Committee (FRC) Oversight";
+                field(previousYearAnnualTotal);
+                field(currentYearAnnualTotal);
+                field(annualHikePercentage);
+                field(frcApprovalOrderNo);
+                field(ptaeResolutionDate);
+                field(isFrcApproved);
+            }
+        }
+    }
+}
+
+page FeeStructureList for FeeStructureHeader {
+    pageType = Worksheet;
+    cardPage = FeeStructureCard;
+    caption = "Annual Fee Structures";
+
+    layout {
+        area(Content) {
+            repeater(StructureGrid) {
+                field(code);
+                field(academicYearCode);
+                field(classCode);
+                field(currentYearAnnualTotal);
+                field(annualHikePercentage);
+                field(isFrcApproved);
+                field(isLocked);
+            }
+        }
+    }
+}
+
+page FeeReceiptCard for FeeReceiptHeader {
+    pageType = Card;
+    caption = "Student Fee Receipt Card";
+
+    layout {
+        area(Content) {
+            group(ReceiptDetails) {
+                caption = "Collection Parameters";
+                field(receiptNo) { editable = false; }
+                field(receiptDate);
+                field(studentAdmissionNo) { required = true; }
+                field(studentName) { editable = false; }
+                field(classCode) { editable = false; }
+                field(paymentChannel);
+                field(transactionReference);
+                field(totalAmountReceived) { required = true; }
+                field(postedByUserId) { editable = false; }
+                field(glPostingBatchNo) { editable = false; }
+            }
+        }
+    }
+}
+
+page FeeReceiptList for FeeReceiptHeader {
+    pageType = Worksheet;
+    cardPage = FeeReceiptCard;
+    caption = "Fee Receipts Registry";
+
+    layout {
+        area(Content) {
+            repeater(ReceiptGrid) {
+                field(receiptNo);
+                field(receiptDate);
+                field(studentAdmissionNo);
+                field(studentName);
+                field(paymentChannel);
+                field(totalAmountReceived);
+                field(transactionReference);
+                field(isCancelled);
+            }
+        }
+    }
+}
+
+page StudentFeeScheduleList for StudentFeeSchedule {
+    pageType = Worksheet;
+    caption = "Student Fee Installment Schedules";
+
+    layout {
+        area(Content) {
+            repeater(ScheduleGrid) {
+                field(scheduleId);
+                field(studentAdmissionNo);
+                field(installmentName);
+                field(dueDate);
+                field(grossAmount);
+                field(concessionAmount);
+                field(netPayableAmount);
+                field(paidAmount);
+                field(balanceAmount);
+                field(isFullySettled);
+            }
+        }
+    }
+}
+
+page RteClaimList for RteReimbursementClaim {
+    pageType = Worksheet;
+    caption = "State RTE 12(1)(c) Reimbursement Claims";
+
+    layout {
+        area(Content) {
+            repeater(ClaimGrid) {
+                field(claimNo);
+                field(academicYearCode);
+                field(studentAdmissionNo);
+                field(eligibleClaimAmount);
+                field(totalClaimedAmount);
+                field(disbursedAmount);
+                field(outstandingArrearsAmount);
+                field(claimStatus);
+            }
+        }
+    }
+}

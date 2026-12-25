@@ -5,7 +5,7 @@
    * A Group selector shows every property and event, or one property group or the event group.
    */
   import { Sliders } from "lucide-svelte";
-  import { Button, Input, Checkbox, Badge, EmptyState, Select } from "$lib/bos-ui/index.js";
+  import { Button, Input, Checkbox, Badge, EmptyState, Select, PropertyRow } from "$lib/bos-ui/index.js";
   import EventInspector from "./EventInspector.svelte";
 
   let {
@@ -112,10 +112,9 @@
   </div>
 
   {#if groups.length}
-    <div class="grid shrink-0 grid-cols-[7.25rem_minmax(0,1fr)] items-center gap-x-2 border-b border-slate-200 px-3 py-1.5 dark:border-slate-800">
-      <span class="text-[11px] text-slate-500">Group</span>
+    <PropertyRow label="Group">
       <Select bind:value={groupChoice} options={groups} />
-    </div>
+    </PropertyRow>
   {/if}
 
   <div class="flex-1 overflow-y-auto">
@@ -128,24 +127,21 @@
             <div class="px-3 pt-3 pb-1 text-[10px] font-bold tracking-wider text-slate-400 uppercase">{propertyGroup.label}</div>
           {/if}
           {#each propertyGroup.rows as row (row.key)}
-            <div class="grid grid-cols-[7.25rem_minmax(0,1fr)] items-center gap-x-2 border-b border-slate-100 dark:border-slate-900 px-3 py-1.5">
-              <span class="truncate text-[11px] text-slate-500" title={row.label}>{row.label}</span>
-              <div class="min-w-0 text-xs">
-                {#if row.kind === "readonly"}
-                  <span class="font-mono text-[11px] text-slate-700 dark:text-slate-200">{textOf(selectedElement, row.key)}</span>
-                {:else if row.kind === "bool"}
-                  <Checkbox
-                    bind:checked={() => Boolean(selectedElement[row.key]), (next) => (selectedElement[row.key] = next)}
-                  />
-                {:else}
-                  <Input
-                    size="sm"
-                    type={row.kind === "code" ? "code" : "text"}
-                    bind:value={() => textOf(selectedElement, row.key), (next) => (selectedElement[row.key] = next)}
-                  />
-                {/if}
-              </div>
-            </div>
+            <PropertyRow label={row.label} description={row.label}>
+              {#if row.kind === "readonly"}
+                <span class="font-mono text-[11px] text-slate-700 dark:text-slate-200">{textOf(selectedElement, row.key)}</span>
+              {:else if row.kind === "bool"}
+                <Checkbox
+                  bind:checked={() => Boolean(selectedElement[row.key]), (next) => (selectedElement[row.key] = next)}
+                />
+              {:else}
+                <Input
+                  size="sm"
+                  type={row.kind === "code" ? "code" : "text"}
+                  bind:value={() => textOf(selectedElement, row.key), (next) => (selectedElement[row.key] = next)}
+                />
+              {/if}
+            </PropertyRow>
           {/each}
         {/if}
       {/each}

@@ -26,16 +26,80 @@
     TableProperties,
     Pencil,
     FileCode,
+    Download,
+    RefreshCw,
   } from "lucide-svelte";
-  import { Dialog, Button } from "$lib/bos-ui/index.js";
+  import { Dialog, Button, SearchInput, FilterPills } from "$lib/bos-ui/index.js";
+  import { toastStore } from "$lib/bos-ui/toast/index.js";
   import { studioStore } from "./stores/studioStore.svelte.js";
+  import { StudioApi } from "./stores/studioApi.js";
 
   let detail = $derived(studioStore.selectedDetailCard);
   let isOpen = $derived(Boolean(detail));
+  let exporting = $state(false);
+  let republishing = $state(false);
 
   // Filters for objects inside the detail card
   let objectSearchQuery = $state("");
   let objectCategoryFilter = $state("all");
+
+  const detailCategories = $derived([
+    { id: "all", label: "All", count: countsByCategory.all },
+    { id: "table", label: "Tables", count: countsByCategory.table },
+    { id: "page", label: "Pages", count: countsByCategory.page },
+    { id: "codeunit", label: "Codeunits", count: countsByCategory.codeunit },
+    { id: "report", label: "Reports", count: countsByCategory.report },
+    { id: "statemachine", label: "Workflows", count: countsByCategory.statemachine },
+    { id: "enum", label: "Enums", count: countsByCategory.enum },
+    { id: "permissionset", label: "Security", count: countsByCategory.permissionset },
+    { id: "extension", label: "Extensions", count: countsByCategory.extension },
+  ]);
+
+  async function exportModuleFromCard(mod) {
+    const id = mod?.package_id || mod?.id;
+    if (!id) return;
+    exporting = true;
+    try {
+      const { filename, bundle } = await studioStore.exportModule(id);
+      toastStore.add({
+        kind: "success",
+        title: "Module Exported",
+        message: `Downloaded ${filename} (${bundle.objects?.length ?? 0} object(s)).`
+      });
+    } catch (err) {
+      toastStore.add({
+        kind: "error",
+        title: "Export Failed",
+        message: err?.message || String(err)
+      });
+    } finally {
+      exporting = false;
+    }
+  }
+
+  /** Studio Publish (no terminal): export catalog bundle → non-destructive reinstall. */
+  async function republishModuleFromCard(mod) {
+    const id = mod?.package_id || mod?.id;
+    if (!id) return;
+    republishing = true;
+    try {
+      const res = await StudioApi.republishPackage(id, { allowDestructive: false });
+      toastStore.add({
+        kind: "success",
+        title: "Studio Publish",
+        message: `Republished ${id} (${res.objects_installed ?? res.objectsInstalled ?? "ok"} object(s), non-destructive).`
+      });
+      await studioStore.refreshCatalog?.();
+    } catch (err) {
+      toastStore.add({
+        kind: "error",
+        title: "Publish Failed",
+        message: err?.message || String(err)
+      });
+    } finally {
+      republishing = false;
+    }
+  }
 
   function close() {
     studioStore.closeDetailCard();
@@ -242,6 +306,25 @@
               </div>
 
               <div class="flex items-center gap-2 self-start sm:self-center">
+                <Button
+                  size="sm"
+                  variant="default"
+                  icon={RefreshCw}
+                  loading={republishing}
+                  onclick={() => republishModuleFromCard(mod)}
+                  title="Studio Publish: reinstall package from catalog without CLI"
+                >
+                  Publish
+                </Button>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  icon={Download}
+                  loading={exporting}
+                  onclick={() => exportModuleFromCard(mod)}
+                >
+                  Export
+                </Button>
                 <span class="text-xs font-mono font-bold px-2.5 py-1 rounded-md bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 shadow-2xs">
                   v{mod.version || "1.0.0"}
                 </span>
@@ -338,88 +421,21 @@
             <div class="space-y-2 p-2.5 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900/50">
               <div class="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
                 <!-- Search Input -->
-                <div class="relative flex-1">
-                  <Search class="size-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
-                  <input
-                    type="search"
+                <div class="flex-1">
+                  <SearchInput
                     bind:value={objectSearchQuery}
                     placeholder="Search objects by name, caption, or type..."
-                    class="w-full text-xs pl-8 pr-7 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                    size="sm"
                   />
-                  {#if objectSearchQuery}
-                    <button
-                      type="button"
-                      class="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
-                      onclick={() => (objectSearchQuery = "")}
-                    >
-                      <X class="size-3" />
-                    </button>
-                  {/if}
                 </div>
 
                 <!-- Category Pills -->
-                <div class="flex items-center gap-1 overflow-x-auto pb-0.5 no-scrollbar shrink-0">
-                  <button
-                    type="button"
-                    class={
-                      "px-2 py-1 rounded-md text-[11px] font-medium transition-colors " +
-                      (objectCategoryFilter === "all"
-                        ? "bg-indigo-600 text-white font-semibold shadow-2xs"
-                        : "bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200/60 dark:border-slate-700 hover:bg-slate-100")
-                    }
-                    onclick={() => (objectCategoryFilter = "all")}
-                  >
-                    All ({countsByCategory.all})
-                  </button>
-                  <button
-                    type="button"
-                    class={
-                      "px-2 py-1 rounded-md text-[11px] font-medium transition-colors " +
-                      (objectCategoryFilter === "table"
-                        ? "bg-blue-600 text-white font-semibold shadow-2xs"
-                        : "bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200/60 dark:border-slate-700 hover:bg-slate-100")
-                    }
-                    onclick={() => (objectCategoryFilter = "table")}
-                  >
-                    Tables ({countsByCategory.table})
-                  </button>
-                  <button
-                    type="button"
-                    class={
-                      "px-2 py-1 rounded-md text-[11px] font-medium transition-colors " +
-                      (objectCategoryFilter === "page"
-                        ? "bg-indigo-600 text-white font-semibold shadow-2xs"
-                        : "bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200/60 dark:border-slate-700 hover:bg-slate-100")
-                    }
-                    onclick={() => (objectCategoryFilter = "page")}
-                  >
-                    Pages ({countsByCategory.page})
-                  </button>
-                  <button
-                    type="button"
-                    class={
-                      "px-2 py-1 rounded-md text-[11px] font-medium transition-colors " +
-                      (objectCategoryFilter === "codeunit"
-                        ? "bg-amber-600 text-white font-semibold shadow-2xs"
-                        : "bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200/60 dark:border-slate-700 hover:bg-slate-100")
-                    }
-                    onclick={() => (objectCategoryFilter = "codeunit")}
-                  >
-                    Codeunits ({countsByCategory.codeunit})
-                  </button>
-                  <button
-                    type="button"
-                    class={
-                      "px-2 py-1 rounded-md text-[11px] font-medium transition-colors " +
-                      (objectCategoryFilter === "enum"
-                        ? "bg-teal-600 text-white font-semibold shadow-2xs"
-                        : "bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200/60 dark:border-slate-700 hover:bg-slate-100")
-                    }
-                    onclick={() => (objectCategoryFilter = "enum")}
-                  >
-                    Enums ({countsByCategory.enum})
-                  </button>
-                </div>
+                <FilterPills
+                  items={detailCategories}
+                  bind:value={objectCategoryFilter}
+                  size="xs"
+                  class="shrink-0 max-w-full"
+                />
               </div>
             </div>
 

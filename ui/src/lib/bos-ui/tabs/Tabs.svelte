@@ -1,4 +1,5 @@
 <script>
+  import { tick } from "svelte";
   import { Tabs as TabsPrimitive } from "bits-ui";
   import { X } from "lucide-svelte";
   import { cn } from "$lib/utils.js";
@@ -7,20 +8,34 @@
     value = $bindable(""),
     items = [],
     variant = "segmented",
+    idPrefix = "",
     onValueChange = null,
     onClose = null,
     class: className = ""
   } = $props();
 
+  let containerEl = $state(null);
+
   let listClass = $derived(
     variant === "document"
-      ? "flex items-end gap-1 overflow-x-auto"
+      ? "flex items-end gap-1 overflow-x-auto no-scrollbar"
       : variant === "underline"
         ? "flex items-center gap-1 border-b border-slate-200 dark:border-slate-800"
         : "inline-flex items-center gap-0.5 rounded-md bg-slate-100 p-0.5 dark:bg-slate-800"
   );
+
+  $effect(() => {
+    const _active = value;
+    const _count = items.length;
+    if (variant !== "document" || !containerEl) return;
+    tick().then(() => {
+      const activeTrigger = containerEl?.querySelector('[data-state="active"]');
+      activeTrigger?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    });
+  });
 </script>
 
+<div bind:this={containerEl} class={cn("min-w-0", className)}>
 <TabsPrimitive.Root
   {value}
   onValueChange={(next) => {
@@ -28,7 +43,7 @@
     value = next;
     onValueChange?.(next);
   }}
-  class={cn("min-w-0", className)}
+  class="min-w-0"
 >
   <TabsPrimitive.List class={listClass}>
     {#each items as item (item.id)}
@@ -44,6 +59,8 @@
         <TabsPrimitive.Trigger
           value={item.id}
           disabled={item.disabled}
+          id={idPrefix ? `${idPrefix}-tab-${item.id}` : undefined}
+          aria-controls={idPrefix ? `${idPrefix}-panel-${item.id}` : undefined}
           class={cn(
             "inline-flex items-center gap-1.5 text-xs font-semibold whitespace-nowrap cursor-pointer transition-colors",
             "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/40",
@@ -84,3 +101,4 @@
     {/each}
   </TabsPrimitive.List>
 </TabsPrimitive.Root>
+</div>

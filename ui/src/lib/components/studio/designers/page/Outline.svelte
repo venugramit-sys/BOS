@@ -71,7 +71,7 @@
         >
           <Zap class="size-3 shrink-0 text-slate-400" />
           <span class="truncate">{a.caption}</span>
-          <span class="ml-auto font-mono text-[10px] text-slate-400">{a.area}</span>
+          <span class="ml-auto font-mono text-[10px] text-slate-400">{a.area === "Promoted" || a.primary ? "Ribbon" : a.area === "Reporting" ? "Reports" : "Actions"}</span>
         </button>
       {/each}
     </div>

@@ -1,0 +1,63 @@
+name: Perf Smoke
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 3 * * *"
+  pull_request:
+    paths:
+      - "deploy/load/**"
+      - "scripts/perf/**"
+      - "crates/bosc-runtime/src/quickjs_engine/mod.rs"
+      - "crates/bosc-runtime/src/rules_engine.rs"
+      - "crates/bosc-runtime/src/procedure_metrics.rs"
+      - ".github/workflows/perf-smoke.yml"
+
+jobs:
+  script-guard:
+    name: Perf Scripts + Runtime Budget Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Validate measure-node.sh
+        run: bash -n scripts/perf/measure-node.sh
+      - name: Install k6
+        run: |
+          sudo gpg -k
+          sudo gpg --no-default-keyring --keyring /usr/share/keyrings/k6-archive-keyring.gpg --keyserver hkp://keyserver.ubuntu.com:80 --recv-keys C5AD17C747E3415A3642D57D77C6C491D6AC1D69
+          echo "deb [signed-by=/usr/share/keyrings/k6-archive-keyring.gpg] https://dl.k6.io/deb stable main" | sudo tee /etc/apt/sources.list.d/k6.list
+          sudo apt-get update
+          sudo apt-get install -y k6
+      - name: Syntax-check k6 scripts
+        run: |
+          k6 inspect deploy/load/k6-smoke.js
+          k6 inspect deploy/load/k6-soak.js
+      - name: Host fuel + rules budget unit tests
+        run: |
+          cargo test -p bosc-runtime --lib charge_host -q
+          cargo test -p bosc-runtime --lib rules_engine -q
+
+  # Full soak needs a live node; run manually / on schedule when BOS_BASE_URL is provided as a repo variable.
+  soak-optional:
+    name: k6 Soak (optional live node)
+    runs-on: ubuntu-latest
+    needs: script-guard
+    if: ${{ vars.BOS_BASE_URL != '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install k6
+        run: |
+          sudo gpg -k
+          sudo gpg --no-default-keyring --keyring /usr/share/keyrings/k6-archive-keyring.gpg --keyserver hkp://keyserver.ubuntu.com:80 --recv-keys C5AD17C747E3415A3642D57D77C6C491D6AC1D69
+          echo "deb [signed-by=/usr/share/keyrings/k6-archive-keyring.gpg] https://dl.k6.io/deb stable main" | sudo tee /etc/apt/sources.list.d/k6.list
+          sudo apt-get update
+          sudo apt-get install -y k6
+      - name: Run short soak
+        env:
+          BOS_BASE_URL: ${{ vars.BOS_BASE_URL }}
+          BOS_METRICS_URL: ${{ vars.BOS_METRICS_URL }}
+          BOS_SOAK_DURATION: 30s
+          BOS_ARRIVAL_RATE: "10"
+        run: k6 run deploy/load/k6-soak.js

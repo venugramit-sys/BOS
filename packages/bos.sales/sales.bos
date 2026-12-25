@@ -1,0 +1,266 @@
+// ============================================================================
+// bos.sales — minimal quote/order vertical for Epic D salesperson aha
+// ============================================================================
+
+table SalesSetup {
+    caption = "Sales Setup";
+    tableType = Setup;
+    dataPerCompany = true;
+
+    primaryKeyCode: String(10) {
+        caption = "Primary Key";
+        notNull = true;
+    };
+    quoteNos: String(20) {
+        caption = "Quote Nos.";
+        default = "SO";
+    };
+    orderNos: String(20) {
+        caption = "Order Nos.";
+        default = "SO";
+    };
+    defaultCustomerNo: String(30) {
+        caption = "Default Customer No.";
+    };
+
+    primaryKey(primaryKeyCode);
+}
+
+page SalesSetupCard for SalesSetup {
+    pageType = Card;
+    caption = "Sales Setup";
+    insertAllowed = false;
+    deleteAllowed = false;
+
+    layout {
+        area(Content) {
+            group(General) {
+                caption = "General";
+                field(quoteNos) { }
+                field(orderNos) { }
+            }
+            group(Policies) {
+                caption = "Policies";
+            }
+            group(Defaults) {
+                caption = "Defaults";
+                field(defaultCustomerNo) { }
+            }
+            group(Numbering) {
+                caption = "Numbering";
+            }
+        }
+    }
+}
+
+enum SalesDocStatus {
+    extensible = true;
+    Open;
+    Released;
+    Posted;
+}
+
+table SalesHeader {
+    caption = "Sales Header";
+    tableType = Normal;
+    dataPerCompany = true;
+
+    no: String(30) {
+        caption = "No.";
+        notNull = true;
+    };
+    documentType: String(20) {
+        caption = "Document Type";
+        default = "Quote";
+        notNull = true;
+    };
+    sellToCustomerNo: String(30) {
+        caption = "Sell-to Customer No.";
+    };
+    sellToCustomerName: String(100) {
+        caption = "Sell-to Customer Name";
+    };
+    status: Enum(SalesDocStatus) {
+        caption = "Status";
+        default = "Open";
+    };
+    documentDate: Date {
+        caption = "Document Date";
+    };
+    amount: Decimal {
+        caption = "Amount";
+        default = 0;
+    };
+
+    primaryKey(no);
+    key(documentType, status);
+}
+
+page SalesQuoteCard for SalesHeader {
+    pageType = Card;
+    caption = "Sales Quote";
+
+    layout {
+        area(Content) {
+            group(General) {
+                caption = "General";
+                field(no) { }
+                field(documentType) { }
+                field(sellToCustomerNo) { }
+                field(sellToCustomerName) { }
+                field(status) { }
+                field(documentDate) { }
+                field(amount) { }
+            }
+        }
+    }
+
+    actions {
+        area(Processing) {
+            action(MarkReleased) {
+                caption = "Release";
+                icon = "Check";
+                onAction(rec, ctx) {
+                    if (!rec || !rec.no) throw new Error("Select a quote.");
+                    SalesHeader.update(rec.no, { status: "Released" });
+                    try {
+                        ctx.call("OnboardingManager", "RecordActivation", {
+                            eventCode: "first_quote_saved",
+                            detail: rec.no
+                        });
+                    } catch (_e) {}
+                    ctx.ui.notify("success", `Quote ${rec.no} released.`);
+                    return { ok: true };
+                }
+            }
+        }
+    }
+}
+
+page SalesQuoteList for SalesHeader {
+    pageType = Worksheet;
+    cardPage = SalesQuoteCard;
+    caption = "Sales Quotes";
+    instructionalText = "Create your first quote to activate sales onboarding.";
+
+    layout {
+        area(Content) {
+            repeater(Quotes) {
+                field(no) { }
+                field(sellToCustomerName) { }
+                field(status) { }
+                field(documentDate) { }
+                field(amount) { }
+            }
+        }
+    }
+
+    actions {
+        area(Processing) {
+            action(NewQuote) {
+                caption = "Create Quote";
+                icon = "Plus";
+                primary = true;
+                onAction(rec, ctx) {
+                    const setup = SalesSetup.get("PRIMARY") || { quoteNos: "SO" };
+                    let no;
+                    try {
+                        no = ctx.call("NoSeriesManagement", "GetNextNo", {
+                            seriesCode: setup.quoteNos || "SO"
+                        });
+                        if (no && no.nextNo) no = no.nextNo;
+                        else if (no && no.return_value) no = no.return_value;
+                    } catch (_e) {
+                        no = `Q-${Date.now()}`;
+                    }
+                    const docNo = String(no || `Q-${Date.now()}`);
+                    SalesHeader.insert({
+                        no: docNo,
+                        documentType: "Quote",
+                        status: "Open",
+                        sellToCustomerName: "Walk-in Customer",
+                        amount: 0,
+                        documentDate: new Date().toISOString().slice(0, 10)
+                    });
+                    try {
+                        ctx.call("OnboardingManager", "RecordActivation", {
+                            eventCode: "first_quote_saved",
+                            detail: docNo
+                        });
+                    } catch (_e) {}
+                    ctx.ui.notify("success", `Quote ${docNo} created.`);
+                    return { ok: true, no: docNo };
+                }
+            }
+        }
+    }
+}
+
+page SalesRoleCenter {
+    pageType = RoleCenter;
+    caption = "Sales Home";
+    instructionalText = "Your sales workspace. Create a quote to complete first-session activation.";
+
+    layout {
+        area(Content) {
+            group(Aha) {
+                caption = "Get started";
+            }
+        }
+    }
+
+    actions {
+        area(Processing) {
+            action(OpenQuotes) {
+                caption = "Create quote";
+                icon = "FilePlus";
+                primary = true;
+                openPage = SalesQuoteList;
+            }
+            action(OpenSetup) {
+                caption = "Sales Setup";
+                icon = "Settings";
+                openPage = SalesSetupCard;
+            }
+        }
+    }
+}
+
+permissionset Sales {
+    caption = "Sales User";
+
+    permissions = {
+        SalesSetup = R;
+        SalesHeader = RIMD;
+        Company = R;
+        Currency = R;
+    };
+
+    execute = [
+        OnboardingManager
+    ];
+}
+
+navmenu SalesMenu {
+    caption = "Sales";
+    role = "SALES";
+
+    group(Documents) {
+        caption = "Documents";
+        item(SalesHome) {
+            caption = "Sales Home";
+            page = "SalesRoleCenter";
+            icon = "Home";
+        }
+        item(Quotes) {
+            caption = "Sales Quotes";
+            page = "SalesQuoteList";
+            icon = "FileText";
+        }
+        item(SalesSetupItem) {
+            caption = "Sales Setup";
+            page = "SalesSetupCard";
+            icon = "Settings";
+        }
+    }
+}

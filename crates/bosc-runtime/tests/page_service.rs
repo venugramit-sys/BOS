@@ -122,7 +122,13 @@ fn ctx() -> SessionContext {
 
 async fn apply(engine: &BosEngine, script: &str) {
     let res = engine
-        .compile_script(CompileScriptRequest { script: script.to_string(), package_name: Some("it.pages".into()), apply: true, allow_destructive: false })
+        .compile_script(CompileScriptRequest {
+            script: script.to_string(),
+            scripts: Vec::new(),
+            package_name: Some("it.pages".into()),
+            apply: true,
+            allow_destructive: false,
+        })
         .await
         .expect("apply script");
     assert!(res.applied, "script must apply: {}", res.message);
@@ -241,13 +247,30 @@ async fn page_service_end_to_end() {
 
     // --- HTTP routes -----------------------------------------------------------------------------
     let app = bosc_runtime::create_node_router(engine.clone(), NodeConfig::default());
-    let call = |req: Request<Body>| {
+    // `x-bos-roles` only names the test session to use; the server itself ignores that header.
+    for role in ["Admin", "Clerk"] {
+        let session = SessionContext { user_id: Uuid::new_v4(), roles: vec![role.into()], ..ctx() };
+        engine.cache_session(format!("tok_{role}"), session, 3600);
+    }
+    let call = |mut req: Request<Body>| {
         let app = app.clone();
+        if req.uri().path() != "/" {
+            let role = req.headers_mut().remove("x-bos-roles").map_or("Admin".to_string(), |v| v.to_str().unwrap().to_string());
+            req.headers_mut().insert(header::AUTHORIZATION, format!("Bearer tok_{role}").parse().unwrap());
+        }
         async move { app.oneshot(req).await.unwrap() }
     };
     let res = call(Request::get("/api/v1/pages/manifest").body(Body::empty()).unwrap()).await;
     assert_eq!(res.status(), StatusCode::OK);
     let etag = res.headers()[header::ETAG].to_str().unwrap().to_string();
+
+    // --- Inlined SPA Bootstrap & Speculation Rules check ---
+    let spa_res = call(Request::get("/").body(Body::empty()).unwrap()).await;
+    assert_eq!(spa_res.status(), StatusCode::OK);
+    let html_bytes = axum::body::to_bytes(spa_res.into_body(), 1024 * 1024).await.unwrap();
+    let html = String::from_utf8_lossy(&html_bytes);
+    assert!(html.contains("__BOS_BOOTSTRAP__"), "must inline bootstrap envelope");
+    assert!(!html.contains("CustomerList"), "anonymous bootstrap must list public pages only");
     assert_eq!(res.headers()[header::CACHE_CONTROL], "no-cache");
     let res = call(Request::get("/api/v1/pages/manifest").header(header::IF_NONE_MATCH, &etag).body(Body::empty()).unwrap()).await;
     assert_eq!(res.status(), StatusCode::NOT_MODIFIED);
@@ -295,7 +318,9 @@ async fn page_service_end_to_end() {
     assert_eq!(body["confirm"], "Really do it?");
 
     let res = call(Request::post("/api/v1/pages/CustomerCard/triggers/action.Missing").body(Body::empty()).unwrap()).await;
-    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+    let status = res.status();
+    let body = axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
+    assert_eq!(status, StatusCode::NOT_FOUND, "{}", String::from_utf8_lossy(&body));
 
     // --- Designer: property schema, source outline / span edits, customization layer -----------
     let json_of = |res: axum::response::Response| async move {

@@ -215,3 +215,41 @@ mod svelte_compile {
         });
     }
 }
+
+#[test]
+fn wizard_and_split_visibility_gates_are_deterministic() {
+    let src = r#"
+        table Customer {
+            id: UUID;
+            name: String(100);
+            active: Boolean;
+            primaryKey(id);
+        }
+        page SetupWizard for Customer {
+            pageType = NavigatePage;
+            layout {
+                area(Content) {
+                    wizard(Steps) {
+                        step(Step1) {
+                            showWhen = rec.active;
+                            field(id);
+                        }
+                        step(Step2) {
+                            split(TwoCol) {
+                                pane(Left) { field(name); }
+                                pane(Right) { field(active); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    "#;
+    let model = compile_source(src);
+    let page = compiled(&model, "SetupWizard");
+    let first = generate(&page, GenerateOptions::default()).expect("generate");
+    let second = generate(&page, GenerateOptions::default()).expect("generate 2");
+    assert_eq!(first.source, second.source);
+    assert!(first.imports.contains(&"WizardSteps"), "{:?}", first.imports);
+    assert!(first.imports.contains(&"Split"), "{:?}", first.imports);
+}

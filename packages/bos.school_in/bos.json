@@ -1,0 +1,26 @@
+{
+  "package_id": "bos.school_in",
+  "name": "BOS Indian School Operating System",
+  "version": "1.0.0",
+  "publisher": "BOS Education Architecture Group",
+  "description": "Comprehensive institutional operating system for Indian schools across scale tiers. Fully compliant with NEP 2020 PARAKH Holistic Progress Cards, UDISE+, APAAR ID, RTE Act Section 12(1)(c), State Fee Regulatory Committees (FRC), CBSE OASIS/LOC, Supreme Court bus safety norms, and residential boarding house operations.",
+  "dependencies": [
+    "bos.core"
+  ],
+  "optional_features": [
+    "rte_compliance",
+    "apaar_udise_sync",
+    "frc_fee_regulation",
+    "cbse_loc_oasis",
+    "nep_parakh_hpc",
+    "transport_fleet_gps",
+    "timetable_proxy_engine",
+    "library_management",
+    "residential_boarding_house",
+    "cashless_imprest_wallet",
+    "daycare_hourly_billing",
+    "authorized_pickup_security",
+    "multi_campus_hierarchy",
+    "franchise_royalty_billing"
+  ]
+}

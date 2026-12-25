@@ -1,0 +1,512 @@
+// ============================================================================
+// BOS Report Samples: Tax Invoice layout (logo, QR, bands, totals)
+// Demo only — not a GST compliance engine.
+// ============================================================================
+
+table SampleInvoiceSetup {
+    caption = "Sample Invoice Setup";
+    tableType = Setup;
+    dataPerCompany = false;
+
+    primaryKeyCode: String(10) {
+        caption = "Primary Key Code";
+        default = "PRIMARY";
+    };
+    demoNote: String(120) {
+        caption = "Demo Note";
+        default = "Run SampleInvoiceSeed.SeedDemo after install for INV-1001.";
+    };
+    defaultPlaceOfSupply: String(60) {
+        caption = "Default Place Of Supply";
+        default = "Maharashtra";
+    };
+
+    primaryKey(primaryKeyCode);
+}
+
+page SampleInvoiceSetupCard for SampleInvoiceSetup {
+    pageType = Card;
+    caption = "Sample Invoice Setup";
+    insertAllowed = false;
+    deleteAllowed = false;
+
+    layout {
+        area(Content) {
+            group(GeneralFastTab) {
+                caption = "General";
+                field(demoNote);
+                field(defaultPlaceOfSupply);
+            }
+        }
+    }
+}
+
+table SampleInvoiceHeader {
+    caption = "Sample Invoice Header";
+
+    no: String(20) {
+        caption = "Invoice No.";
+        notNull = true;
+    };
+    billToName: String(100) {
+        caption = "Bill-to Name";
+    };
+    gstin: String(20) {
+        caption = "GSTIN";
+    };
+    invoiceDate: Date {
+        caption = "Invoice Date";
+    };
+    placeOfSupply: String(60) {
+        caption = "Place Of Supply";
+    };
+    taxableAmount: Decimal {
+        caption = "Taxable Amount";
+        default = 0.00;
+    };
+    cgstAmount: Decimal {
+        caption = "CGST Amount";
+        default = 0.00;
+    };
+    sgstAmount: Decimal {
+        caption = "SGST Amount";
+        default = 0.00;
+    };
+    igstAmount: Decimal {
+        caption = "IGST Amount";
+        default = 0.00;
+    };
+    grandTotal: Decimal {
+        caption = "Grand Total";
+        default = 0.00;
+    };
+    amountInWords: String(250) {
+        caption = "Amount In Words";
+    };
+
+    primaryKey(no);
+}
+
+table SampleInvoiceLine {
+    caption = "Sample Invoice Line";
+
+    invoiceNo: String(20) {
+        caption = "Invoice No.";
+        notNull = true;
+        relation = SampleInvoiceHeader.no;
+    };
+    lineNo: Integer {
+        caption = "Line No.";
+        notNull = true;
+    };
+    description: String(120) {
+        caption = "Description";
+    };
+    hsn: String(20) {
+        caption = "HSN";
+    };
+    qty: Decimal {
+        caption = "Quantity";
+        default = 0.00;
+    };
+    rate: Decimal {
+        caption = "Rate";
+        default = 0.00;
+    };
+    amount: Decimal {
+        caption = "Amount";
+        default = 0.00;
+    };
+
+    primaryKey(invoiceNo, lineNo);
+    key(invoiceNo);
+}
+
+report TaxInvoiceSample for SampleInvoiceHeader {
+    caption: "Tax Invoice Sample";
+    usageCategory: ReportsAndAnalysis;
+    defaultLayout: "TaxInvoicePDF";
+    processingOnly: false;
+
+    parameters {
+        invoiceNo: String [caption: "Invoice No.", default: "INV-1001", required: true];
+    }
+
+    dataset {
+        datasource Company from table Company {
+            column(name; name) {}
+            column(code; code) {}
+            column(logoUrl; logoUrl) {}
+            column(taxRegistrationNo; taxRegistrationNo) {}
+        }
+
+        dataitem Header from table SampleInvoiceHeader {
+            requestFilterFields: no;
+            where: no = invoiceNo;
+            column(no; no) { includeCaption: true; }
+            column(bill_to_name; billToName) { includeCaption: true; }
+            column(gstin; gstin) { includeCaption: true; }
+            column(invoice_date; invoiceDate) { includeCaption: true; }
+            column(place_of_supply; placeOfSupply) { includeCaption: true; }
+            column(taxable_amount; taxableAmount) { includeCaption: true; }
+            column(cgst_amount; cgstAmount) { includeCaption: true; }
+            column(sgst_amount; sgstAmount) { includeCaption: true; }
+            column(igst_amount; igstAmount) { includeCaption: true; }
+            column(grand_total; grandTotal) { includeCaption: true; }
+            column(amount_in_words; amountInWords) { includeCaption: true; }
+
+            dataitem Lines from table SampleInvoiceLine {
+                link: invoiceNo = field(Header.no);
+                sorting: lineNo asc;
+                column(line_no; lineNo) {}
+                column(description; description) { includeCaption: true; }
+                column(hsn; hsn) { includeCaption: true; }
+                column(qty; qty) { includeCaption: true; }
+                column(rate; rate) { includeCaption: true; }
+                column(amount; amount) { includeCaption: true; }
+            }
+        }
+    }
+
+    requestpage {
+        saveValues: true;
+        layout {
+            area(Content) {
+                group(Options) {
+                    field(invoiceNo; "Invoice No.") {}
+                }
+            }
+        }
+    }
+
+    rendering {
+        layout(TaxInvoicePDF) {
+            type: BosLayout;
+            caption: "Tax Invoice Sample (PDF)";
+            bands {
+                pageHeader(height: "42mm") {
+                    image(CompanyLogo) {
+                        x: "10mm";
+                        y: "3mm";
+                        width: "28mm";
+                        height: "18mm";
+                        sourceExpr: "=Company.logoUrl";
+                    }
+                    label(LblTaxInvoice) {
+                        x: "45mm";
+                        y: "3mm";
+                        width: "80mm";
+                        height: "7mm";
+                        caption: "TAX INVOICE";
+                        fontSize: "14pt";
+                        fontWeight: "bold";
+                    }
+                    textbox(TxtCompanyName) {
+                        x: "45mm";
+                        y: "11mm";
+                        width: "90mm";
+                        height: "5mm";
+                        sourceExpr: "=Company.name";
+                        fontSize: "10pt";
+                        fontWeight: "bold";
+                    }
+                    textbox(TxtCompanyGstin) {
+                        x: "45mm";
+                        y: "17mm";
+                        width: "90mm";
+                        height: "5mm";
+                        sourceExpr: "=Company.taxRegistrationNo";
+                        fontSize: "9pt";
+                    }
+                    textbox(TxtInvoiceNo) {
+                        x: "45mm";
+                        y: "24mm";
+                        width: "90mm";
+                        height: "5mm";
+                        sourceExpr: "=Header.no";
+                        fontSize: "9pt";
+                        fontWeight: "bold";
+                    }
+                    textbox(TxtBillTo) {
+                        x: "10mm";
+                        y: "30mm";
+                        width: "100mm";
+                        height: "5mm";
+                        sourceExpr: "=Header.bill_to_name";
+                        fontSize: "9pt";
+                    }
+                    textbox(TxtBillToGstin) {
+                        x: "10mm";
+                        y: "35mm";
+                        width: "100mm";
+                        height: "5mm";
+                        sourceExpr: "=Header.gstin";
+                        fontSize: "8pt";
+                    }
+                    barcode(InvoiceQr) {
+                        x: "165mm";
+                        y: "3mm";
+                        width: "30mm";
+                        height: "30mm";
+                        sourceExpr: "=Header.no";
+                        barcodeFormat: "QRCode";
+                    }
+                    label(Hdr_description) {
+                        x: "10mm";
+                        y: "37mm";
+                        width: "70mm";
+                        height: "4mm";
+                        caption: "Description";
+                        fontSize: "8pt";
+                        fontWeight: "bold";
+                    }
+                    label(Hdr_hsn) {
+                        x: "82mm";
+                        y: "37mm";
+                        width: "25mm";
+                        height: "4mm";
+                        caption: "HSN";
+                        fontSize: "8pt";
+                        fontWeight: "bold";
+                    }
+                    label(Hdr_qty) {
+                        x: "110mm";
+                        y: "37mm";
+                        width: "20mm";
+                        height: "4mm";
+                        caption: "Qty";
+                        fontSize: "8pt";
+                        fontWeight: "bold";
+                    }
+                    label(Hdr_rate) {
+                        x: "133mm";
+                        y: "37mm";
+                        width: "25mm";
+                        height: "4mm";
+                        caption: "Rate";
+                        fontSize: "8pt";
+                        fontWeight: "bold";
+                    }
+                    label(Hdr_amount) {
+                        x: "161mm";
+                        y: "37mm";
+                        width: "30mm";
+                        height: "4mm";
+                        caption: "Amount";
+                        fontSize: "8pt";
+                        fontWeight: "bold";
+                    }
+                }
+                detail(dataItem: "Lines", height: "7mm") {
+                    textbox(Cell_description) {
+                        x: "10mm";
+                        y: "1mm";
+                        width: "70mm";
+                        height: "5mm";
+                        sourceExpr: "=Lines.description";
+                        fontSize: "8pt";
+                    }
+                    textbox(Cell_hsn) {
+                        x: "82mm";
+                        y: "1mm";
+                        width: "25mm";
+                        height: "5mm";
+                        sourceExpr: "=Lines.hsn";
+                        fontSize: "8pt";
+                    }
+                    textbox(Cell_qty) {
+                        x: "110mm";
+                        y: "1mm";
+                        width: "20mm";
+                        height: "5mm";
+                        sourceExpr: "=Lines.qty";
+                        fontSize: "8pt";
+                        textAlign: "right";
+                    }
+                    textbox(Cell_rate) {
+                        x: "133mm";
+                        y: "1mm";
+                        width: "25mm";
+                        height: "5mm";
+                        sourceExpr: "=Lines.rate";
+                        fontSize: "8pt";
+                        textAlign: "right";
+                    }
+                    textbox(Cell_amount) {
+                        x: "161mm";
+                        y: "1mm";
+                        width: "30mm";
+                        height: "5mm";
+                        sourceExpr: "=Lines.amount";
+                        fontSize: "8pt";
+                        textAlign: "right";
+                    }
+                }
+                reportSummary(height: "36mm") {
+                    line(SumRule) {
+                        x: "10mm";
+                        y: "1mm";
+                        width: "190mm";
+                        height: "1mm";
+                    }
+                    label(LblTaxable) {
+                        x: "120mm";
+                        y: "4mm";
+                        width: "35mm";
+                        height: "5mm";
+                        caption: "Taxable";
+                        fontSize: "9pt";
+                    }
+                    textbox(TxtTaxable) {
+                        x: "155mm";
+                        y: "4mm";
+                        width: "35mm";
+                        height: "5mm";
+                        sourceExpr: "=Header.taxable_amount";
+                        fontSize: "9pt";
+                        textAlign: "right";
+                    }
+                    label(LblCgst) {
+                        x: "120mm";
+                        y: "10mm";
+                        width: "35mm";
+                        height: "5mm";
+                        caption: "CGST";
+                        fontSize: "9pt";
+                    }
+                    textbox(TxtCgst) {
+                        x: "155mm";
+                        y: "10mm";
+                        width: "35mm";
+                        height: "5mm";
+                        sourceExpr: "=Header.cgst_amount";
+                        fontSize: "9pt";
+                        textAlign: "right";
+                    }
+                    label(LblSgst) {
+                        x: "120mm";
+                        y: "16mm";
+                        width: "35mm";
+                        height: "5mm";
+                        caption: "SGST";
+                        fontSize: "9pt";
+                    }
+                    textbox(TxtSgst) {
+                        x: "155mm";
+                        y: "16mm";
+                        width: "35mm";
+                        height: "5mm";
+                        sourceExpr: "=Header.sgst_amount";
+                        fontSize: "9pt";
+                        textAlign: "right";
+                    }
+                    label(LblIgst) {
+                        x: "120mm";
+                        y: "22mm";
+                        width: "35mm";
+                        height: "5mm";
+                        caption: "IGST";
+                        fontSize: "9pt";
+                    }
+                    textbox(TxtIgst) {
+                        x: "155mm";
+                        y: "22mm";
+                        width: "35mm";
+                        height: "5mm";
+                        sourceExpr: "=Header.igst_amount";
+                        fontSize: "9pt";
+                        textAlign: "right";
+                    }
+                    label(LblGrand) {
+                        x: "120mm";
+                        y: "28mm";
+                        width: "35mm";
+                        height: "5mm";
+                        caption: "Grand Total";
+                        fontSize: "10pt";
+                        fontWeight: "bold";
+                    }
+                    textbox(TxtGrand) {
+                        x: "155mm";
+                        y: "28mm";
+                        width: "35mm";
+                        height: "5mm";
+                        sourceExpr: "=Header.grand_total";
+                        fontSize: "10pt";
+                        fontWeight: "bold";
+                        textAlign: "right";
+                    }
+                    textbox(TxtAmountWords) {
+                        x: "10mm";
+                        y: "28mm";
+                        width: "100mm";
+                        height: "5mm";
+                        sourceExpr: "=Header.amount_in_words";
+                        fontSize: "8pt";
+                    }
+                }
+                pageFooter(height: "12mm") {
+                    line(FtrRule) {
+                        x: "10mm";
+                        y: "1mm";
+                        width: "190mm";
+                        height: "1mm";
+                    }
+                    label(LblFooterNote) {
+                        x: "10mm";
+                        y: "3mm";
+                        width: "90mm";
+                        height: "5mm";
+                        caption: "Sample tax invoice — demo layout only";
+                        fontSize: "8pt";
+                    }
+                    textbox(TxtPageNumber) {
+                        x: "155mm";
+                        y: "3mm";
+                        width: "45mm";
+                        height: "5mm";
+                        sourceExpr: "=Globals.PageOf";
+                        fontSize: "8pt";
+                        textAlign: "right";
+                    }
+                }
+            }
+        }
+    }
+}
+
+permissionset SampleReportsExecute {
+    caption = "Sample Reports Execute";
+
+    permissions = {
+        SampleInvoiceSetup = R;
+        SampleInvoiceHeader = R;
+        SampleInvoiceLine = R;
+        Company = R;
+    };
+
+    execute = [
+        TaxInvoiceSample,
+        SampleInvoiceSeed
+    ];
+}
+
+menu SampleReportsMenu {
+    caption = "Sample Reports";
+    role = "SampleReportsExecute";
+
+    group(Reports) {
+        caption = "Reports";
+
+        item(TaxInvoiceSampleAction) {
+            caption = "Tax Invoice Sample";
+            icon = "FileText";
+            action = "TaxInvoiceSample";
+        }
+        item(SampleInvoiceSetupItem) {
+            caption = "Sample Invoice Setup";
+            icon = "Settings";
+            page = SampleInvoiceSetupCard;
+        }
+    }
+}

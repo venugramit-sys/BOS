@@ -211,7 +211,7 @@ impl NotificationHub {
         self.sender.subscribe()
     }
 
-    pub async fn broadcast(&self, notification: Notification) {
+    pub async fn broadcast_local(&self, notification: Notification) {
         {
             let mut hist = self.history.write().await;
             if hist.len() >= self.max_history {
@@ -220,6 +220,10 @@ impl NotificationHub {
             hist.push_back(notification.clone());
         }
         let _ = self.sender.send(notification);
+    }
+
+    pub async fn broadcast(&self, notification: Notification) {
+        self.broadcast_local(notification).await;
     }
 
     pub async fn get_history(&self) -> Vec<Notification> {

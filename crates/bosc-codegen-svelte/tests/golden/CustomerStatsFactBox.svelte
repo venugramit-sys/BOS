@@ -9,7 +9,7 @@
   const META = Object.freeze({"caption":"Customer Stats Fact Box","codegen":"1","delete_allowed":true,"design":false,"editable":true,"insert_allowed":true,"ir_version":2,"modify_allowed":true,"name":"CustomerStatsFactBox","page_type":"CardPart","primary_key":["no"],"show_filter":false,"source_sql_table":"customer","source_table":"Customer"});
   const C = Object.freeze([
     {"i":0,"kind":"area","name":"Content","path":"area:Content","visible":true},
-    {"caption":"Balance","field":{"binding":"flowField","control":"number","data_type":"Decimal(18, 2)","decimals":[2,2],"drill_down":{"page":"CustomerLedgerEntries","table":"CustomerLedgerEntry"},"editable":false,"key":"balance","required":false,"source":"balance"},"i":1,"kind":"field","name":"balance","path":"area:Content/field:balance","visible":true},
+    {"caption":"Balance","field":{"binding":"flowField","calculation":"sum","control":"number","data_type":"Decimal(18, 2)","decimals":[2,2],"drill_down":{"filter_dsl":"customerNo == no","page":"CustomerLedgerEntries","table":"CustomerLedgerEntry"},"editable":false,"flow_column":"amount","key":"balance","required":false,"source":"balance"},"i":1,"kind":"field","name":"balance","path":"area:Content/field:balance","visible":true},
     {"caption":"Credit Limit","field":{"binding":"column","control":"number","data_type":"Decimal(18, 2)","decimals":[2,2],"default_value":"0","editable":true,"key":"credit_limit","required":false,"source":"creditLimit"},"i":2,"kind":"field","name":"creditLimit","path":"area:Content/field:creditLimit","visible":true},
   ]);
   const X = Object.freeze({});

@@ -11,13 +11,16 @@
     readonly = false,
     required = false,
     name = undefined,
+    id = "",
     label = "",
     density = "sm",
     class: className = "",
-    onCheckedChange = null
+    onCheckedChange = null,
+    ...restProps
   } = $props();
 
   const uid = $props.id();
+  const controlId = $derived(id || uid);
 </script>
 
 <div class={cn("inline-flex items-center gap-2.5 min-h-[44px] sm:min-h-0", className)}>
@@ -29,7 +32,7 @@
     {readonly}
     {required}
     {name}
-    id={uid}
+    id={controlId}
     onkeydown={(e) => {
       if (e.key === "Enter") {
         e.preventDefault();
@@ -52,6 +55,7 @@
       checked || indeterminate ? "bg-indigo-600 border-indigo-600" : "",
       density === "md" ? "size-4" : "size-3.5"
     )}
+    {...restProps}
   >
     {#snippet children({ checked: isChecked, indeterminate: isMixed })}
       {#if isMixed}
@@ -62,7 +66,7 @@
     {/snippet}
   </CheckboxPrimitive.Root>
   {#if label}
-    <label for={uid} class="text-xs text-slate-700 dark:text-slate-200 cursor-pointer select-none">
+    <label for={controlId} class="text-xs text-slate-700 dark:text-slate-200 cursor-pointer select-none">
       {label}
     </label>
   {/if}

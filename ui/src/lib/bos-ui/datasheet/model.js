@@ -5,6 +5,7 @@
 
 import { evaluateMath } from "../input/evaluator.js";
 import { evaluateDateFormula, formatISODate, parseISODate } from "../date-picker/evaluator.js";
+import { formatDecimal } from "../page-kit/decimal.js";
 
 export const NEW_ROW_KEY = "__bos_new__";
 
@@ -30,9 +31,18 @@ export function decimalsOf(dataType) {
   return undefined;
 }
 
+/** camelCase / PascalCase → snake_case for physical row keys from `/api/entities`. */
+export function fieldToRowKey(name) {
+  return String(name || "")
+    .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
+    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1_$2")
+    .toLowerCase();
+}
+
 /**
  * Build sheet columns from a BOS table field list.
  * Primary keys, FlowFields, and computed fields stay locked.
+ * Column `key` matches API row keys (snake_case) so multi-word fields render.
  * @param {Array<Record<string, any>>} fields
  */
 export function columnsFromFields(fields) {
@@ -41,9 +51,12 @@ export function columnsFromFields(fields) {
     .map((field) => {
       const editor = editorForType(field.dataType);
       const locked = Boolean(field.isPrimaryKey || field.flowField || field.computed || field.editable === false);
+      const authored = field.name;
+      const rowKey = field.sqlName || field.sql_name || fieldToRowKey(authored);
       return {
-        key: field.name,
-        label: field.caption || field.name,
+        key: rowKey,
+        fieldName: authored,
+        label: field.caption || authored,
         editor,
         editable: !locked,
         quickEntry: !locked,
@@ -77,15 +90,11 @@ export function displayCell(column, raw) {
  * @param {number | undefined} decimals
  */
 export function formatNumber(value, decimals) {
-  const number = typeof value === "number" ? value : Number(String(value).replace(/,/g, ""));
-  if (!Number.isFinite(number)) return "";
+  if (value === null || value === undefined || value === "") return "";
   if (decimals == null) {
-    return Number(number.toFixed(6)).toString();
+    return formatDecimal(value, 0, 6, ",");
   }
-  return number.toLocaleString("en-US", {
-    minimumFractionDigits: decimals,
-    maximumFractionDigits: decimals
-  });
+  return formatDecimal(value, decimals, decimals, ",");
 }
 
 /**

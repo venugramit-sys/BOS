@@ -19,7 +19,8 @@
     maxlength = undefined,
     status = "default",
     class: className = "",
-    id = ""
+    id = "",
+    ...restProps
   } = $props();
 
   const uid = $props.id();
@@ -49,5 +50,6 @@
       mono && "font-mono",
       className
     )}
+    {...restProps}
   ></textarea>
 </Field>

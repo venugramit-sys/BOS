@@ -1,0 +1,57 @@
+# =============================================================================
+# BOS node for the Playwright end-to-end suite (ui/e2e).
+#   Started by ui/playwright.config.js:  cargo run -p bosc-cli -- node run --config ui/e2e/node.toml
+# Port 3100 keeps it clear of a developer node on :3000. Relative paths resolve from this folder.
+# BOS_DATABASE_URL overrides [database].url (point it at a disposable database in CI).
+# =============================================================================
+
+[node]
+id = "node-e2e-01"
+name = "BOS E2E Node"
+role = "all_in_one"
+
+[network]
+host = "127.0.0.1"
+port = 3100
+cors_origins = ["http://127.0.0.1:5174", "http://localhost:5174", "http://127.0.0.1:3100", "http://localhost:3100"]
+
+[ui]
+# Serves the production build (npm run build) on :3100; the Vite dev server on :5174 proxies /api here.
+enabled = true
+static_dir = "../dist"
+index_file = "index.html"
+
+[database]
+url = "postgres://postgres:postgres@127.0.0.1:5432/bos_test"
+min_pool_size = 1
+max_pool_size = 10
+storage_strategy = "shared_rls"
+connection_timeout_seconds = 10
+
+[defaults]
+default_tenant = "DEFAULT"
+default_company = ""
+
+[nas_worker]
+enabled = true
+poll_interval_ms = 1000
+batch_size = 50
+process_outbox = true
+process_job_queue = true
+
+[security]
+maintenance_mode = false
+emergency_username = "emergency.admin"
+emergency_name = "Emergency Maintenance Administrator"
+emergency_roles = ["SUPER", "Admin", "Global Admin"]
+auto_fallback_on_auth_failure = true
+
+[pages]
+enabled = true
+artifact_dir = "../../data/page-artifacts-e2e"
+compiler_workers = 0
+seed_dirs = ["../../dist/packages"]
+
+[observability]
+# Distinct from the default 127.0.0.1:9464 used by a local `npm run dev` node.
+metrics_bind = "127.0.0.1:9465"

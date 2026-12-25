@@ -1,0 +1,242 @@
+// ============================================================================
+// BOS Report Samples: Sales register with single-level row_groups + TransHeader/Footer
+// Demo only — Layer-1 rebind BLOCKED until bos.sales / GST packages exist (D3 gate).
+// Target: Sales Invoice / GSTR-1 lines; replace SampleRegisterLine; keep row_groups.
+// ============================================================================
+
+table SampleRegisterLine {
+    caption = "Sample Register Line";
+
+    entryNo: Integer {
+        caption = "Entry No.";
+        autoIncrement = true;
+    };
+    customerName: String(100) {
+        caption = "Customer Name";
+        notNull = true;
+    };
+    invoiceNo: String(20) {
+        caption = "Invoice No.";
+        notNull = true;
+    };
+    invoiceDate: Date {
+        caption = "Invoice Date";
+    };
+    hsn: String(12) {
+        caption = "HSN";
+    };
+    taxableAmount: Decimal {
+        caption = "Taxable Amount";
+        default = 0.00;
+    };
+    taxAmount: Decimal {
+        caption = "Tax Amount";
+        default = 0.00;
+    };
+    lineAmount: Decimal {
+        caption = "Line Amount";
+        default = 0.00;
+    };
+
+    primaryKey(entryNo);
+}
+
+report SalesRegisterSample for SampleRegisterLine {
+    caption: "Sales Register Sample";
+    usageCategory: ReportsAndAnalysis;
+    defaultLayout: "RegisterPDF";
+    processingOnly: false;
+
+    parameters {
+        companyScope: String [
+            caption: "Company Scope",
+            default: "Current",
+            required: true
+        ];
+    }
+
+    dataset {
+        dataitem Lines from table SampleRegisterLine {
+            requestFilterFields: customerName, invoiceNo, invoiceDate;
+            sorting: customerName asc, invoiceDate asc, invoiceNo asc;
+            column(customer_name; customerName) { includeCaption: true; }
+            column(invoice_no; invoiceNo) { includeCaption: true; }
+            column(invoice_date; invoiceDate) { includeCaption: true; }
+            column(hsn; hsn) { includeCaption: true; }
+            column(taxable_amount; taxableAmount) { includeCaption: true; }
+            column(tax_amount; taxAmount) { includeCaption: true; }
+            column(line_amount; lineAmount) { includeCaption: true; }
+        }
+    }
+
+    requestpage {
+        saveValues: true;
+        layout {
+            area(Content) {
+                group(Options) {
+                    caption: "Options";
+                    field(companyScope; "Company Scope") {}
+                    label(CompanyScopeHint) {
+                        caption: "Current = signed-in company; Selected/All require multi-company permission.";
+                    }
+                }
+            }
+        }
+    }
+
+    rendering {
+        layout(RegisterPDF) {
+            type: BosLayout;
+            caption: "Sales Register Sample (PDF)";
+            bands {
+                pageHeader(height: "18mm") {
+                    label(Title) {
+                        x: "10mm";
+                        y: "3mm";
+                        width: "120mm";
+                        height: "7mm";
+                        caption: "SALES REGISTER (SAMPLE)";
+                        fontSize: "12pt";
+                        fontWeight: "bold";
+                    }
+                    textbox(PageOf) {
+                        x: "150mm";
+                        y: "3mm";
+                        width: "40mm";
+                        height: "5mm";
+                        sourceExpr: "=Globals.PageOf";
+                        fontSize: "8pt";
+                        textAlign: "right";
+                    }
+                }
+                transHeader(height: "7mm") {
+                    textbox(BroughtForward) {
+                        x: "10mm";
+                        y: "1mm";
+                        width: "120mm";
+                        height: "5mm";
+                        sourceExpr: "=\"Brought Forward: \" & Format(RunningTotal)";
+                        fontSize: "8pt";
+                        fontStyle: "italic";
+                    }
+                }
+                groupHeader(height: "8mm", groupOn: "customer_name") {
+                    textbox(GroupCust) {
+                        x: "10mm";
+                        y: "1mm";
+                        width: "160mm";
+                        height: "6mm";
+                        sourceExpr: "=groupKey";
+                        fontSize: "9pt";
+                        fontWeight: "bold";
+                    }
+                }
+                detail(dataItem: "Lines", height: "8mm") {
+                    tablix(RegisterGrid) {
+                        x: "0mm";
+                        y: "0mm";
+                        width: "186mm";
+                        height: "8mm";
+                        rowGroup: "customer_name";
+                    }
+                    textbox(Cell_invoice) {
+                        x: "10mm";
+                        y: "1mm";
+                        width: "30mm";
+                        height: "5mm";
+                        sourceExpr: "=Lines.invoice_no";
+                        fontSize: "8pt";
+                    }
+                    textbox(Cell_date) {
+                        x: "42mm";
+                        y: "1mm";
+                        width: "28mm";
+                        height: "5mm";
+                        sourceExpr: "=Lines.invoice_date";
+                        fontSize: "8pt";
+                    }
+                    textbox(Cell_hsn) {
+                        x: "72mm";
+                        y: "1mm";
+                        width: "22mm";
+                        height: "5mm";
+                        sourceExpr: "=Lines.hsn";
+                        fontSize: "8pt";
+                    }
+                    textbox(Cell_taxable) {
+                        x: "96mm";
+                        y: "1mm";
+                        width: "30mm";
+                        height: "5mm";
+                        sourceExpr: "=Lines.taxable_amount";
+                        fontSize: "8pt";
+                        textAlign: "right";
+                    }
+                    textbox(Cell_tax) {
+                        x: "128mm";
+                        y: "1mm";
+                        width: "28mm";
+                        height: "5mm";
+                        sourceExpr: "=Lines.tax_amount";
+                        fontSize: "8pt";
+                        textAlign: "right";
+                    }
+                    textbox(Cell_amount) {
+                        x: "158mm";
+                        y: "1mm";
+                        width: "32mm";
+                        height: "5mm";
+                        sourceExpr: "=Lines.line_amount";
+                        fontSize: "8pt";
+                        textAlign: "right";
+                    }
+                }
+                groupFooter(height: "7mm", groupOn: "customer_name") {
+                    textbox(GroupSubtotal) {
+                        x: "96mm";
+                        y: "1mm";
+                        width: "94mm";
+                        height: "5mm";
+                        sourceExpr: "=\"Subtotal \" & Format(groupSubtotal)";
+                        fontSize: "8pt";
+                        fontWeight: "bold";
+                        textAlign: "right";
+                    }
+                }
+                transFooter(height: "7mm") {
+                    textbox(CarriedForward) {
+                        x: "10mm";
+                        y: "1mm";
+                        width: "180mm";
+                        height: "5mm";
+                        sourceExpr: "=\"Carried Forward: \" & Format(RunningTotal)";
+                        fontSize: "8pt";
+                        fontStyle: "italic";
+                    }
+                }
+                reportSummary(height: "10mm") {
+                    textbox(GrandTotal) {
+                        x: "96mm";
+                        y: "2mm";
+                        width: "94mm";
+                        height: "6mm";
+                        sourceExpr: "=\"Register Total\"";
+                        fontSize: "9pt";
+                        fontWeight: "bold";
+                        textAlign: "right";
+                    }
+                }
+                pageFooter(height: "10mm") {
+                    label(FooterNote) {
+                        x: "10mm";
+                        y: "2mm";
+                        width: "180mm";
+                        height: "5mm";
+                        caption: "Demo register — not a statutory GST return.";
+                        fontSize: "7pt";
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,1311 @@
+// ============================================================================
+// BOS Core Mega-Package: Feature 8 - Enterprise Email Communication & Outbox
+// ============================================================================
+
+// ----------------------------------------------------------------------------
+// 1. EXTENSIBLE ENUMERATIONS (Email Transport, Routing & Lifecycle)
+// ----------------------------------------------------------------------------
+
+enum EmailConnectorType {
+    extensible = true;
+    SMTP;
+    Resend;
+    SendGrid;
+    Brevo;
+    Postmark;
+    DevMailbox;
+}
+
+enum EmailTlsMode {
+    extensible = true;
+    StartTls;
+    ImplicitTls;
+    None;
+}
+
+enum EmailScenarioType {
+    extensible = true;
+    Default;
+    PasswordReset;
+    UserInvite;
+    MfaOtp;
+    MagicLink;
+    SecurityAlert;
+    WorkflowApproval;
+    SalesInvoice;
+    PurchaseOrder;
+    SystemNotification;
+}
+
+enum EmailMessageStatus {
+    extensible = true;
+    Draft;
+    Queued;
+    Sending;
+    Sent;
+    Failed;
+    Cancelled;
+}
+
+enum EmailPriority {
+    extensible = true;
+    Low;
+    Normal;
+    High;
+    Critical;
+}
+
+// ----------------------------------------------------------------------------
+// 2. DOMAIN TABLES (Platform-Wide, dataPerCompany = false)
+// ----------------------------------------------------------------------------
+
+table EmailSetup {
+    caption = "Email Communication Setup";
+    tableType = Setup;
+    dataPerCompany = false;
+
+    primaryKeyCode: String(10) {
+        caption = "Primary Key";
+        notNull = true;
+        default = "PRIMARY";
+    };
+    isEnabled: Boolean {
+        caption = "Email Delivery Enabled";
+        default = true;
+    };
+    defaultAccountId: String(40) {
+        caption = "Default Email Account ID";
+    };
+    publicBaseUrl: String(255) {
+        caption = "Public Base URL (Reset & Activation Links)";
+    };
+    defaultFromName: String(120) {
+        caption = "Default Sender Name";
+        default = "BOS Enterprise";
+    };
+    defaultReplyTo: String(150) {
+        caption = "Default Reply-To Email";
+    };
+    maxRetries: Integer {
+        caption = "Max Delivery Retries";
+        default = 5;
+    };
+    retryBaseDelaySeconds: Integer {
+        caption = "Retry Base Delay (Seconds)";
+        default = 15;
+    };
+    rateLimitPerMinute: Integer {
+        caption = "Rate Limit (Messages / Min)";
+        default = 120;
+    };
+    maxAttachmentBytes: Integer {
+        caption = "Max Attachment Size (Bytes)";
+        default = 10485760;
+    };
+    retainSentDays: Integer {
+        caption = "Retain Sent Logs (Days)";
+        default = 90;
+    };
+    subjectPrefix: String(40) {
+        caption = "Global Subject Prefix";
+    };
+    footerDisclaimer: String(500) {
+        caption = "Footer Disclaimer";
+    };
+
+    primaryKey(primaryKeyCode);
+}
+
+table EmailAccount {
+    caption = "Outbound Email Accounts";
+    tableType = Normal;
+    dataPerCompany = false;
+
+    accountId: String(40) {
+        caption = "Account ID";
+        notNull = true;
+    };
+    name: String(100) {
+        caption = "Account Name";
+        notNull = true;
+    };
+    connectorType: Enum(EmailConnectorType) {
+        caption = "Connector Type";
+        default = "SMTP";
+    };
+    senderName: String(120) {
+        caption = "Sender Display Name";
+        notNull = true;
+    };
+    senderEmail: String(150) {
+        caption = "Sender Email Address";
+        notNull = true;
+    };
+    replyToEmail: String(150) {
+        caption = "Reply-To Email Address";
+    };
+    smtpHost: String(255) {
+        caption = "SMTP Host";
+    };
+    smtpPort: Integer {
+        caption = "SMTP Port";
+        default = 587;
+    };
+    tlsMode: Enum(EmailTlsMode) {
+        caption = "TLS Mode";
+        default = "StartTls";
+    };
+    smtpUsername: String(150) {
+        caption = "SMTP Username";
+    };
+    smtpPassword: Secret {
+        caption = "SMTP Password / App Token";
+    };
+    apiEndpoint: String(300) {
+        caption = "Cloud API Endpoint Override";
+    };
+    apiKey: Secret {
+        caption = "Cloud Provider API Key";
+    };
+    timeoutSeconds: Integer {
+        caption = "Network Timeout (Seconds)";
+        default = 15;
+    };
+    allowInvalidCerts: Boolean {
+        caption = "Allow Self-Signed Certs (Dev Only)";
+        default = false;
+    };
+    isDefault: Boolean {
+        caption = "Default Account";
+        default = false;
+    };
+    isActive: Boolean {
+        caption = "Active";
+        default = true;
+    };
+    lastTestedAt: DateTime {
+        caption = "Last Tested At";
+    };
+    lastTestStatus: String(255) {
+        caption = "Last Test Result";
+    };
+
+    primaryKey(accountId);
+    key(isDefault, isActive);
+}
+
+table EmailScenarioAssignment {
+    caption = "Email Scenario Assignments";
+    tableType = Normal;
+    dataPerCompany = false;
+
+    scenario: Enum(EmailScenarioType) {
+        caption = "Email Scenario";
+        notNull = true;
+    };
+    accountId: String(40) {
+        caption = "Assigned Email Account";
+    };
+    templateCode: String(60) {
+        caption = "Default Template Code";
+    };
+    isActive: Boolean {
+        caption = "Active";
+        default = true;
+    };
+    description: String(250) {
+        caption = "Scenario Notes";
+    };
+
+    primaryKey(scenario);
+    key(accountId);
+}
+
+table EmailTemplate {
+    caption = "Email Message Templates";
+    tableType = Normal;
+    dataPerCompany = false;
+
+    code: String(60) {
+        caption = "Template Code";
+        notNull = true;
+    };
+    name: String(120) {
+        caption = "Template Name";
+        notNull = true;
+    };
+    scenario: Enum(EmailScenarioType) {
+        caption = "Scenario";
+        default = "Default";
+    };
+    subjectTemplate: String(250) {
+        caption = "Subject Template";
+        notNull = true;
+    };
+    htmlBody: Text {
+        caption = "HTML Body Template";
+    };
+    textBody: Text {
+        caption = "Plain-Text Fallback Template";
+    };
+    availablePlaceholders: String(400) {
+        caption = "Available Placeholders";
+    };
+    isSystem: Boolean {
+        caption = "System Protected";
+        default = false;
+    };
+    isActive: Boolean {
+        caption = "Active";
+        default = true;
+    };
+
+    primaryKey(code);
+    key(scenario, isActive);
+}
+
+table EmailOutbox {
+    caption = "Transactional Email Outbox";
+    tableType = Normal;
+    dataPerCompany = false;
+
+    messageId: UUID {
+        caption = "Message ID";
+        notNull = true;
+        default = auto();
+    };
+    accountId: String(40) {
+        caption = "Account ID";
+    };
+    scenario: Enum(EmailScenarioType) {
+        caption = "Scenario";
+        default = "Default";
+    };
+    templateCode: String(60) {
+        caption = "Template Code";
+    };
+    priority: Enum(EmailPriority) {
+        caption = "Priority";
+        default = "Normal";
+    };
+    status: Enum(EmailMessageStatus) {
+        caption = "Delivery Status";
+        default = "Queued";
+    };
+    fromName: String(120) {
+        caption = "From Name";
+    };
+    fromEmail: String(150) {
+        caption = "From Email";
+    };
+    replyTo: String(150) {
+        caption = "Reply-To";
+    };
+    recipientTo: String(500) {
+        caption = "To";
+        notNull = true;
+    };
+    recipientCc: String(500) {
+        caption = "CC";
+    };
+    recipientBcc: String(500) {
+        caption = "BCC";
+    };
+    subject: String(300) {
+        caption = "Subject";
+        notNull = true;
+    };
+    textBody: Text {
+        caption = "Plain-Text Body";
+    };
+    htmlBody: Text {
+        caption = "HTML Body";
+    };
+    attachmentsJson: Text {
+        caption = "Attachments Metadata (JSON)";
+    };
+    headersJson: Text {
+        caption = "Custom Headers (JSON)";
+    };
+    idempotencyKey: String(120) {
+        caption = "Idempotency Key";
+    };
+    correlationId: String(120) {
+        caption = "Correlation / Reference ID";
+    };
+    providerMessageId: String(160) {
+        caption = "Provider Message ID";
+    };
+    transportUsed: String(100) {
+        caption = "Transport Used";
+    };
+    retryCount: Integer {
+        caption = "Retry Count";
+        default = 0;
+    };
+    maxRetries: Integer {
+        caption = "Max Retries";
+        default = 5;
+    };
+    nextRetryAt: DateTime {
+        caption = "Next Attempt At";
+    };
+    lastError: String(500) {
+        caption = "Last Delivery Error";
+    };
+    queuedBy: String(80) {
+        caption = "Queued By";
+    };
+    sentAt: DateTime {
+        caption = "Sent At";
+    };
+
+    primaryKey(messageId);
+    key(status, nextRetryAt);
+    key(recipientTo);
+    key(scenario, status);
+    key(idempotencyKey);
+}
+
+// ----------------------------------------------------------------------------
+// 3. TABLE LOGIC COMPANIONS
+// ----------------------------------------------------------------------------
+
+tablelogic EmailSetupLogic for EmailSetup {
+    onInsert(rec, ctx) {
+        if (!rec.primaryKeyCode || String(rec.primaryKeyCode).trim().length === 0) {
+            rec.primaryKeyCode = "PRIMARY";
+        }
+        if (rec.maxRetries === undefined || rec.maxRetries === null || Number(rec.maxRetries) < 1) {
+            rec.maxRetries = 5;
+        }
+        if (rec.retryBaseDelaySeconds === undefined || rec.retryBaseDelaySeconds === null || Number(rec.retryBaseDelaySeconds) < 1) {
+            rec.retryBaseDelaySeconds = 15;
+        }
+        if (rec.defaultReplyTo && String(rec.defaultReplyTo).trim().length > 0) {
+            rec.testEmail("defaultReplyTo");
+        }
+    }
+
+    onModify(rec, xRec, ctx) {
+        if (rec.defaultReplyTo && String(rec.defaultReplyTo).trim().length > 0) {
+            rec.testEmail("defaultReplyTo");
+        }
+        if (rec.maxRetries !== undefined && rec.maxRetries !== null && Number(rec.maxRetries) < 1) {
+            throw new Error("Max Delivery Retries must be at least 1.");
+        }
+    }
+}
+
+tablelogic EmailAccountLogic for EmailAccount {
+    onInsert(rec, ctx) {
+        if (!rec.accountId || String(rec.accountId).trim().length === 0) {
+            throw new Error("Email Account ID is required.");
+        }
+        rec.accountId = String(rec.accountId).trim().toUpperCase();
+        rec.testNotEmpty("name");
+        rec.testNotEmpty("senderName");
+        rec.testEmail("senderEmail");
+        if (rec.replyToEmail && String(rec.replyToEmail).trim().length > 0) {
+            rec.testEmail("replyToEmail");
+        }
+        if (rec.connectorType === "SMTP") {
+            rec.testNotEmpty("smtpHost", "SMTP Host is required for SMTP email accounts.");
+            if (!rec.smtpPort || Number(rec.smtpPort) < 1 || Number(rec.smtpPort) > 65535) {
+                rec.smtpPort = 587;
+            }
+        }
+        if (rec.isDefault) {
+            const others = EmailAccount.findMany({ where: { isDefault: true } }) || [];
+            for (const other of others) {
+                if (other.accountId !== rec.accountId) {
+                    EmailAccount.update(other.accountId, { isDefault: false });
+                }
+            }
+        }
+    }
+
+    onModify(rec, xRec, ctx) {
+        rec.testNotEmpty("name");
+        rec.testNotEmpty("senderName");
+        rec.testEmail("senderEmail");
+        if (rec.replyToEmail && String(rec.replyToEmail).trim().length > 0) {
+            rec.testEmail("replyToEmail");
+        }
+        // Preserve stored Secret credentials when UI omits or sends blank values on edit
+        if (xRec && (!rec.smtpPassword || String(rec.smtpPassword).trim().length === 0) && xRec.smtpPassword) {
+            rec.smtpPassword = xRec.smtpPassword;
+        }
+        if (xRec && (!rec.apiKey || String(rec.apiKey).trim().length === 0) && xRec.apiKey) {
+            rec.apiKey = xRec.apiKey;
+        }
+        if (rec.connectorType === "SMTP") {
+            rec.testNotEmpty("smtpHost", "SMTP Host is required for SMTP email accounts.");
+        }
+        if (rec.isDefault) {
+            const others = EmailAccount.findMany({ where: { isDefault: true } }) || [];
+            for (const other of others) {
+                if (other.accountId !== rec.accountId) {
+                    EmailAccount.update(other.accountId, { isDefault: false });
+                }
+            }
+        }
+    }
+}
+
+tablelogic EmailScenarioAssignmentLogic for EmailScenarioAssignment {
+    onInsert(rec, ctx) {
+        rec.testNotEmpty("scenario");
+        if (rec.accountId) {
+            rec.accountId = String(rec.accountId).trim().toUpperCase();
+        }
+    }
+
+    onModify(rec, xRec, ctx) {
+        if (rec.accountId) {
+            rec.accountId = String(rec.accountId).trim().toUpperCase();
+        }
+    }
+}
+
+tablelogic EmailTemplateLogic for EmailTemplate {
+    onInsert(rec, ctx) {
+        rec.testNotEmpty("code");
+        rec.code = String(rec.code).trim().toUpperCase();
+        rec.testNotEmpty("name");
+        rec.testNotEmpty("subjectTemplate");
+    }
+
+    onModify(rec, xRec, ctx) {
+        rec.testNotEmpty("name");
+        rec.testNotEmpty("subjectTemplate");
+    }
+
+    onDelete(rec, ctx) {
+        if (rec.isSystem) {
+            throw new Error(`System email template '${rec.code}' cannot be deleted; deactivate or customize its content instead.`);
+        }
+    }
+}
+
+tablelogic EmailOutboxLogic for EmailOutbox {
+    onInsert(rec, ctx) {
+        rec.testNotEmpty("recipientTo");
+        rec.testNotEmpty("subject");
+    }
+}
+
+// ----------------------------------------------------------------------------
+// 4. CODEUNIT: EmailManager
+// ----------------------------------------------------------------------------
+
+codeunit EmailManager {
+    GetEmailSetup() {
+        let setup = null;
+        try {
+            setup = EmailSetup.get("PRIMARY");
+        } catch (e) {}
+        if (!setup) {
+            setup = EmailSetup.insert({
+                primaryKeyCode: "PRIMARY",
+                isEnabled: true,
+                defaultFromName: "BOS Enterprise",
+                maxRetries: 5,
+                retryBaseDelaySeconds: 15,
+                rateLimitPerMinute: 120,
+                maxAttachmentBytes: 10485760,
+                retainSentDays: 90
+            });
+        }
+        return setup;
+    }
+
+    SeedDefaultEmailData() {
+        const setup = ctx.call("EmailManager", "GetEmailSetup");
+
+        const templates = [
+            {
+                code: "AUTH_PASSWORD_RESET",
+                name: "Authentication Password Reset",
+                scenario: "PasswordReset",
+                subjectTemplate: "Reset your {{appTitle}} password",
+                htmlBody: "<div style=\"font-family:Inter,Segoe UI,Arial,sans-serif;max-width:600px;margin:0 auto;padding:24px;color:#0f172a;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;\"><h2 style=\"margin:0 0 12px;font-size:20px;\">Reset your password</h2><p>Hello {{fullName}},</p><p>We received a request to reset the password for your <strong>{{appTitle}}</strong> account (<code>{{username}}</code>).</p><p style=\"margin:24px 0;\"><a href=\"{{claimUrl}}\" style=\"display:inline-block;padding:12px 22px;background:#4f46e5;color:#ffffff;text-decoration:none;border-radius:8px;font-weight:600;\">Reset Password</a></p><p style=\"font-size:13px;color:#475569;word-break:break-all;\">Direct link: {{claimUrl}}</p><p style=\"font-size:12px;color:#64748b;\">Expires in {{expiresMinutes}} minutes. Origin IP: {{ipAddress}}. Support: {{supportEmail}}</p></div>",
+                textBody: "Reset your {{appTitle}} password\n\nHello {{fullName}},\n\nOpen this single-use link to reset the password for {{username}} (expires in {{expiresMinutes}} minutes):\n{{claimUrl}}\n\nOrigin IP: {{ipAddress}}\nSupport: {{supportEmail}}",
+                availablePlaceholders: "fullName,username,claimUrl,claimPath,expiresMinutes,expiresAt,appTitle,supportEmail,ipAddress",
+                isSystem: true,
+                isActive: true
+            },
+            {
+                code: "AUTH_USER_INVITE",
+                name: "User Account Invitation & Activation",
+                scenario: "UserInvite",
+                subjectTemplate: "Activate your {{appTitle}} account",
+                htmlBody: "<div style=\"font-family:Inter,Segoe UI,Arial,sans-serif;max-width:600px;margin:0 auto;padding:24px;color:#0f172a;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;\"><h2 style=\"margin:0 0 12px;font-size:20px;\">Welcome to {{appTitle}}</h2><p>Hello {{fullName}},</p><p>Your account (<code>{{username}}</code>) is ready. Activate it and set your password using the button below:</p><p style=\"margin:24px 0;\"><a href=\"{{claimUrl}}\" style=\"display:inline-block;padding:12px 22px;background:#4f46e5;color:#ffffff;text-decoration:none;border-radius:8px;font-weight:600;\">Activate Account</a></p><p style=\"font-size:13px;color:#475569;word-break:break-all;\">Direct link: {{claimUrl}}</p><p style=\"font-size:12px;color:#64748b;\">Expires in {{expiresHours}} hours. Support: {{supportEmail}}</p></div>",
+                textBody: "Welcome to {{appTitle}}\n\nHello {{fullName}},\n\nActivate your account ({{username}}):\n{{claimUrl}}\n\nExpires in {{expiresHours}} hours. Support: {{supportEmail}}",
+                availablePlaceholders: "fullName,username,claimUrl,claimPath,expiresHours,expiresMinutes,appTitle,supportEmail",
+                isSystem: true,
+                isActive: true
+            },
+            {
+                code: "AUTH_MFA_OTP",
+                name: "Multi-Factor Verification Code",
+                scenario: "MfaOtp",
+                subjectTemplate: "{{code}} is your {{appTitle}} verification code",
+                htmlBody: "<div style=\"font-family:Inter,Segoe UI,Arial,sans-serif;max-width:600px;margin:0 auto;padding:24px;color:#0f172a;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;\"><h2 style=\"margin:0 0 12px;font-size:20px;\">Verification Code</h2><p>Hello {{fullName}},</p><p>Enter this verification code to finish signing in to <strong>{{appTitle}}</strong>:</p><div style=\"margin:20px 0;padding:16px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;text-align:center;font-size:28px;font-weight:700;letter-spacing:6px;font-family:monospace;\">{{code}}</div><p style=\"font-size:12px;color:#64748b;\">Expires in {{expiresMinutes}} minutes. Support: {{supportEmail}}</p></div>",
+                textBody: "{{appTitle}} Verification Code\n\nHello {{fullName}},\n\nYour code is: {{code}} (expires in {{expiresMinutes}} minutes).\nSupport: {{supportEmail}}",
+                availablePlaceholders: "fullName,username,code,expiresMinutes,appTitle,supportEmail",
+                isSystem: true,
+                isActive: true
+            },
+            {
+                code: "AUTH_MAGIC_LINK",
+                name: "Passwordless Sign-In Code",
+                scenario: "MagicLink",
+                subjectTemplate: "Your {{appTitle}} sign-in code: {{code}}",
+                htmlBody: "<div style=\"font-family:Inter,Segoe UI,Arial,sans-serif;max-width:600px;margin:0 auto;padding:24px;color:#0f172a;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;\"><h2 style=\"margin:0 0 12px;font-size:20px;\">Passwordless Sign-In</h2><p>Use this one-time code for <strong>{{email}}</strong>:</p><div style=\"margin:20px 0;padding:16px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;text-align:center;font-size:28px;font-weight:700;letter-spacing:6px;font-family:monospace;\">{{code}}</div><p style=\"font-size:12px;color:#64748b;\">Valid for {{expiresMinutes}} minutes. Support: {{supportEmail}}</p></div>",
+                textBody: "{{appTitle}} Sign-In Code\n\nCode for {{email}}: {{code}}\nValid for {{expiresMinutes}} minutes. Support: {{supportEmail}}",
+                availablePlaceholders: "email,code,expiresMinutes,appTitle,supportEmail",
+                isSystem: true,
+                isActive: true
+            },
+            {
+                code: "AUTH_PASSWORD_CHANGED",
+                name: "Security Alert: Password Changed",
+                scenario: "SecurityAlert",
+                subjectTemplate: "Security notice: Your {{appTitle}} password was changed",
+                htmlBody: "<div style=\"font-family:Inter,Segoe UI,Arial,sans-serif;max-width:600px;margin:0 auto;padding:24px;color:#0f172a;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;\"><h2 style=\"margin:0 0 12px;font-size:20px;\">Password Updated</h2><p>Hello {{fullName}},</p><p>The password for <strong>{{appTitle}}</strong> account <code>{{username}}</code> was changed from IP <code>{{ipAddress}}</code>.</p><p style=\"font-size:12px;color:#64748b;\">If you did not do this, contact {{supportEmail}} immediately.</p></div>",
+                textBody: "Security notice: Your {{appTitle}} password was changed\n\nHello {{fullName}},\n\nPassword changed for {{username}} from IP {{ipAddress}}.\nIf unexpected, contact {{supportEmail}} immediately.",
+                availablePlaceholders: "fullName,username,appTitle,supportEmail,ipAddress",
+                isSystem: true,
+                isActive: true
+            }
+        ];
+
+        let seededTemplates = 0;
+        for (const tpl of templates) {
+            let existing = null;
+            try {
+                existing = EmailTemplate.get(tpl.code);
+            } catch (e) {}
+            if (!existing) {
+                EmailTemplate.insert(tpl);
+                seededTemplates += 1;
+            }
+        }
+
+        const scenarios = [
+            { scenario: "PasswordReset", templateCode: "AUTH_PASSWORD_RESET", description: "Self-service & admin password reset links" },
+            { scenario: "UserInvite", templateCode: "AUTH_USER_INVITE", description: "New user onboarding & account claim links" },
+            { scenario: "MfaOtp", templateCode: "AUTH_MFA_OTP", description: "Email one-time MFA verification codes" },
+            { scenario: "MagicLink", templateCode: "AUTH_MAGIC_LINK", description: "Passwordless sign-in verification codes" },
+            { scenario: "SecurityAlert", templateCode: "AUTH_PASSWORD_CHANGED", description: "Security alerts for credential changes" }
+        ];
+        for (const sc of scenarios) {
+            let existingSc = null;
+            try {
+                existingSc = EmailScenarioAssignment.get(sc.scenario);
+            } catch (e) {}
+            if (!existingSc) {
+                EmailScenarioAssignment.insert({
+                    scenario: sc.scenario,
+                    accountId: setup.defaultAccountId || "",
+                    templateCode: sc.templateCode,
+                    isActive: true,
+                    description: sc.description
+                });
+            }
+        }
+
+        return { success: true, seededTemplates: seededTemplates };
+    }
+
+    ResolveAccountForScenario(scenario: String) {
+        const sc = String((rec && rec.scenario !== undefined) ? rec.scenario : (scenario || "Default")).trim();
+        let assignedId = "";
+        try {
+            const assign = EmailScenarioAssignment.get(sc);
+            if (assign && assign.isActive && assign.accountId) {
+                assignedId = String(assign.accountId).trim();
+            }
+        } catch (e) {}
+
+        if (assignedId) {
+            const acc = EmailAccount.get(assignedId);
+            if (acc && acc.isActive) return acc;
+        }
+
+        const setup = ctx.call("EmailManager", "GetEmailSetup");
+        if (setup && setup.defaultAccountId) {
+            const defAcc = EmailAccount.get(String(setup.defaultAccountId).trim());
+            if (defAcc && defAcc.isActive) return defAcc;
+        }
+
+        const activeAccounts = EmailAccount.findMany({ where: { isActive: true } }) || [];
+        const preferred = activeAccounts.find(a => Boolean(a.isDefault)) || activeAccounts[0];
+        return preferred || null;
+    }
+
+    SendEmail(to: String, subject: String, body: String, html: String, scenario: String, accountId: String) {
+        const p = rec && typeof rec === "object" ? rec : {};
+        const targetTo = p.to !== undefined ? p.to : to;
+        const targetSubject = p.subject !== undefined ? p.subject : subject;
+        const targetBody = p.body !== undefined ? p.body : (p.text !== undefined ? p.text : body);
+        const targetHtml = p.html !== undefined ? p.html : html;
+        const targetScenario = p.scenario !== undefined ? p.scenario : (scenario || "Default");
+        const targetAccount = p.accountId !== undefined ? p.accountId : accountId;
+
+        return ctx.email.send({
+            to: targetTo,
+            cc: p.cc,
+            bcc: p.bcc,
+            replyTo: p.replyTo,
+            fromName: p.fromName,
+            subject: targetSubject,
+            text: targetBody,
+            html: targetHtml,
+            scenario: targetScenario,
+            accountId: targetAccount,
+            priority: p.priority || "Normal",
+            attachments: p.attachments || [],
+            headers: p.headers || {},
+            idempotencyKey: p.idempotencyKey,
+            correlationId: p.correlationId
+        });
+    }
+
+    SendTemplatedEmail(templateCode: String, to: String, variables: String, scenario: String, accountId: String) {
+        const p = rec && typeof rec === "object" ? rec : {};
+        const code = String(p.templateCode !== undefined ? p.templateCode : (templateCode || "")).trim();
+        if (!code) {
+            throw new Error("Template code is required.");
+        }
+        let varsObj = {};
+        const rawVars = p.variables !== undefined ? p.variables : variables;
+        if (typeof rawVars === "string" && rawVars.trim().length > 0) {
+            varsObj = JSON.parse(rawVars);
+        } else if (rawVars && typeof rawVars === "object") {
+            varsObj = rawVars;
+        }
+        return ctx.email.sendTemplate(code, {
+            to: p.to !== undefined ? p.to : to,
+            cc: p.cc,
+            bcc: p.bcc,
+            variables: varsObj,
+            scenario: p.scenario !== undefined ? p.scenario : scenario,
+            accountId: p.accountId !== undefined ? p.accountId : accountId,
+            priority: p.priority || "Normal",
+            idempotencyKey: p.idempotencyKey,
+            correlationId: p.correlationId
+        });
+    }
+
+    SendTestEmail(accountId: String, to: String) {
+        const p = rec && typeof rec === "object" ? rec : {};
+        const accId = String(p.accountId !== undefined ? p.accountId : (accountId || "")).trim();
+        const targetTo = String(p.to !== undefined ? p.to : (to || "")).trim();
+        if (!targetTo) {
+            throw new Error("Recipient email address is required for test email.");
+        }
+        if (!ctx.email.validateAddress(targetTo)) {
+            throw new Error(`Invalid test recipient email address '${targetTo}'.`);
+        }
+        return ctx.email.send({
+            to: targetTo,
+            subject: "BOS Enterprise Email Account Verification",
+            text: `Verification message queued via EmailAccount '${accId || "DEFAULT"}'.`,
+            html: `<p>Verification message queued via EmailAccount <strong>${accId || "DEFAULT"}</strong>.</p>`,
+            scenario: "SystemNotification",
+            accountId: accId || undefined,
+            priority: "High"
+        });
+    }
+
+    RetryFailedEmail(messageId: String) {
+        const id = String((rec && rec.messageId !== undefined) ? rec.messageId : (messageId || "")).trim();
+        if (!id) throw new Error("Message ID is required.");
+        const msg = EmailOutbox.get(id);
+        if (!msg) throw new Error(`EmailOutbox message '${id}' was not found.`);
+        if (msg.status === "Sent") {
+            return { retried: false, status: "Sent", message: "Message was already sent." };
+        }
+        EmailOutbox.update(id, {
+            status: "Queued",
+            retryCount: 0,
+            nextRetryAt: new Date().toISOString(),
+            lastError: null
+        });
+        return { retried: true, messageId: id, status: "Queued" };
+    }
+
+    CancelQueuedEmail(messageId: String) {
+        const id = String((rec && rec.messageId !== undefined) ? rec.messageId : (messageId || "")).trim();
+        if (!id) throw new Error("Message ID is required.");
+        const msg = EmailOutbox.get(id);
+        if (!msg) throw new Error(`EmailOutbox message '${id}' was not found.`);
+        if (msg.status === "Sent") {
+            throw new Error("Cannot cancel an email that has already been sent.");
+        }
+        EmailOutbox.update(id, { status: "Cancelled" });
+        return { cancelled: true, messageId: id, status: "Cancelled" };
+    }
+
+    PurgeOldSentEmails(retainDays: Integer) {
+        const setup = ctx.call("EmailManager", "GetEmailSetup");
+        const days = Number((rec && rec.retainDays !== undefined) ? rec.retainDays : (retainDays || setup.retainSentDays || 90));
+        const cutoff = new Date(Date.now() - Math.max(1, days) * 24 * 60 * 60 * 1000).toISOString();
+        const oldRows = EmailOutbox.findMany({
+            where: { status: "Sent", sentAt: { lt: cutoff } },
+            take: 500
+        }) || [];
+        let deleted = 0;
+        for (const r of oldRows) {
+            EmailOutbox.delete(r.messageId);
+            deleted += 1;
+        }
+        return { success: true, deleted: deleted, cutoff: cutoff };
+    }
+}
+
+// ----------------------------------------------------------------------------
+// 5. USER INTERFACE PAGES (Setup Card, Accounts, Scenarios, Templates, Outbox)
+// ----------------------------------------------------------------------------
+
+page EmailSetupCard for EmailSetup {
+    pageType = Card;
+    caption = "Email Communication Setup";
+    insertAllowed = false;
+    deleteAllowed = false;
+
+    layout {
+        area(Content) {
+            group(General) {
+                caption = "General";
+                field(isEnabled) {
+                    caption = "Email Delivery Enabled";
+                }
+                field(defaultAccountId) {
+                    caption = "Default Email Account";
+                }
+                field(publicBaseUrl) {
+                    caption = "Public Base URL (for Password Reset & Invite Links)";
+                }
+            }
+            group(Defaults) {
+                caption = "Defaults";
+                field(defaultFromName) {
+                    caption = "Default Sender Name";
+                }
+                field(defaultReplyTo) {
+                    caption = "Default Reply-To Address";
+                }
+                field(subjectPrefix) {
+                    caption = "Global Subject Prefix";
+                }
+                field(footerDisclaimer) {
+                    caption = "Global Footer Disclaimer";
+                }
+            }
+            group(Policies) {
+                caption = "Policies";
+                field(maxRetries) {
+                    caption = "Max Retries";
+                }
+                field(retryBaseDelaySeconds) {
+                    caption = "Retry Base Delay (Seconds)";
+                }
+                field(rateLimitPerMinute) {
+                    caption = "Rate Limit (Per Minute)";
+                }
+                field(maxAttachmentBytes) {
+                    caption = "Max Attachment Bytes";
+                }
+            }
+            group(Retention) {
+                caption = "Retention";
+                field(retainSentDays) {
+                    caption = "Retain Sent Outbox Logs (Days)";
+                }
+            }
+        }
+    }
+
+    actions {
+        area(Processing) {
+            action(SeedDefaults) {
+                caption = "Seed System Templates & Scenarios";
+                icon = "Sparkles";
+                promotes = true;
+                onAction(rec, ctx) {
+                    const res = ctx.call("EmailManager", "SeedDefaultEmailData");
+                    ctx.ui.notify("success", "Default email templates and scenario mappings verified.");
+                    return res;
+                }
+            }
+            action(OpenEmailAccounts) {
+                caption = "Email Accounts";
+                icon = "Mail";
+                onAction(rec, ctx) {
+                    ctx.ui.navigate("/pages/EmailAccountList");
+                    return { navigated: "EmailAccountList" };
+                }
+            }
+            action(OpenEmailTemplates) {
+                caption = "Email Templates";
+                icon = "FileText";
+                onAction(rec, ctx) {
+                    ctx.ui.navigate("/pages/EmailTemplateList");
+                    return { navigated: "EmailTemplateList" };
+                }
+            }
+            action(OpenEmailOutbox) {
+                caption = "Email Outbox";
+                icon = "Send";
+                onAction(rec, ctx) {
+                    ctx.ui.navigate("/pages/EmailOutboxList");
+                    return { navigated: "EmailOutboxList" };
+                }
+            }
+        }
+    }
+}
+
+page EmailAccountList for EmailAccount {
+    pageType = Worksheet;
+    cardPage = EmailAccountCard;
+    caption = "Email Accounts";
+
+    layout {
+        area(Content) {
+            repeater(AccountsRepeater) {
+                field(accountId) {
+                    caption = "Account ID";
+                }
+                field(name) {
+                    caption = "Name";
+                }
+                field(connectorType) {
+                    caption = "Connector";
+                }
+                field(senderEmail) {
+                    caption = "Sender Email";
+                }
+                field(smtpHost) {
+                    caption = "SMTP Host";
+                }
+                field(isDefault) {
+                    caption = "Default";
+                }
+                field(isActive) {
+                    caption = "Active";
+                }
+                field(lastTestStatus) {
+                    caption = "Last Test Status";
+                }
+            }
+        }
+    }
+}
+
+page EmailAccountCard for EmailAccount {
+    pageType = Card;
+    caption = "Email Account";
+
+    variables {
+        testRecipientEmail: String(150) { caption = "Test Recipient Email"; };
+    }
+
+    layout {
+        area(Content) {
+            group(General) {
+                caption = "Account Identity";
+                field(accountId) {
+                    caption = "Account ID";
+                }
+                field(name) {
+                    caption = "Account Name";
+                }
+                field(connectorType) {
+                    caption = "Connector Type";
+                }
+                field(senderName) {
+                    caption = "Sender Display Name";
+                }
+                field(senderEmail) {
+                    caption = "Sender Email Address";
+                }
+                field(replyToEmail) {
+                    caption = "Reply-To Email";
+                }
+                field(isDefault) {
+                    caption = "Default Account";
+                }
+                field(isActive) {
+                    caption = "Active";
+                }
+            }
+            group(SmtpSettings) {
+                caption = "SMTP Transport";
+                field(smtpHost) {
+                    caption = "SMTP Host";
+                }
+                field(smtpPort) {
+                    caption = "SMTP Port";
+                }
+                field(tlsMode) {
+                    caption = "TLS Mode";
+                }
+                field(smtpUsername) {
+                    caption = "SMTP Username";
+                }
+                field(smtpPassword) {
+                    caption = "SMTP Password";
+                    style = "password";
+                }
+                field(allowInvalidCerts) {
+                    caption = "Allow Self-Signed Certs (Dev Only)";
+                }
+            }
+            group(CloudApiSettings) {
+                caption = "Cloud HTTP Email Provider";
+                field(apiEndpoint) {
+                    caption = "API Endpoint Override";
+                }
+                field(apiKey) {
+                    caption = "Provider API Key";
+                    style = "password";
+                }
+                field(timeoutSeconds) {
+                    caption = "Timeout (Seconds)";
+                }
+            }
+            group(Diagnostics) {
+                caption = "Verification & Diagnostics";
+                field(testRecipientEmail) {
+                    caption = "Test Recipient Email";
+                }
+                field(lastTestedAt) {
+                    caption = "Last Tested At";
+                    editable = false;
+                }
+                field(lastTestStatus) {
+                    caption = "Last Test Status";
+                    editable = false;
+                }
+            }
+        }
+    }
+
+    actions {
+        area(Processing) {
+            action(SetDefaultAction) {
+                caption = "Set as Default Account";
+                icon = "CheckCircle2";
+                promotes = true;
+                onAction(rec, ctx) {
+                    if (!rec || !rec.accountId) {
+                        throw new Error("Save the Email Account before setting it as default.");
+                    }
+                    EmailAccount.update(rec.accountId, { isDefault: true, isActive: true });
+                    EmailSetup.update("PRIMARY", { defaultAccountId: rec.accountId });
+                    ctx.ui.notify("success", `Email account '${rec.accountId}' set as platform default.`);
+                    return { success: true, defaultAccountId: rec.accountId };
+                }
+            }
+            action(QueueTestEmailAction) {
+                caption = "Queue Test Email";
+                icon = "Send";
+                promotes = true;
+                onAction(rec, ctx) {
+                    const vars = (ctx.page && ctx.page.variables) || {};
+                    const to = vars.testRecipientEmail || (rec && rec.senderEmail);
+                    if (!to) {
+                        throw new Error("Enter a Test Recipient Email or Sender Email first.");
+                    }
+                    const res = ctx.call("EmailManager", "SendTestEmail", {
+                        accountId: (rec && rec.accountId) || "",
+                        to: to
+                    });
+                    ctx.ui.notify("success", `Test email queued for '${to}' (${res.messageId}).`);
+                    return res;
+                }
+            }
+        }
+    }
+}
+
+page EmailScenarioList for EmailScenarioAssignment {
+    pageType = Worksheet;
+    caption = "Email Scenario Assignments";
+
+    layout {
+        area(Content) {
+            repeater(ScenarioRepeater) {
+                field(scenario) {
+                    caption = "Scenario";
+                }
+                field(accountId) {
+                    caption = "Assigned Account ID";
+                }
+                field(templateCode) {
+                    caption = "Template Code";
+                }
+                field(isActive) {
+                    caption = "Active";
+                }
+                field(description) {
+                    caption = "Description";
+                }
+            }
+        }
+    }
+}
+
+page EmailTemplateList for EmailTemplate {
+    pageType = Worksheet;
+    cardPage = EmailTemplateCard;
+    caption = "Email Templates";
+
+    layout {
+        area(Content) {
+            repeater(TemplatesRepeater) {
+                field(code) {
+                    caption = "Code";
+                }
+                field(name) {
+                    caption = "Name";
+                }
+                field(scenario) {
+                    caption = "Scenario";
+                }
+                field(subjectTemplate) {
+                    caption = "Subject Template";
+                }
+                field(isSystem) {
+                    caption = "System";
+                }
+                field(isActive) {
+                    caption = "Active";
+                }
+            }
+        }
+    }
+}
+
+page EmailTemplateCard for EmailTemplate {
+    pageType = Card;
+    caption = "Email Template";
+
+    layout {
+        area(Content) {
+            group(General) {
+                caption = "Template Metadata";
+                field(code) {
+                    caption = "Template Code";
+                }
+                field(name) {
+                    caption = "Template Name";
+                }
+                field(scenario) {
+                    caption = "Scenario";
+                }
+                field(subjectTemplate) {
+                    caption = "Subject Template";
+                }
+                field(availablePlaceholders) {
+                    caption = "Available Placeholders";
+                    editable = false;
+                }
+                field(isSystem) {
+                    caption = "System Protected";
+                    editable = false;
+                }
+                field(isActive) {
+                    caption = "Active";
+                }
+            }
+            group(HtmlTemplate) {
+                caption = "HTML Body";
+                field(htmlBody) {
+                    caption = "HTML Template";
+                }
+            }
+            group(PlainTextFallback) {
+                caption = "Plain-Text Fallback";
+                field(textBody) {
+                    caption = "Plain-Text Template";
+                }
+            }
+        }
+    }
+}
+
+page EmailOutboxList for EmailOutbox {
+    pageType = Worksheet;
+    cardPage = EmailOutboxCard;
+    caption = "Email Outbox";
+    editable = false;
+    insertAllowed = false;
+    deleteAllowed = false;
+
+    layout {
+        area(Content) {
+            repeater(OutboxRepeater) {
+                field(messageId) {
+                    caption = "Message ID";
+                }
+                field(status) {
+                    caption = "Status";
+                }
+                field(priority) {
+                    caption = "Priority";
+                }
+                field(scenario) {
+                    caption = "Scenario";
+                }
+                field(recipientTo) {
+                    caption = "Recipient";
+                }
+                field(subject) {
+                    caption = "Subject";
+                }
+                field(retryCount) {
+                    caption = "Retries";
+                }
+                field(sentAt) {
+                    caption = "Sent At";
+                }
+                field(lastError) {
+                    caption = "Last Error";
+                }
+            }
+        }
+    }
+
+    actions {
+        area(Processing) {
+            action(RetryEmailAction) {
+                caption = "Retry Delivery";
+                icon = "RefreshCw";
+                promotes = true;
+                onAction(rec, ctx) {
+                    if (!rec || !rec.messageId) throw new Error("Select an outbox message first.");
+                    const res = ctx.call("EmailManager", "RetryFailedEmail", { messageId: rec.messageId });
+                    ctx.ui.notify("success", `Message '${rec.messageId}' re-queued for delivery.`);
+                    return res;
+                }
+            }
+            action(CancelEmailAction) {
+                caption = "Cancel Queued Email";
+                icon = "XCircle";
+                onAction(rec, ctx) {
+                    if (!rec || !rec.messageId) throw new Error("Select an outbox message first.");
+                    const res = ctx.call("EmailManager", "CancelQueuedEmail", { messageId: rec.messageId });
+                    ctx.ui.notify("info", `Message '${rec.messageId}' cancelled.`);
+                    return res;
+                }
+            }
+        }
+    }
+}
+
+page EmailOutboxCard for EmailOutbox {
+    pageType = Card;
+    caption = "Email Outbox Message";
+    editable = false;
+    insertAllowed = false;
+    deleteAllowed = false;
+
+    layout {
+        area(Content) {
+            group(Envelope) {
+                caption = "Message Envelope";
+                field(messageId) {
+                    caption = "Message ID";
+                }
+                field(status) {
+                    caption = "Status";
+                }
+                field(priority) {
+                    caption = "Priority";
+                }
+                field(scenario) {
+                    caption = "Scenario";
+                }
+                field(templateCode) {
+                    caption = "Template Code";
+                }
+                field(accountId) {
+                    caption = "Email Account";
+                }
+                field(recipientTo) {
+                    caption = "To";
+                }
+                field(recipientCc) {
+                    caption = "CC";
+                }
+                field(subject) {
+                    caption = "Subject";
+                }
+            }
+            group(DeliveryDiagnostics) {
+                caption = "Delivery Diagnostics";
+                field(transportUsed) {
+                    caption = "Transport Used";
+                }
+                field(providerMessageId) {
+                    caption = "Provider Message ID";
+                }
+                field(retryCount) {
+                    caption = "Retry Count";
+                }
+                field(maxRetries) {
+                    caption = "Max Retries";
+                }
+                field(nextRetryAt) {
+                    caption = "Next Retry At";
+                }
+                field(sentAt) {
+                    caption = "Sent At";
+                }
+                field(lastError) {
+                    caption = "Last Error";
+                }
+            }
+            group(ContentPreview) {
+                caption = "Rendered Content";
+                field(textBody) {
+                    caption = "Plain-Text Body";
+                }
+                field(htmlBody) {
+                    caption = "HTML Body";
+                }
+            }
+        }
+    }
+
+    actions {
+        area(Processing) {
+            action(RetryEmailAction) {
+                caption = "Retry Delivery";
+                icon = "RefreshCw";
+                promotes = true;
+                onAction(rec, ctx) {
+                    if (!rec || !rec.messageId) throw new Error("Message ID missing.");
+                    const res = ctx.call("EmailManager", "RetryFailedEmail", { messageId: rec.messageId });
+                    ctx.ui.notify("success", `Message '${rec.messageId}' re-queued for delivery.`);
+                    return res;
+                }
+            }
+            action(CancelEmailAction) {
+                caption = "Cancel Queued Email";
+                icon = "XCircle";
+                onAction(rec, ctx) {
+                    if (!rec || !rec.messageId) throw new Error("Message ID missing.");
+                    const res = ctx.call("EmailManager", "CancelQueuedEmail", { messageId: rec.messageId });
+                    ctx.ui.notify("info", `Message '${rec.messageId}' cancelled.`);
+                    return res;
+                }
+            }
+        }
+    }
+}

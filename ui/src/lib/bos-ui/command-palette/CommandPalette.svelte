@@ -47,9 +47,9 @@
   );
 
   function run(item) {
-    if (!item || item.disabled) return;
-    remember(item);
+    if (!item || item.disabled || !open) return;
     open = false;
+    remember(item);
     item.action?.();
     onRun?.(item);
   }
@@ -101,6 +101,7 @@
                     keywords={item.keywords || []}
                     disabled={item.disabled}
                     onSelect={() => run(item)}
+                    onclick={() => run(item)}
                     class={cn(
                       "flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-xs text-slate-700 outline-none",
                       "data-selected:bg-indigo-50 data-selected:text-indigo-700",

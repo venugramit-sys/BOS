@@ -24,12 +24,20 @@
     Box,
     Type,
     LayoutGrid,
-    Square
+    Square,
+    Plus,
+    Play,
+    FileText,
+    Sparkles,
+    Edit3,
+    Copy,
+    Folder,
+    FolderPlus
   } from "lucide-svelte";
   import { Input, Button, Badge } from "$lib/bos-ui/index.js";
 
-  /** @type {{ model: import('./designer-model.svelte.js').PageDesignerModel }} */
-  let { model } = $props();
+  /** @type {{ model: import('./designer-model.svelte.js').PageDesignerModel, openActionModal?: Function }} */
+  let { model, openActionModal = null } = $props();
 
   let searchQuery = $state("");
   let collapsedPaths = $state(new Set());
@@ -172,6 +180,25 @@
   });
 
   const actions = $derived(model.compiled?.actions ?? []);
+  const promotedActions = $derived(
+    actions.filter((a) => a.area === "Promoted" || a.primary || a.promoted)
+  );
+  const menuActions = $derived(
+    actions.filter(
+      (a) =>
+        (a.area === "Processing" || a.area === "Navigation" || a.area === "Creation" || !a.area) &&
+        !a.promoted_only &&
+        !promotedActions.some((p) => p.name === a.name)
+    )
+  );
+  const reportActions = $derived(
+    actions.filter(
+      (a) =>
+        a.area === "Reporting" &&
+        !a.promoted_only &&
+        !promotedActions.some((p) => p.name === a.name)
+    )
+  );
 </script>
 
 <div class="flex h-full flex-col text-xs bg-white dark:bg-slate-900">
@@ -241,73 +268,75 @@
       <span class="truncate flex-1 font-medium">{model.compiled?.caption ?? model.name}</span>
     </div>
 
-    <!-- Header Region Layer Group -->
-    <div class="mt-1 pt-1 border-t border-slate-100 dark:border-slate-800/80">
-      <div
-        role="treeitem"
-        aria-selected={model.selected === "header"}
-        class={"group flex items-center gap-1 rounded-md px-2 py-1 cursor-pointer transition-colors " +
-          (model.selected === "header"
-            ? "bg-indigo-50 text-indigo-700 dark:bg-indigo-950/80 dark:text-indigo-300 font-semibold border-l-2 border-indigo-600"
-            : "hover:bg-slate-100 dark:hover:bg-slate-800/60 text-slate-700 dark:text-slate-300")}
-        onclick={() => (model.selected = "header")}
-      >
-        <button
-          type="button"
-          class="p-0.5 text-slate-400 hover:text-slate-600"
-          onclick={(e) => toggleCollapse("header", e)}
-        >
-          {#if collapsedPaths.has("header")}
-            <ChevronRight class="size-3" />
-          {:else}
-            <ChevronDown class="size-3" />
-          {/if}
-        </button>
-        <span class="font-mono text-[10px] px-1 py-0.2 bg-slate-100 dark:bg-slate-800 rounded text-slate-600 dark:text-slate-400">
-          header
-        </span>
-        <span class="truncate flex-1 text-slate-500 dark:text-slate-400">Page Header</span>
-      </div>
-
-      {#if !collapsedPaths.has("header")}
-        <!-- Header Title Layer -->
+    <!-- Header Region Layer Group (Only when showHeader is explicitly enabled or on dialogs) -->
+    {#if model.compiled?.properties?.showHeader === "true" || model.compiled?.page_type === "StandardDialog"}
+      <div class="mt-1 pt-1 border-t border-slate-100 dark:border-slate-800/80">
         <div
           role="treeitem"
-          aria-selected={model.selected === "header:title"}
-          class={"group flex items-center gap-1.5 rounded-md pl-6 pr-2 py-1 cursor-pointer transition-colors " +
-            (model.selected === "header:title"
+          aria-selected={model.selected === "header"}
+          class={"group flex items-center gap-1 rounded-md px-2 py-1 cursor-pointer transition-colors " +
+            (model.selected === "header"
               ? "bg-indigo-50 text-indigo-700 dark:bg-indigo-950/80 dark:text-indigo-300 font-semibold border-l-2 border-indigo-600"
               : "hover:bg-slate-100 dark:hover:bg-slate-800/60 text-slate-700 dark:text-slate-300")}
-          onclick={() => (model.selected = "header:title")}
+          onclick={() => (model.selected = "header")}
         >
-          <Type class="size-3 shrink-0 text-slate-400" />
-          <span class="font-mono text-[10px] px-1 py-0.2 bg-indigo-50 dark:bg-indigo-950/40 text-indigo-600 dark:text-indigo-400 rounded">
-            h1.title
+          <button
+            type="button"
+            class="p-0.5 text-slate-400 hover:text-slate-600"
+            onclick={(e) => toggleCollapse("header", e)}
+          >
+            {#if collapsedPaths.has("header")}
+              <ChevronRight class="size-3" />
+            {:else}
+              <ChevronDown class="size-3" />
+            {/if}
+          </button>
+          <span class="font-mono text-[10px] px-1 py-0.2 bg-slate-100 dark:bg-slate-800 rounded text-slate-600 dark:text-slate-400">
+            header
           </span>
-          <span class="truncate flex-1 font-medium">{model.compiled?.caption ?? "Title"}</span>
+          <span class="truncate flex-1 text-slate-500 dark:text-slate-400">Page Header</span>
         </div>
 
-        <!-- Header Instruction/Subtitle Layer -->
-        {#if model.compiled?.instructional_text || model.object?.instructional_text}
+        {#if !collapsedPaths.has("header")}
+          <!-- Header Title Layer -->
           <div
             role="treeitem"
-            aria-selected={model.selected === "header:instruction"}
+            aria-selected={model.selected === "header:title"}
             class={"group flex items-center gap-1.5 rounded-md pl-6 pr-2 py-1 cursor-pointer transition-colors " +
-              (model.selected === "header:instruction"
+              (model.selected === "header:title"
                 ? "bg-indigo-50 text-indigo-700 dark:bg-indigo-950/80 dark:text-indigo-300 font-semibold border-l-2 border-indigo-600"
                 : "hover:bg-slate-100 dark:hover:bg-slate-800/60 text-slate-700 dark:text-slate-300")}
-            onclick={() => (model.selected = "header:instruction")}
+            onclick={() => (model.selected = "header:title")}
           >
-            <span class="font-mono text-[10px] px-1 py-0.2 bg-slate-100 dark:bg-slate-800 rounded text-slate-500">
-              p.hint
+            <Type class="size-3 shrink-0 text-slate-400" />
+            <span class="font-mono text-[10px] px-1 py-0.2 bg-indigo-50 dark:bg-indigo-950/40 text-indigo-600 dark:text-indigo-400 rounded">
+              h1.title
             </span>
-            <span class="truncate flex-1 text-slate-500 dark:text-slate-400">
-              {model.compiled?.instructional_text ?? model.object?.instructional_text}
-            </span>
+            <span class="truncate flex-1 font-medium">{model.compiled?.caption ?? "Title"}</span>
           </div>
+
+          <!-- Header Instruction/Subtitle Layer -->
+          {#if model.compiled?.instructional_text || model.object?.instructional_text}
+            <div
+              role="treeitem"
+              aria-selected={model.selected === "header:instruction"}
+              class={"group flex items-center gap-1.5 rounded-md pl-6 pr-2 py-1 cursor-pointer transition-colors " +
+                (model.selected === "header:instruction"
+                  ? "bg-indigo-50 text-indigo-700 dark:bg-indigo-950/80 dark:text-indigo-300 font-semibold border-l-2 border-indigo-600"
+                  : "hover:bg-slate-100 dark:hover:bg-slate-800/60 text-slate-700 dark:text-slate-300")}
+              onclick={() => (model.selected = "header:instruction")}
+            >
+              <span class="font-mono text-[10px] px-1 py-0.2 bg-slate-100 dark:bg-slate-800 rounded text-slate-500">
+                p.hint
+              </span>
+              <span class="truncate flex-1 text-slate-500 dark:text-slate-400">
+                {model.compiled?.instructional_text ?? model.object?.instructional_text}
+              </span>
+            </div>
+          {/if}
         {/if}
-      {/if}
-    </div>
+      </div>
+    {/if}
 
     <!-- Main Content Canvas Layers -->
     <div class="mt-2 pt-1 border-t border-slate-100 dark:border-slate-800/80 space-y-0.5">
@@ -410,32 +439,308 @@
     </div>
 
     <!-- Actions Section -->
-    {#if actions.length > 0}
-      <div class="mt-3 pt-2 border-t border-slate-100 dark:border-slate-800">
-        <h4 class="mb-1 px-2 text-[10px] font-bold uppercase tracking-wider text-slate-400">
-          Actions ({actions.length})
+    <div class="mt-3 pt-2 border-t border-slate-100 dark:border-slate-800">
+      <div class="flex items-center justify-between mb-1.5 px-2">
+        <h4 class="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+          Page Actions ({actions.length})
         </h4>
-        {#each actions as a (a.name)}
-          {@const path = `action:${a.name}`}
-          {@const selected = model.selected === path}
-          <div
-            role="treeitem"
-            aria-selected={selected}
-            class={"group flex items-center gap-1.5 rounded-md px-2 py-1 cursor-pointer transition-colors " +
-              (selected
-                ? "bg-indigo-50 text-indigo-700 dark:bg-indigo-950/80 dark:text-indigo-300 font-semibold border-l-2 border-indigo-600"
-                : "hover:bg-slate-100 dark:hover:bg-slate-800/60 text-slate-700 dark:text-slate-300")}
-            onclick={() => (model.selected = path)}
+        <div class="flex items-center gap-1">
+          <button
+            type="button"
+            class="text-[10px] text-indigo-600 dark:text-indigo-400 hover:text-indigo-700 font-semibold inline-flex items-center gap-0.5 cursor-pointer hover:bg-indigo-50 dark:hover:bg-indigo-950/50 px-1 py-0.5 rounded"
+            title="Create new action button"
+            onclick={() => {
+              if (openActionModal) openActionModal();
+              else if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("bos:open-action-builder"));
+            }}
           >
-            <Zap class="size-3 shrink-0 text-indigo-500" />
-            <span class="font-mono text-[10px] px-1 py-0.2 bg-slate-100 dark:bg-slate-800 rounded text-slate-500">
-              action
-            </span>
-            <span class="truncate flex-1 font-medium">{a.caption ?? a.name}</span>
-            <span class="font-mono text-[9px] text-slate-400">{a.area ?? "command"}</span>
-          </div>
-        {/each}
+            <Plus class="size-3" />
+            <span>Action</span>
+          </button>
+          <button
+            type="button"
+            class="text-[10px] text-slate-600 dark:text-slate-400 hover:text-slate-800 font-semibold inline-flex items-center gap-0.5 cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-800 px-1 py-0.5 rounded"
+            title="Create new dropdown group"
+            onclick={() => {
+              if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("bos:open-action-builder", { detail: { mode: "group" } }));
+            }}
+          >
+            <FolderPlus class="size-3" />
+            <span>Group</span>
+          </button>
+        </div>
       </div>
-    {/if}
+
+      {#if actions.length === 0}
+        <div class="px-2 py-3 text-center text-[10px] text-slate-400 space-y-1">
+          <p>No custom actions declared</p>
+          <button
+            type="button"
+            class="inline-flex items-center gap-1 px-2 py-1 rounded bg-indigo-50 text-indigo-600 dark:bg-indigo-950 dark:text-indigo-300 font-semibold text-[10px] hover:bg-indigo-100 cursor-pointer"
+            onclick={() => {
+              if (openActionModal) openActionModal();
+              else if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("bos:open-action-builder"));
+            }}
+          >
+            <Plus class="size-2.5" />
+            <span>Add First Action</span>
+          </button>
+        </div>
+      {:else}
+        <!-- 1. Promoted Toolbar Actions -->
+        {#if promotedActions.length > 0}
+          <div class="mb-2">
+            <div class="px-2 py-0.5 text-[9px] font-semibold uppercase tracking-wider text-amber-600 dark:text-amber-400 flex items-center justify-between">
+              <span class="flex items-center gap-1">
+                <Sparkles class="size-2.5" />
+                <span>Promoted Ribbon ({promotedActions.length})</span>
+              </span>
+            </div>
+            {#each promotedActions as a (a.name)}
+              {@const path = `action:${a.name}`}
+              {@const selected = model.selected === path}
+              <div
+                role="treeitem"
+                aria-selected={selected}
+                class={"group flex items-center gap-1.5 rounded-md px-2 py-1 cursor-pointer transition-colors " +
+                  (selected
+                    ? "bg-indigo-50 text-indigo-700 dark:bg-indigo-950/80 dark:text-indigo-300 font-semibold border-l-2 border-indigo-600"
+                    : "hover:bg-slate-100 dark:hover:bg-slate-800/60 text-slate-700 dark:text-slate-300")}
+                onclick={() => (model.selected = path)}
+              >
+                <Zap class="size-3 shrink-0 text-amber-500" />
+                <span class="truncate flex-1 font-medium">{a.caption ?? a.name}</span>
+                {#if a.primary}
+                  <span class="text-[9px] bg-indigo-100 text-indigo-700 dark:bg-indigo-900/60 dark:text-indigo-300 px-1 rounded font-mono">Primary</span>
+                {/if}
+                <div class="hidden group-hover:flex items-center gap-0.5 shrink-0">
+                  <button
+                    type="button"
+                    class="p-0.5 rounded text-slate-400 hover:text-indigo-600 hover:bg-white dark:hover:bg-slate-700"
+                    title="Edit Action"
+                    onclick={(e) => {
+                      e.stopPropagation();
+                      if (openActionModal) openActionModal(a.area, a.group, a.name);
+                      else if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("bos:open-action-builder", { detail: { actionName: a.name, area: a.area, group: a.group } }));
+                    }}
+                  >
+                    <Edit3 class="size-2.5" />
+                  </button>
+                  <button
+                    type="button"
+                    class="p-0.5 rounded text-slate-400 hover:text-slate-700 hover:bg-white dark:hover:bg-slate-700"
+                    title="Move Up"
+                    onclick={(e) => {
+                      e.stopPropagation();
+                      model.moveAction(a.name, -1);
+                    }}
+                  >
+                    <ArrowUp class="size-2.5" />
+                  </button>
+                  <button
+                    type="button"
+                    class="p-0.5 rounded text-slate-400 hover:text-slate-700 hover:bg-white dark:hover:bg-slate-700"
+                    title="Move Down"
+                    onclick={(e) => {
+                      e.stopPropagation();
+                      model.moveAction(a.name, 1);
+                    }}
+                  >
+                    <ArrowDown class="size-2.5" />
+                  </button>
+                  <button
+                    type="button"
+                    class="p-0.5 rounded text-slate-400 hover:text-rose-600 hover:bg-white dark:hover:bg-slate-700"
+                    title="Delete Action"
+                    onclick={(e) => {
+                      e.stopPropagation();
+                      model.removeAction(a.name);
+                    }}
+                  >
+                    <Trash2 class="size-2.5" />
+                  </button>
+                </div>
+              </div>
+            {/each}
+          </div>
+        {/if}
+
+        <!-- 2. Actions Menu -->
+        {#if menuActions.length > 0}
+          <div class="mb-2">
+            <div class="px-2 py-0.5 text-[9px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 flex items-center justify-between">
+              <span class="flex items-center gap-1">
+                <Play class="size-2.5 text-indigo-500" />
+                <span>Actions Menu ({menuActions.length})</span>
+              </span>
+              <button
+                type="button"
+                class="text-indigo-600 hover:text-indigo-800 text-[9px] font-semibold flex items-center gap-0.5"
+                onclick={() => {
+                  if (openActionModal) openActionModal("Processing");
+                  else if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("bos:open-action-builder", { detail: { area: "Processing" } }));
+                }}
+              >
+                <Plus class="size-2" /> Add
+              </button>
+            </div>
+            {#each menuActions as a (a.name)}
+              {@const path = `action:${a.name}`}
+              {@const selected = model.selected === path}
+              <div
+                role="treeitem"
+                aria-selected={selected}
+                class={"group flex items-center gap-1.5 rounded-md px-2 py-1 cursor-pointer transition-colors " +
+                  (selected
+                    ? "bg-indigo-50 text-indigo-700 dark:bg-indigo-950/80 dark:text-indigo-300 font-semibold border-l-2 border-indigo-600"
+                    : "hover:bg-slate-100 dark:hover:bg-slate-800/60 text-slate-700 dark:text-slate-300")}
+                onclick={() => (model.selected = path)}
+              >
+                <Zap class="size-3 shrink-0 text-indigo-500" />
+                <span class="truncate flex-1 font-medium">{a.caption ?? a.name}</span>
+                {#if a.group}
+                  <span class="text-[9px] bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400 px-1 rounded truncate max-w-16">{a.group}</span>
+                {:else}
+                  <span class="font-mono text-[9px] text-slate-400">{a.area ?? "Processing"}</span>
+                {/if}
+                <div class="hidden group-hover:flex items-center gap-0.5 shrink-0">
+                  <button
+                    type="button"
+                    class="p-0.5 rounded text-slate-400 hover:text-indigo-600 hover:bg-white dark:hover:bg-slate-700"
+                    title="Edit Action"
+                    onclick={(e) => {
+                      e.stopPropagation();
+                      if (openActionModal) openActionModal(a.area, a.group, a.name);
+                      else if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("bos:open-action-builder", { detail: { actionName: a.name, area: a.area, group: a.group } }));
+                    }}
+                  >
+                    <Edit3 class="size-2.5" />
+                  </button>
+                  <button
+                    type="button"
+                    class="p-0.5 rounded text-slate-400 hover:text-slate-700 hover:bg-white dark:hover:bg-slate-700"
+                    title="Move Up"
+                    onclick={(e) => {
+                      e.stopPropagation();
+                      model.moveAction(a.name, -1);
+                    }}
+                  >
+                    <ArrowUp class="size-2.5" />
+                  </button>
+                  <button
+                    type="button"
+                    class="p-0.5 rounded text-slate-400 hover:text-slate-700 hover:bg-white dark:hover:bg-slate-700"
+                    title="Move Down"
+                    onclick={(e) => {
+                      e.stopPropagation();
+                      model.moveAction(a.name, 1);
+                    }}
+                  >
+                    <ArrowDown class="size-2.5" />
+                  </button>
+                  <button
+                    type="button"
+                    class="p-0.5 rounded text-slate-400 hover:text-rose-600 hover:bg-white dark:hover:bg-slate-700"
+                    title="Delete Action"
+                    onclick={(e) => {
+                      e.stopPropagation();
+                      model.removeAction(a.name);
+                    }}
+                  >
+                    <Trash2 class="size-2.5" />
+                  </button>
+                </div>
+              </div>
+            {/each}
+          </div>
+        {/if}
+
+        <!-- 3. Reports Menu -->
+        {#if reportActions.length > 0}
+          <div class="mb-2">
+            <div class="px-2 py-0.5 text-[9px] font-semibold uppercase tracking-wider text-emerald-600 dark:text-emerald-400 flex items-center justify-between">
+              <span class="flex items-center gap-1">
+                <FileText class="size-2.5" />
+                <span>Reports Menu ({reportActions.length})</span>
+              </span>
+              <button
+                type="button"
+                class="text-emerald-600 hover:text-emerald-800 text-[9px] font-semibold flex items-center gap-0.5"
+                onclick={() => {
+                  if (openActionModal) openActionModal("Reporting");
+                  else if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("bos:open-action-builder", { detail: { area: "Reporting" } }));
+                }}
+              >
+                <Plus class="size-2" /> Add
+              </button>
+            </div>
+            {#each reportActions as a (a.name)}
+              {@const path = `action:${a.name}`}
+              {@const selected = model.selected === path}
+              <div
+                role="treeitem"
+                aria-selected={selected}
+                class={"group flex items-center gap-1.5 rounded-md px-2 py-1 cursor-pointer transition-colors " +
+                  (selected
+                    ? "bg-indigo-50 text-indigo-700 dark:bg-indigo-950/80 dark:text-indigo-300 font-semibold border-l-2 border-indigo-600"
+                    : "hover:bg-slate-100 dark:hover:bg-slate-800/60 text-slate-700 dark:text-slate-300")}
+                onclick={() => (model.selected = path)}
+              >
+                <Zap class="size-3 shrink-0 text-emerald-500" />
+                <span class="truncate flex-1 font-medium">{a.caption ?? a.name}</span>
+                <span class="font-mono text-[9px] text-slate-400">Reporting</span>
+                <div class="hidden group-hover:flex items-center gap-0.5 shrink-0">
+                  <button
+                    type="button"
+                    class="p-0.5 rounded text-slate-400 hover:text-indigo-600 hover:bg-white dark:hover:bg-slate-700"
+                    title="Edit Action"
+                    onclick={(e) => {
+                      e.stopPropagation();
+                      if (openActionModal) openActionModal(a.area, a.group, a.name);
+                      else if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("bos:open-action-builder", { detail: { actionName: a.name, area: a.area, group: a.group } }));
+                    }}
+                  >
+                    <Edit3 class="size-2.5" />
+                  </button>
+                  <button
+                    type="button"
+                    class="p-0.5 rounded text-slate-400 hover:text-slate-700 hover:bg-white dark:hover:bg-slate-700"
+                    title="Move Up"
+                    onclick={(e) => {
+                      e.stopPropagation();
+                      model.moveAction(a.name, -1);
+                    }}
+                  >
+                    <ArrowUp class="size-2.5" />
+                  </button>
+                  <button
+                    type="button"
+                    class="p-0.5 rounded text-slate-400 hover:text-slate-700 hover:bg-white dark:hover:bg-slate-700"
+                    title="Move Down"
+                    onclick={(e) => {
+                      e.stopPropagation();
+                      model.moveAction(a.name, 1);
+                    }}
+                  >
+                    <ArrowDown class="size-2.5" />
+                  </button>
+                  <button
+                    type="button"
+                    class="p-0.5 rounded text-slate-400 hover:text-rose-600 hover:bg-white dark:hover:bg-slate-700"
+                    title="Delete Action"
+                    onclick={(e) => {
+                      e.stopPropagation();
+                      model.removeAction(a.name);
+                    }}
+                  >
+                    <Trash2 class="size-2.5" />
+                  </button>
+                </div>
+              </div>
+            {/each}
+          </div>
+        {/if}
+      {/if}
+    </div>
   </div>
 </div>

@@ -33,36 +33,57 @@ table User {
     dataPerCompany = false;
 
     username: String(50) {
+        caption = "Username";
         notNull = true;
         unique = true;
     };
     passwordHash: String(255) {
+        caption = "Password Hash";
         notNull = true;
     };
     email: String(100) {
+        caption = "Email";
         notNull = true;
         unique = true;
+        personalData = true;
     };
-    fullName: String(100);
-    phoneNumber: String(25);
+    fullName: String(100) {
+        caption = "Full Name";
+        personalData = true;
+    };
+    phoneNumber: String(25) {
+        caption = "Phone Number";
+        personalData = true;
+    };
     userType: Enum(UserType) {
+        caption = "User Type";
         default = "Internal";
     };
     status: Enum(UserStatus) {
+        caption = "Status";
         default = "Active";
     };
     failedAttempts: Integer {
+        caption = "Failed Attempts";
         default = 0;
     };
-    lockoutUntil: DateTime;
-    lastLoginAt: DateTime;
-    passwordChangedAt: DateTime;
+    lockoutUntil: DateTime {
+        caption = "Lockout Until";
+    };
+    lastLoginAt: DateTime {
+        caption = "Last Login At";
+    };
+    passwordChangedAt: DateTime {
+        caption = "Password Changed At";
+    };
     isActive: Boolean {
+        caption = "Active";
         default = true;
     };
 
     activeSessionCount: Integer {
-        computed = count(UserSession where { username == username && sessionState == "Active" });
+        caption = "Active Session Count";
+        computed = count(UserSession where { username == username && sessionState == "Active" && expiresAt > now() });
     };
 
     primaryKey(username);
@@ -76,21 +97,28 @@ table Role {
     dataPerCompany = false;
 
     code: String(30) {
+        caption = "Code";
         notNull = true;
         unique = true;
     };
     name: String(100) {
+        caption = "Name";
         notNull = true;
     };
-    description: String(255);
+    description: String(255) {
+        caption = "Description";
+    };
     isSystemRole: Boolean {
+        caption = "System Role";
         default = false;
     };
     isActive: Boolean {
+        caption = "Active";
         default = true;
     };
 
     assignedUsersCount: Integer {
+        caption = "Assigned Users Count";
         computed = count(UserRole where { roleCode == code });
     };
 
@@ -103,19 +131,57 @@ table UserRole {
     dataPerCompany = false;
 
     username: String(50) {
+        caption = "Username";
         notNull = true;
         relation = User.username;
         onDelete = cascade;
     };
     roleCode: String(30) {
+        caption = "Role Code";
         notNull = true;
         relation = Role.code;
         onDelete = cascade;
     };
-    assignedBy: String(50);
+    assignedBy: String(50) {
+        caption = "Assigned By";
+    };
 
     primaryKey(username, roleCode);
     key(roleCode);
+}
+
+table UserCompanyAccess {
+    caption = "User Company Access Assignment";
+    tableType = Normal;
+    dataPerCompany = false;
+
+    username: String(50) {
+        caption = "Username";
+        notNull = true;
+        relation = User.username;
+        onDelete = cascade;
+    };
+    companyCode: String(30) {
+        caption = "Company Code";
+        notNull = true;
+        relation = Company.code;
+        onDelete = cascade;
+    };
+    roleId: String(30) {
+        caption = "Role ID";
+        notNull = true;
+        relation = Role.code;
+        onDelete = cascade;
+    };
+    isDefault: Boolean {
+        caption = "Default";
+        default = false;
+    };
+
+    primaryKey(username, companyCode, roleId);
+    key(username);
+    key(companyCode);
+    key(roleId);
 }
 
 table UserGroup {
@@ -124,21 +190,28 @@ table UserGroup {
     dataPerCompany = false;
 
     code: String(30) {
+        caption = "Code";
         notNull = true;
         unique = true;
     };
     name: String(100) {
+        caption = "Name";
         notNull = true;
     };
-    description: String(255);
+    description: String(255) {
+        caption = "Description";
+    };
     defaultRoleCode: String(30) {
+        caption = "Default Role Code";
         relation = Role.code;
     };
     isActive: Boolean {
+        caption = "Active";
         default = true;
     };
 
     memberCount: Integer {
+        caption = "Member Count";
         computed = count(UserGroupMember where { groupCode == code });
     };
 
@@ -151,16 +224,20 @@ table UserGroupMember {
     dataPerCompany = false;
 
     groupCode: String(30) {
+        caption = "Group Code";
         notNull = true;
         relation = UserGroup.code;
         onDelete = cascade;
     };
     username: String(50) {
+        caption = "Username";
         notNull = true;
         relation = User.username;
         onDelete = cascade;
     };
-    assignedBy: String(50);
+    assignedBy: String(50) {
+        caption = "Assigned By";
+    };
 
     primaryKey(groupCode, username);
     key(username);
@@ -172,25 +249,33 @@ table UserPersonalization {
     dataPerCompany = false;
 
     username: String(50) {
+        caption = "Username";
         notNull = true;
         unique = true;
         relation = User.username;
         onDelete = cascade;
     };
     themeMode: Enum(ThemeMode) {
+        caption = "Theme Mode";
         default = "SystemAuto";
     };
     colorTheme: Enum(ColorTheme) {
+        caption = "Color Theme";
         default = "CorporateBlue";
     };
     locale: String(20) {
+        caption = "Locale";
         default = "en-US";
     };
     timezone: String(60) {
+        caption = "Timezone";
         default = "UTC";
     };
-    defaultCompanyCode: String(30);
+    defaultCompanyCode: String(30) {
+        caption = "Default Company Code";
+    };
     compactDensity: Boolean {
+        caption = "Compact Density";
         default = false;
     };
 
@@ -203,25 +288,33 @@ table UserSecuritySetting {
     dataPerCompany = false;
 
     username: String(50) {
+        caption = "Username";
         notNull = true;
         unique = true;
         relation = User.username;
         onDelete = cascade;
     };
     mfaMethod: Enum(MfaMethod) {
+        caption = "MFA Method";
         default = "None";
     };
-    mfaSecret: String(128);
+    mfaSecret: String(128) {
+        caption = "MFA Secret";
+    };
     mfaEnabled: Boolean {
+        caption = "MFA Enabled";
         default = false;
     };
     maxConcurrentSessions: Integer {
+        caption = "Max Concurrent Sessions";
         default = 5;
     };
     mustChangePassword: Boolean {
+        caption = "Must Change Password";
         default = false;
     };
     passwordExpiryDays: Integer {
+        caption = "Password Expiry (Days)";
         default = 90;
     };
 
@@ -258,32 +351,30 @@ tablelogic UserLogic for User {
 
         if (rec.password) {
             const rawPassword = String(rec.password);
-            if (rawPassword.length < 6) {
-                throw new Error("Validation Failed: Password must be at least 6 characters.");
+            if (rawPassword.length < 8) {
+                throw new Error("Validation Failed: Password must be at least 8 characters.");
             }
-            rec.passwordHash = (rawPassword.startsWith("$2") || rawPassword.startsWith("$argon2"))
-                ? rawPassword
-                : ctx.crypto.bcryptHash(rawPassword);
+            rec.passwordHash = ctx.crypto.passwordHash(rawPassword);
             delete rec.password;
-        } else if (rec.passwordHash && (!String(rec.passwordHash).startsWith("$2") && !String(rec.passwordHash).startsWith("$argon2"))) {
-            rec.passwordHash = ctx.crypto.bcryptHash(rec.passwordHash);
-        }
-
-        if (!rec.passwordHash) {
-            throw new Error("Validation Failed: Field 'passwordHash' or 'password' is required.");
+        } else if (rec.passwordHash && !String(rec.passwordHash).startsWith("$argon2") && !String(rec.passwordHash).startsWith("$2")) {
+            rec.passwordHash = ctx.crypto.passwordHash(String(rec.passwordHash));
+        } else if (!rec.passwordHash) {
+            // Invite-only default: unusable high-entropy random hash until user claims via link
+            rec.passwordHash = ctx.crypto.passwordHash(ctx.crypto.randomBytes(24).toHex());
+            if (!rec.status) {
+                rec.status = "PendingVerification";
+            }
         }
 
         if (rec.failedAttempts === undefined || rec.failedAttempts === null) {
             rec.failedAttempts = 0;
         }
 
-        if (rec.isActive === undefined || rec.isActive === null) {
-            rec.isActive = true;
-        }
-
         if (!rec.status) {
             rec.status = "Active";
         }
+
+        rec.isActive = (rec.status === "Active");
 
         rec.passwordChangedAt = new Date().toISOString();
     }
@@ -291,6 +382,12 @@ tablelogic UserLogic for User {
     onModify(rec, xRec, ctx) {
         if (rec.username && xRec.username && rec.username !== xRec.username) {
             throw new Error("Mutation Rejected: Field 'username' is the immutable primary key and cannot be altered.");
+        }
+
+        if (rec.status !== undefined) {
+            rec.isActive = (rec.status === "Active");
+        } else if (rec.isActive !== undefined) {
+            rec.status = rec.isActive ? "Active" : "Inactive";
         }
 
         if (rec.email !== undefined) {
@@ -302,16 +399,25 @@ tablelogic UserLogic for User {
 
         if (rec.password) {
             const rawPassword = String(rec.password);
-            if (rawPassword.length < 6) {
-                throw new Error("Validation Failed: Password must be at least 6 characters.");
+            if (rawPassword.length < 8) {
+                throw new Error("Validation Failed: Password must be at least 8 characters.");
             }
-            rec.passwordHash = (rawPassword.startsWith("$2") || rawPassword.startsWith("$argon2"))
-                ? rawPassword
-                : ctx.crypto.bcryptHash(rawPassword);
+            if (xRec && xRec.passwordHash) {
+                try {
+                    UserPasswordHistory.insert({
+                        id: ctx.crypto.randomUUID(),
+                        userId: xRec._id || rec._id || ctx.crypto.randomUUID(),
+                        username: rec.username || xRec.username,
+                        passwordHash: xRec.passwordHash,
+                        recordedAt: new Date().toISOString()
+                    });
+                } catch (e) {}
+            }
+            rec.passwordHash = ctx.crypto.passwordHash(rawPassword);
             rec.passwordChangedAt = new Date().toISOString();
             delete rec.password;
-        } else if (rec.passwordHash && rec.passwordHash !== xRec.passwordHash && (!String(rec.passwordHash).startsWith("$2") && !String(rec.passwordHash).startsWith("$argon2"))) {
-            rec.passwordHash = ctx.crypto.bcryptHash(rec.passwordHash);
+        } else if (rec.passwordHash && rec.passwordHash !== xRec.passwordHash && !String(rec.passwordHash).startsWith("$argon2") && !String(rec.passwordHash).startsWith("$2")) {
+            rec.passwordHash = ctx.crypto.passwordHash(String(rec.passwordHash));
             rec.passwordChangedAt = new Date().toISOString();
         }
     }
@@ -364,6 +470,24 @@ tablelogic UserRoleLogic for UserRole {
         }
         rec.username = String(rec.username).trim();
         rec.roleCode = String(rec.roleCode).toUpperCase().trim();
+        const current = rec.assignedBy ? String(rec.assignedBy).trim() : "";
+        const uuidLike = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(current);
+        let by = (!current || uuidLike) ? "" : current;
+        if (!by && uuidLike) {
+            const named = User.get(current);
+            if (named && named.username) by = String(named.username).trim();
+        }
+        if (!by && ctx.user && ctx.user.username) {
+            by = String(ctx.user.username).trim();
+        }
+        if (!by) {
+            const actorId = ctx.user ? (ctx.user.id || ctx.user.userId || "") : "";
+            if (actorId) {
+                const actor = User.get(String(actorId));
+                if (actor && actor.username) by = String(actor.username).trim();
+            }
+        }
+        rec.assignedBy = by || "SYSTEM";
     }
 }
 
@@ -386,6 +510,24 @@ tablelogic UserGroupMemberLogic for UserGroupMember {
         }
         rec.groupCode = String(rec.groupCode).toUpperCase().trim();
         rec.username = String(rec.username).trim();
+        const current = rec.assignedBy ? String(rec.assignedBy).trim() : "";
+        const uuidLike = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(current);
+        let by = (!current || uuidLike) ? "" : current;
+        if (!by && uuidLike) {
+            const named = User.get(current);
+            if (named && named.username) by = String(named.username).trim();
+        }
+        if (!by && ctx.user && ctx.user.username) {
+            by = String(ctx.user.username).trim();
+        }
+        if (!by) {
+            const actorId = ctx.user ? (ctx.user.id || ctx.user.userId || "") : "";
+            if (actorId) {
+                const actor = User.get(String(actorId));
+                if (actor && actor.username) by = String(actor.username).trim();
+            }
+        }
+        rec.assignedBy = by || "SYSTEM";
     }
 }
 
@@ -420,7 +562,7 @@ codeunit UserManager {
     AssignUserToGroup(username: String, groupCode: String, assignedBy: String) {
         const u = (rec && rec.username !== undefined) ? rec.username : username;
         const g = (rec && rec.groupCode !== undefined) ? rec.groupCode : groupCode;
-        const by = (rec && rec.assignedBy !== undefined) ? rec.assignedBy : (assignedBy || "system");
+        const by = (rec && rec.assignedBy !== undefined) ? rec.assignedBy : (assignedBy || "");
 
         if (!u || !g) throw new Error("Both username and groupCode are required.");
         const cleanUser = String(u).trim();
@@ -470,6 +612,13 @@ codeunit UserManager {
         const personalization = UserPersonalization.get(cleanUser) || {};
         const security = UserSecuritySetting.get(cleanUser) || {};
 
+        const companyAccesses = UserCompanyAccess.find({ username: cleanUser }) || [];
+        const companies = companyAccesses.map(a => ({
+            companyCode: a.companyCode,
+            roleId: a.roleId,
+            isDefault: Boolean(a.isDefault)
+        }));
+
         return {
             username: cleanUser,
             email: userRec.email,
@@ -478,8 +627,295 @@ codeunit UserManager {
             status: userRec.status,
             roles: roles,
             groups: groups,
+            companies: companies,
             personalization: personalization,
             mfaEnabled: security.mfaEnabled || false
+        };
+    }
+
+    AssignUserCompany(username: String, companyCode: String, roleId: String, isDefault: Boolean) {
+        const u = (rec && rec.username !== undefined) ? rec.username : username;
+        const c = (rec && rec.companyCode !== undefined) ? rec.companyCode : companyCode;
+        const r = (rec && rec.roleId !== undefined) ? rec.roleId : roleId;
+        const def = (rec && rec.isDefault !== undefined) ? rec.isDefault : (isDefault || false);
+
+        if (!u || !c || !r) throw new Error("Username, companyCode, and roleId are all required.");
+        const cleanUser = String(u).trim();
+        const cleanComp = String(c).trim();
+        const cleanRole = String(r).trim();
+
+        const userRec = User.get(cleanUser);
+        if (!userRec) throw new Error(`User '${cleanUser}' does not exist.`);
+
+        const compRec = Company.get(cleanComp);
+        if (!compRec) throw new Error(`Company '${cleanComp}' does not exist.`);
+
+        const roleRec = Role.get(cleanRole);
+        if (!roleRec) throw new Error(`Role '${cleanRole}' does not exist.`);
+
+        if (def) {
+            const existing = (typeof UserCompanyAccess.findMany === "function"
+                ? UserCompanyAccess.findMany({
+                    where: { username: cleanUser, isDefault: true },
+                    select: ["username", "companyCode", "roleId", "isDefault"]
+                })
+                : UserCompanyAccess.find({ username: cleanUser })) || [];
+            for (const access of existing) {
+                if (access.isDefault) {
+                    const oldKey = `${access.username}|${access.companyCode}|${access.roleId}`;
+                    UserCompanyAccess.update(oldKey, { isDefault: false });
+                }
+            }
+        }
+
+        const key = `${cleanUser}|${cleanComp}|${cleanRole}`;
+        const existingRecord = UserCompanyAccess.get(key);
+        if (existingRecord) {
+            UserCompanyAccess.update(key, { isDefault: Boolean(def) });
+        } else {
+            UserCompanyAccess.insert({
+                username: cleanUser,
+                companyCode: cleanComp,
+                roleId: cleanRole,
+                isDefault: Boolean(def)
+            });
+        }
+
+        try {
+            if (!UserRole.get(`${cleanUser}|${cleanRole}`)) {
+                UserRole.insert({
+                    username: cleanUser,
+                    roleCode: cleanRole,
+                    assignedBy: "SYSTEM"
+                });
+            }
+        } catch (e) {}
+
+        return { success: true, username: cleanUser, companyCode: cleanComp, roleId: cleanRole, isDefault: Boolean(def) };
+    }
+
+    RemoveUserCompany(username: String, companyCode: String, roleId: String) {
+        const u = (rec && rec.username !== undefined) ? rec.username : username;
+        const c = (rec && rec.companyCode !== undefined) ? rec.companyCode : companyCode;
+        const r = (rec && rec.roleId !== undefined) ? rec.roleId : roleId;
+        if (!u || !c || !r) throw new Error("Username, companyCode, and roleId are required.");
+        const key = `${String(u).trim()}|${String(c).trim()}|${String(r).trim()}`;
+        UserCompanyAccess.delete(key);
+        return { success: true };
+    }
+
+    GetUserCompanies(username: String) {
+        const u = (rec && rec.username !== undefined) ? rec.username : username;
+        if (!u) throw new Error("Username is required.");
+        const cleanUser = String(u).trim();
+        const accesses = UserCompanyAccess.find({ username: cleanUser }) || [];
+        return accesses.map(a => ({
+            companyCode: a.companyCode,
+            roleId: a.roleId,
+            isDefault: Boolean(a.isDefault)
+        }));
+    }
+
+    OnboardUser(
+        username: String,
+        fullName: String,
+        email: String,
+        userType: String,
+        roleCodes: any,
+        companyCodes: any,
+        defaultCompanyCode: String,
+        deliveryMode: String,
+        tempPassword: String
+    ) {
+        const u = (rec && rec.username !== undefined) ? rec.username : username;
+        const fn = (rec && rec.fullName !== undefined) ? rec.fullName : fullName;
+        const em = (rec && rec.email !== undefined) ? rec.email : email;
+        const ut = (rec && rec.userType !== undefined) ? rec.userType : (userType || "Internal");
+        const rcRaw = (rec && rec.roleCodes !== undefined) ? rec.roleCodes : (rec && rec.roleCode !== undefined ? [rec.roleCode] : roleCodes);
+        const ccRaw = (rec && rec.companyCodes !== undefined) ? rec.companyCodes : (rec && rec.companyCode !== undefined ? [rec.companyCode] : companyCodes);
+        const defCompRaw = (rec && rec.defaultCompanyCode !== undefined) ? rec.defaultCompanyCode : defaultCompanyCode;
+        const modeRaw = (rec && rec.deliveryMode !== undefined) ? rec.deliveryMode : (deliveryMode || "claim_link");
+        const tempPwd = (rec && rec.tempPassword !== undefined) ? rec.tempPassword : tempPassword;
+
+        if (!u || String(u).trim().length < 3) {
+            throw new Error("Validation Failed: Username (min 3 characters) is required.");
+        }
+        if (!em || !String(em).includes("@")) {
+            throw new Error("Validation Failed: Valid email address is required.");
+        }
+
+        // Invite hold: Assisted Setup backup attestation (when required).
+        try {
+            ctx.call("OnboardingManager", "AssertInviteGate", {});
+        } catch (gateErr) {
+            throw gateErr;
+        }
+
+        const cleanUser = String(u).trim();
+        const cleanEmail = String(em).trim().toLowerCase();
+        const cleanName = fn ? String(fn).trim() : cleanUser;
+        const mode = String(modeRaw || "claim_link").trim().toLowerCase();
+
+        if (User.get(cleanUser)) {
+            throw new Error(`User '${cleanUser}' already exists.`);
+        }
+
+        const toList = (val) => {
+            if (Array.isArray(val)) return val.map(x => String(x).trim()).filter(Boolean);
+            if (typeof val === "string") return val.split(",").map(x => x.trim()).filter(Boolean);
+            return [];
+        };
+
+        let roles = toList(rcRaw).map(r => r.toUpperCase());
+        if (roles.length === 0) {
+            roles = ["USER"];
+        }
+
+        // Privilege ceiling check: prevent regular ADMIN from escalating to SUPER / PLATFORM_SUPER
+        const callerRoles = (ctx.user && Array.isArray(ctx.user.roles))
+            ? ctx.user.roles.map(r => String(r).toUpperCase().trim())
+            : [];
+        if (callerRoles.length > 0) {
+            const callerIsPlatform = callerRoles.includes("PLATFORM_SUPER");
+            const callerIsSuper = callerIsPlatform || callerRoles.includes("SUPER");
+            if (roles.includes("PLATFORM_SUPER") && !callerIsPlatform) {
+                throw new Error("Access Denied: Only a Platform Owner can grant PLATFORM_SUPER privileges.");
+            }
+            if (roles.includes("SUPER") && !callerIsSuper) {
+                throw new Error("Access Denied: Only a Super Administrator can grant SUPER privileges.");
+            }
+        }
+
+        let companies = toList(ccRaw).map(c => c.toUpperCase());
+        if (companies.length === 0 && defCompRaw) {
+            companies = [String(defCompRaw).trim().toUpperCase()];
+        }
+        if (companies.length === 0) {
+            const activeComps = Company.find({ isActive: true }) || [];
+            if (activeComps.length > 0 && activeComps[0].code) {
+                companies = [String(activeComps[0].code).toUpperCase()];
+            }
+        }
+        if (companies.length === 0 && !roles.includes("SUPER")) {
+            throw new Error("Validation Failed: At least one Company must be assigned to the user.");
+        }
+
+        const defaultComp = defCompRaw
+            ? String(defCompRaw).trim().toUpperCase()
+            : (companies[0] || "");
+
+        const isTempMode = mode === "temp_password";
+        let initialHash = "";
+        if (isTempMode) {
+            const rawPwd = String(tempPwd || "");
+            if (rawPwd.length < 8) {
+                throw new Error("Validation Failed: Temporary password must be at least 8 characters long.");
+            }
+            initialHash = ctx.crypto.passwordHash(rawPwd);
+        } else {
+            initialHash = ctx.crypto.passwordHash(ctx.crypto.randomBytes(24).toHex());
+        }
+
+        User.insert({
+            username: cleanUser,
+            passwordHash: initialHash,
+            email: cleanEmail,
+            fullName: cleanName,
+            userType: ut,
+            status: isTempMode ? "Active" : "PendingVerification",
+            isActive: isTempMode,
+            failedAttempts: 0
+        });
+
+        for (const r of roles) {
+            if (!Role.get(r)) {
+                Role.insert({
+                    code: r,
+                    name: r,
+                    description: `Role ${r}`,
+                    isSystemRole: false,
+                    isActive: true
+                });
+            }
+            if (!UserRole.get(`${cleanUser}|${r}`)) {
+                UserRole.insert({
+                    username: cleanUser,
+                    roleCode: r
+                });
+            }
+        }
+
+        const primaryRole = roles[0] || "USER";
+        for (const c of companies) {
+            if (!Company.get(c)) {
+                throw new Error(`Company '${c}' does not exist.`);
+            }
+            const ucaKey = `${cleanUser}|${c}|${primaryRole}`;
+            if (!UserCompanyAccess.get(ucaKey)) {
+                UserCompanyAccess.insert({
+                    username: cleanUser,
+                    companyCode: c,
+                    roleId: primaryRole,
+                    isDefault: c === defaultComp
+                });
+            }
+        }
+
+        UserSecuritySetting.insert({
+            username: cleanUser,
+            mfaMethod: "None",
+            mfaEnabled: false,
+            maxConcurrentSessions: 5,
+            mustChangePassword: isTempMode,
+            passwordExpiryDays: 90
+        });
+
+        if (isTempMode) {
+            return {
+                success: true,
+                username: cleanUser,
+                mode: "temp_password",
+                mustChangePassword: true,
+                roles: roles,
+                companies: companies,
+                message: `User '${cleanUser}' created with a temporary password and must change it on first login.`
+            };
+        }
+
+        const claimRes = ctx.call("AuthManager", "IssueClaimToken", {
+            username: cleanUser,
+            purpose: "Invite"
+        });
+        const delivery = (claimRes && claimRes.emailDelivery) ? String(claimRes.emailDelivery) : "failed";
+        const claimPath = claimRes.claimPath || "";
+        if (delivery !== "queued") {
+            return {
+                success: true,
+                username: cleanUser,
+                mode: "claim_link",
+                mustChangePassword: false,
+                claimToken: claimRes.claimToken,
+                claimPath: claimPath,
+                expiresAt: claimRes.expiresAt,
+                emailDelivery: delivery,
+                emailError: claimRes.emailError || undefined,
+                roles: roles,
+                companies: companies,
+                message: `User '${cleanUser}' created but invite email was not queued (${delivery}). Share activation path manually: ${claimPath}`
+            };
+        }
+        return {
+            success: true,
+            username: cleanUser,
+            mode: "claim_link",
+            mustChangePassword: false,
+            claimToken: claimRes.claimToken,
+            claimPath: claimPath,
+            expiresAt: claimRes.expiresAt,
+            emailDelivery: "queued",
+            roles: roles,
+            companies: companies,
+            message: `User '${cleanUser}' invited. Activation email queued; path: ${claimPath}`
         };
     }
 }
@@ -488,8 +924,62 @@ codeunit UserManager {
 // 5. USER INTERFACE PAGES
 // ----------------------------------------------------------------------------
 
+page OnboardUserDialog {
+    pageType = StandardDialog;
+    caption = "Onboard User or Administrator";
+    instructionalText = "Create an account, assign role & company access, and generate a private single-use activation link.";
+    editable = true;
+
+    variables {
+        username: String(50) { caption = "Username"; };
+        fullName: String(100) { caption = "Full Name"; };
+        email: String(100) { caption = "Email Address"; };
+        roleCode: String(30) = "USER";
+        companyCode: String(30) { caption = "Company Code"; };
+        deliveryMode: String(20) = "claim_link";
+        tempPassword: String(128) { caption = "Temporary Password (only for temp_password)"; };
+    }
+
+    layout {
+        area(Content) {
+            field(username) { required = true; }
+            field(fullName) { required = true; }
+            field(email) { required = true; }
+            field(roleCode) { required = true; }
+            field(companyCode) { required = true; }
+            field(deliveryMode) { }
+            field(tempPassword) { }
+        }
+    }
+
+    actions {
+        action(CreateAndInvite) {
+            caption = "Create & Issue Activation Link";
+            icon = "UserPlus";
+            primary = true;
+            inFooterBar = true;
+            onAction(rec, ctx) {
+                const vars = (ctx.page && ctx.page.variables) || {};
+                const res = ctx.call("UserManager", "OnboardUser", {
+                    username: vars.username,
+                    fullName: vars.fullName,
+                    email: vars.email,
+                    roleCodes: [vars.roleCode || "USER"],
+                    companyCodes: vars.companyCode ? [vars.companyCode] : [],
+                    defaultCompanyCode: vars.companyCode || "",
+                    deliveryMode: vars.deliveryMode || "claim_link",
+                    tempPassword: vars.tempPassword || ""
+                });
+                ctx.ui.notify("success", res.message || `User '${vars.username}' onboarded.`);
+                return res;
+            }
+        }
+    }
+}
+
 page UserList for User {
-    pageType = List;
+    pageType = Worksheet;
+    cardPage = UserCard;
     caption = "Users";
 
     layout {
@@ -519,8 +1009,102 @@ page UserList for User {
                 field(activeSessionCount) {
                     caption = "Active Sessions";
                 }
-                field(isActive) {
-                    caption = "Active";
+            }
+        }
+    }
+
+    actions {
+        area(Processing) {
+            action(UnlockUserAction) {
+                caption = "Unlock Account";
+                icon = "Unlock";
+                selection = single;
+                onAction(rec, ctx) {
+                    if (!rec || !rec.username) throw new Error("Select a user to unlock.");
+                    ctx.call("AuthManager", "UnlockUser", { username: rec.username });
+                    rec.status = "Active";
+                    rec.failedAttempts = 0;
+                    ctx.ui.message(`Account '${rec.username}' unlocked successfully.`);
+                }
+            }
+            action(LockUserAction) {
+                caption = "Lock Account";
+                icon = "Lock";
+                selection = single;
+                onAction(rec, ctx) {
+                    if (!rec || !rec.username) throw new Error("Select a user to lock.");
+                    ctx.call("AuthManager", "LockUser", { username: rec.username, reason: "Manually locked by administrator from User List" });
+                    rec.status = "LockedOut";
+                    rec.activeSessionCount = 0;
+                    ctx.ui.message(`Account '${rec.username}' has been locked out.`);
+                }
+            }
+            action(OnboardUserAction) {
+                caption = "Onboard User";
+                icon = "UserPlus";
+                openPage = OnboardUserDialog;
+            }
+            action(ResetPasswordAction) {
+                caption = "Reset Password";
+                icon = "Key";
+                selection = single;
+                onAction(rec, ctx) {
+                    if (!rec || !rec.username) throw new Error("Select a user to reset password.");
+                    const res = ctx.call("AuthManager", "AdminResetPassword", { username: rec.username });
+                    rec.failedAttempts = 0;
+                    rec.activeSessionCount = 0;
+                    ctx.ui.message((res && res.message) ? res.message : `One-time reset link generated for '${rec.username}'.`);
+                }
+            }
+            action(DispatchResetAction) {
+                caption = "Dispatch Reset Instructions";
+                icon = "Mail";
+                selection = single;
+                onAction(rec, ctx) {
+                    if (!rec || !rec.username) throw new Error("Select a user to dispatch reset instructions.");
+                    const res = ctx.call("AuthManager", "RequestPasswordReset", { username: rec.username });
+                    ctx.ui.message((res && res.message) ? res.message : `Password reset instructions dispatched for '${rec.username}'.`);
+                }
+            }
+            action(TerminateSessionsAction) {
+                caption = "Terminate Sessions";
+                icon = "LogOut";
+                selection = single;
+                onAction(rec, ctx) {
+                    if (!rec || !rec.username) throw new Error("Select a user.");
+                    ctx.call("AuthManager", "TerminateAllSessions", { username: rec.username });
+                    rec.activeSessionCount = 0;
+                    ctx.ui.message(`All sessions for '${rec.username}' terminated.`);
+                }
+            }
+        }
+
+        area(Navigation) {
+            action(ViewSessionsAction) {
+                caption = "Active Sessions";
+                icon = "Activity";
+                openPage = SessionList;
+                selection = single;
+                runPageLink {
+                    username = username;
+                }
+            }
+            action(ViewAuditLogAction) {
+                caption = "Security Audit Trail";
+                icon = "Shield";
+                openPage = SecurityAuditLogList;
+                selection = single;
+                runPageLink {
+                    username = username;
+                }
+            }
+            action(ViewUserRolesAction) {
+                caption = "Role Assignments";
+                icon = "Key";
+                openPage = UserRoleList;
+                selection = single;
+                runPageLink {
+                    username = username;
                 }
             }
         }
@@ -530,6 +1114,7 @@ page UserList for User {
 page UserCard for User {
     pageType = Card;
     caption = "User Profile";
+    instructionalText = "Create users via Users → Onboard User (invite / temp password). This card edits profile, status, and authorizations. Use Reset Password — do not set passwords on the card.";
 
     layout {
         area(Content) {
@@ -544,10 +1129,6 @@ page UserCard for User {
                 field(fullName) {
                     caption = "Full Name";
                 }
-                field(passwordHash) {
-                    caption = "Password";
-                    control = password;
-                }
                 field(phoneNumber) {
                     caption = "Phone Number";
                 }
@@ -557,27 +1138,46 @@ page UserCard for User {
                 field(status) {
                     caption = "Account Status";
                 }
-                field(isActive) {
-                    caption = "Active Indicator";
-                }
             }
 
             group(UserSecurityFastTab) {
                 caption = "Security and Compliance";
+                // Runtime-maintained telemetry — Additional so New User is not cluttered.
                 field(failedAttempts) {
                     caption = "Failed Login Attempts";
+                    editable = false;
+                    importance = Additional;
                 }
                 field(lockoutUntil) {
                     caption = "Lockout Expiration";
+                    editable = false;
+                    importance = Additional;
                 }
                 field(lastLoginAt) {
                     caption = "Last Login Timestamp";
+                    editable = false;
+                    importance = Additional;
                 }
                 field(passwordChangedAt) {
                     caption = "Password Last Changed";
+                    editable = false;
+                    importance = Additional;
                 }
                 field(activeSessionCount) {
                     caption = "Active Sessions Count";
+                    editable = false;
+                    importance = Additional;
+                }
+            }
+
+            group(UserCompanyAccessFastTab) {
+                caption = "Company & Role Authorizations";
+                // ListParts omit username — parent Card link fills it (avoids User lookup while typing a new name).
+                part(CompanyAccessPart; UserCompanyAccessSubform) {
+                    link { username = rec.username; }
+                }
+                part(UserRolesPart; UserRoleSubform) {
+                    link { username = rec.username; }
                 }
             }
         }
@@ -585,21 +1185,95 @@ page UserCard for User {
 
     actions {
         area(Processing) {
-            action(UnlockUserAction) {
-                caption = "Unlock Account";
-                icon = "Unlock";
-                promotes = true;
-                onAction(rec, ctx) {
-                    const res = ctx.call("AuthManager", "UnlockUser", { username: rec.username });
-                    ctx.ui.message("Account unlocked successfully.");
+            group(UserSecurityActions) {
+                caption = "Account Security";
+                action(UnlockUserAction) {
+                    caption = "Unlock Account";
+                    icon = "Unlock";
+                    showWhen = status == "LockedOut";
+                    onAction(rec, ctx) {
+                        const res = ctx.call("AuthManager", "UnlockUser", { username: rec.username });
+                        rec.status = "Active";
+                        rec.failedAttempts = 0;
+                        rec.lockoutUntil = null;
+                        ctx.ui.message(`Account '${rec.username}' unlocked successfully.`);
+                    }
+                }
+                action(LockUserAction) {
+                    caption = "Lock Account";
+                    icon = "Lock";
+                    showWhen = status == "Active";
+                    onAction(rec, ctx) {
+                        const res = ctx.call("AuthManager", "LockUser", { username: rec.username, reason: "Manually locked by administrator from User Card" });
+                        rec.status = "LockedOut";
+                        rec.activeSessionCount = 0;
+                        ctx.ui.message(`Account '${rec.username}' has been locked out.`);
+                    }
+                }
+                action(ResetPasswordAction) {
+                    caption = "Reset Password";
+                    icon = "Key";
+                    onAction(rec, ctx) {
+                        if (!rec || !rec.username) throw new Error("No user selected.");
+                        const res = ctx.call("AuthManager", "AdminResetPassword", { username: rec.username });
+                        rec.failedAttempts = 0;
+                        rec.lockoutUntil = null;
+                        rec.activeSessionCount = 0;
+                        rec.passwordChangedAt = new Date().toISOString();
+                        ctx.ui.message((res && res.message) ? res.message : `One-time password reset link issued for '${rec.username}'.`);
+                    }
+                }
+                action(DispatchResetAction) {
+                    caption = "Dispatch Reset Instructions";
+                    icon = "Mail";
+                    onAction(rec, ctx) {
+                        const res = ctx.call("AuthManager", "RequestPasswordReset", { username: rec.username });
+                        ctx.ui.message((res && res.message) ? res.message : `Password reset instructions dispatched for '${rec.username}'.`);
+                    }
+                }
+                action(TerminateSessionsAction) {
+                    caption = "Terminate All Sessions";
+                    icon = "LogOut";
+                    onAction(rec, ctx) {
+                        const res = ctx.call("AuthManager", "TerminateAllSessions", { username: rec.username });
+                        rec.activeSessionCount = 0;
+                        ctx.ui.message(`All active sessions terminated for '${rec.username}'.`);
+                    }
                 }
             }
-            action(ResetPasswordAction) {
-                caption = "Dispatch Password Reset";
-                icon = "Mail";
-                onAction(rec, ctx) {
-                    const res = ctx.call("AuthManager", "RequestPasswordReset", { username: rec.username });
-                    ctx.ui.message("Password reset instructions dispatched.");
+        }
+
+        area(Navigation) {
+            group(UserHistoryActions) {
+                caption = "Related Data";
+                action(ActiveSessionsAction) {
+                    caption = "Active Sessions";
+                    icon = "Activity";
+                    openPage = SessionList;
+                    runPageLink {
+                        username = username;
+                    }
+                }
+                action(AuditTrailAction) {
+                    caption = "Security Audit Trail";
+                    icon = "Shield";
+                    openPage = SecurityAuditLogList;
+                    runPageLink {
+                        username = username;
+                    }
+                }
+                action(RoleAssignmentsAction) {
+                    caption = "Role Assignments";
+                    icon = "Key";
+                    openPage = UserRoleList;
+                    runPageLink {
+                        username = username;
+                    }
+                }
+                action(EffectiveRightsAction) {
+                    caption = "Effective Rights Inspector";
+                    icon = "Scan";
+                    openPage = EffectiveRightsInspector;
                 }
             }
         }
@@ -607,7 +1281,8 @@ page UserCard for User {
 }
 
 page RoleList for Role {
-    pageType = List;
+    pageType = Worksheet;
+    cardPage = RoleCard;
     caption = "Security Roles";
 
     layout {
@@ -668,7 +1343,8 @@ page RoleCard for Role {
 }
 
 page UserGroupList for UserGroup {
-    pageType = List;
+    pageType = Worksheet;
+    cardPage = UserGroupCard;
     caption = "User Security Groups";
 
     layout {
@@ -726,7 +1402,7 @@ page UserGroupCard for UserGroup {
 }
 
 page UserRoleList for UserRole {
-    pageType = List;
+    pageType = Worksheet;
     caption = "User Role Mappings";
 
     layout {
@@ -740,6 +1416,75 @@ page UserRoleList for UserRole {
                 }
                 field(assignedBy) {
                     caption = "Assigned By";
+                    editable = false;
+                }
+            }
+        }
+    }
+}
+
+/// Embedded on UserCard — no Username column (parent link). Avoids TableRelation lookup while creating a user.
+page UserRoleSubform for UserRole {
+    pageType = ListPart;
+    caption = "Roles";
+
+    layout {
+        area(Content) {
+            repeater(UserRolesRepeater) {
+                field(roleCode) {
+                    caption = "Role Code";
+                }
+                field(assignedBy) {
+                    caption = "Assigned By";
+                    editable = false;
+                }
+            }
+        }
+    }
+}
+
+page UserCompanyAccessList for UserCompanyAccess {
+    pageType = Worksheet;
+    caption = "User Company Access";
+    editable = true;
+
+    layout {
+        area(Content) {
+            repeater(CompanyAccessRepeater) {
+                field(username) {
+                    caption = "User ID";
+                }
+                field(companyCode) {
+                    caption = "Company Code";
+                }
+                field(roleId) {
+                    caption = "Assigned Role";
+                }
+                field(isDefault) {
+                    caption = "Default Company";
+                }
+            }
+        }
+    }
+}
+
+/// Embedded on UserCard — username comes from the Card link, not a User lookup.
+page UserCompanyAccessSubform for UserCompanyAccess {
+    pageType = ListPart;
+    caption = "Company Access";
+    editable = true;
+
+    layout {
+        area(Content) {
+            repeater(CompanyAccessRepeater) {
+                field(companyCode) {
+                    caption = "Company Code";
+                }
+                field(roleId) {
+                    caption = "Assigned Role";
+                }
+                field(isDefault) {
+                    caption = "Default Company";
                 }
             }
         }
@@ -747,7 +1492,8 @@ page UserRoleList for UserRole {
 }
 
 page UserPersonalizationList for UserPersonalization {
-    pageType = List;
+    pageType = Worksheet;
+    cardPage = UserPersonalizationCard;
     caption = "User Personalizations";
 
     layout {
@@ -822,7 +1568,7 @@ page UserPersonalizationCard for UserPersonalization {
 }
 
 page UserSecuritySettingList for UserSecuritySetting {
-    pageType = List;
+    pageType = Worksheet;
     caption = "User Security Settings";
 
     layout {
@@ -848,5 +1594,91 @@ page UserSecuritySettingList for UserSecuritySetting {
                 }
             }
         }
+    }
+}
+
+// ----------------------------------------------------------------------------
+// 5. CODEUNIT: DataPrivacyManager (India DPDP 2023 Statutory Compliance)
+// ----------------------------------------------------------------------------
+
+codeunit DataPrivacyManager {
+    @businessEvent
+    onPersonalDataExported(username: String, exportedBy: String) {}
+
+    @businessEvent
+    onPersonalDataErased(username: String, reason: String, erasedBy: String) {}
+
+    GetDataPrincipalSummary(username: String) {
+        const u = (rec && rec.username !== undefined) ? rec.username : username;
+        if (!u) throw new Error("Username is required to retrieve data principal summary.");
+        const cleanUser = String(u).trim();
+
+        const userRec = User.get(cleanUser);
+        if (!userRec) {
+            throw new Error(`Data principal '${cleanUser}' not found.`);
+        }
+
+        // Section 11 DPDP Act 2023: Right to Access Summary of Personal Data
+        return {
+            username: userRec.username,
+            fullName: userRec.fullName || "",
+            email: userRec.email || "",
+            phoneNumber: userRec.phoneNumber || "",
+            status: userRec.status,
+            userType: userRec.userType,
+            dpdpComplianceStatus: "Protected",
+            retentionPolicy: "Statutory 7 Years",
+            purposeLimitation: "Enterprise ERP Access & Audit Integrity"
+        };
+    }
+
+    ErasePersonalData(username: String, reason: String, erasedBy: String) {
+        const u = (rec && rec.username !== undefined) ? rec.username : username;
+        const r = (rec && rec.reason !== undefined) ? rec.reason : (reason || "Data principal erasure request");
+        const by = (rec && rec.erasedBy !== undefined) ? rec.erasedBy : (erasedBy || "privacy_officer");
+
+        if (!u) throw new Error("Username is required for personal data erasure.");
+        const cleanUser = String(u).trim();
+        const userRec = User.get(cleanUser);
+        if (!userRec) {
+            throw new Error(`Data principal '${cleanUser}' not found.`);
+        }
+
+        const anonymizedTag = `[REDACTED_DPDP_${cleanUser}]`;
+
+        // Section 12 DPDP Act 2023: Right to Erasure / Anonymization
+        User.update(cleanUser, {
+            fullName: anonymizedTag,
+            phoneNumber: "",
+            email: `${cleanUser}@anonymized.dpdp.local`,
+            status: "Inactive"
+        });
+
+        // Terminate any active sessions for this data principal
+        try {
+            if (typeof UserSession !== "undefined" && UserSession) {
+                UserSession.updateMany(
+                    { sessionState: "Revoked" },
+                    { username: cleanUser, sessionState: "Active" }
+                );
+            }
+        } catch (e) {
+            // Non-fatal if session table is not in this schema scope
+        }
+
+        // Record statutory privileged audit trail in same transaction (C05)
+        SecurityAuditLog.insert({
+            username: cleanUser,
+            action: "AccountLocked",
+            details: `DPDP 2023 Personal Data Erasure executed by ${by}. Reason: ${r}`,
+            isSuccess: true
+        });
+
+        return {
+            success: true,
+            username: cleanUser,
+            erased: true,
+            status: "Anonymized"
+        };
     }
 }

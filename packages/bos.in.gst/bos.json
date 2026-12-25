@@ -1,0 +1,8 @@
+{
+  "package_id": "bos.in.gst",
+  "name": "BOS India GST Foundations",
+  "version": "0.1.0",
+  "publisher": "BOS Core Architecture Team",
+  "description": "India GSTIN / place-of-supply gates for production-IN tenant mode (S9/S10). Wire to Company.taxRegistrationNo.",
+  "dependencies": ["bos.core"]
+}

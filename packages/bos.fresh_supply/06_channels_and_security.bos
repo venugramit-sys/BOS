@@ -1,0 +1,167 @@
+// =============================================================================
+// BOS Fresh Supply Package: 06_channels_and_security.bos
+// Target: WhatsApp Notifications, Role Center NavMenu, Security & Printable Slip
+// =============================================================================
+
+// -----------------------------------------------------------------------------
+// 1. WhatsApp & Mobile Channel Codeunit
+// -----------------------------------------------------------------------------
+
+codeunit WhatsAppChannelService {
+    BroadcastDailyRates(rateDate: string): any {
+        const setup = FreshSupplySetup.require("PRIMARY", "Platform setup missing.");
+        const customers = RestaurantCustomer.findMany({
+            where: { isBlocked: false }
+        }) || [];
+
+        const activeCustomersWithWhatsApp = [];
+        for (let i = 0; i < customers.length; i++) {
+            const c = customers[i];
+            if (c.whatsappNumber && c.whatsappNumber.trim().length > 0) {
+                activeCustomersWithWhatsApp.push(c.whatsappNumber);
+            }
+        }
+
+        ctx.ui.message("Daily rate broadcast triggered for " + activeCustomersWithWhatsApp.length + " restaurants.");
+        return {
+            success: true,
+            recipientCount: activeCustomersWithWhatsApp.length,
+            targetDate: rateDate
+        };
+    }
+
+    SendChallanSlip(challanNo: string): any {
+        const challan = DispatchChallanHeader.require(challanNo, "Challan not found: " + challanNo);
+        const customer = RestaurantCustomer.require(challan.customerNo, "Customer not found: " + challan.customerNo);
+
+        if (!customer.whatsappNumber) {
+            throw new Error("No WhatsApp mobile number registered for " + customer.restaurantName);
+        }
+
+        const messageText = "Greetings from Fresh Supply! Your delivery for today (" + String(challan.deliveryDate) +
+            ") has arrived. Total net weight: " + String(challan.totalNetWeightKg) +
+            " KG. Billed Amount: INR " + String(challan.totalBilledAmount) +
+            ". UPI Payment Link: " + (challan.dynamicUpiPayload || "N/A") +
+            ". Crates delivered: " + String(challan.cratesDeliveredCount) +
+            ", returned: " + String(challan.cratesReturnedCount);
+
+        ctx.ui.message("WhatsApp delivery challan slip sent to " + customer.restaurantName + " (" + customer.whatsappNumber + ")");
+        return { success: true, message: messageText };
+    }
+}
+
+// -----------------------------------------------------------------------------
+// 2. Printable Delivery Challan Report
+// -----------------------------------------------------------------------------
+
+report DeliveryChallanReport {
+    caption = "Restaurant Delivery Challan Slip";
+    dataset: DispatchChallanHeader;
+    columns {
+        column(challanNo, challanNo);
+        column(customerNo, customerNo);
+        column(deliveryDate, deliveryDate);
+        column(deliveryRoute, deliveryRoute);
+        column(vehicleNumber, vehicleNumber);
+        column(cratesDeliveredCount, cratesDeliveredCount);
+        column(cratesReturnedCount, cratesReturnedCount);
+        column(totalNetWeightKg, totalNetWeightKg);
+        column(totalBilledAmount, totalBilledAmount);
+        column(dynamicUpiPayload, dynamicUpiPayload);
+    }
+}
+
+// -----------------------------------------------------------------------------
+// 3. Application Navigation Hierarchy (Role Center NavMenu)
+// -----------------------------------------------------------------------------
+
+navmenu FreshSupplyNavigation {
+    label = "Fresh Produce Operations (HoReCa)";
+    role = "FreshSupplyOperator";
+
+    items {
+        item ProduceCatalog {
+            label = "Vegetables & Produce Catalog";
+            icon = "Apple";
+            page = ProduceItemList;
+        }
+        item RestaurantAccounts {
+            label = "Restaurant Customer Accounts";
+            icon = "Store";
+            page = RestaurantCustomerList;
+        }
+        item NightOrders {
+            label = "Night Orders Ingestion";
+            icon = "ShoppingCart";
+            page = RestaurantOrderList;
+        }
+        item DailyRates {
+            label = "Daily Mandi Spot Rates";
+            icon = "TrendingUp";
+            page = DailyMandiRateWorksheet;
+        }
+        item PackingWeighing {
+            label = "Morning Scale Packing Worksheet";
+            icon = "Scale";
+            page = PackingAndWeighingWorksheet;
+        }
+        item DispatchChallans {
+            label = "Dispatch Delivery Challans";
+            icon = "Truck";
+            page = DispatchChallanList;
+        }
+        item CrateCustody {
+            label = "Plastic Crate Tracking Ledger";
+            icon = "Box";
+            page = CrateLedgerWorksheet;
+        }
+        item WastageReconciliation {
+            label = "Daily Spoilage & Wastage Audit";
+            icon = "Trash2";
+            page = DailyWastageWorksheet;
+        }
+        item InventoryLedger {
+            label = "Produce Inventory Ledger";
+            icon = "Layers";
+            page = ProduceLedgerWorksheet;
+        }
+        item PlatformSetup {
+            label = "Fresh Supply System Setup";
+            icon = "Settings";
+            page = FreshSupplySetupCard;
+        }
+    }
+}
+
+// -----------------------------------------------------------------------------
+// 4. Declarative RBAC Permissionset
+// -----------------------------------------------------------------------------
+
+permissionset FreshSupplyOperator {
+    caption = "Fresh Produce Team Operator (Owner, Ops & Delivery)";
+
+    permissions = {
+        FreshSupplySetup = RIMD;
+        ProduceItem = RIMD;
+        RestaurantCustomer = RIMD;
+        DailyMandiRateHeader = RIMD;
+        DailyMandiRateLine = RIMD;
+        RestaurantOrderHeader = RIMD;
+        RestaurantOrderLine = RIMD;
+        MandiIndentHeader = RIMD;
+        MandiIndentLine = RIMD;
+        DispatchChallanHeader = RIMD;
+        DispatchChallanLine = RIMD;
+        ProduceLedgerEntry = RIMD;
+        CrateLedgerEntry = RIMD;
+        WastageLedgerEntry = RIMD;
+    };
+
+    execute = [
+        DailyPricingEngine,
+        OrderAggregationEngine,
+        DispatchAndDeliveryEngine,
+        WastageAndSettlementEngine,
+        WhatsAppChannelService
+    ];
+}

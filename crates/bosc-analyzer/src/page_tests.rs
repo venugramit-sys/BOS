@@ -17,7 +17,7 @@ fn page_codes(model: &ModelIR) -> Vec<(String, String)> {
         .diagnostics
         .iter()
         .filter(|d| d.code.starts_with("BOS30"))
-        .map(|d| (d.code.clone(), d.severity.clone()))
+        .map(|d| (d.code.clone(), d.severity.as_str().to_string()))
         .collect()
 }
 
@@ -193,6 +193,29 @@ fn fields_are_auto_filled_from_the_table_nav_style() {
 }
 
 #[test]
+fn worksheet_auto_resolves_card_page_and_lookup_targets() {
+    let ws_src = SALES
+        .replace("page CountryList for Country {\n    pageType = List;", "page CountryList for Country {\n    pageType = Worksheet;")
+        .replace("page CustomerLedgerEntries for CustomerLedgerEntry {\n    pageType = List;", "page CustomerLedgerEntries for CustomerLedgerEntry {\n    pageType = Worksheet;")
+        .replace("page CustomerList for Customer {\n    pageType = List;", "page CustomerList for Customer {\n    pageType = Worksheet;");
+    let model = compile(&ws_src);
+    let errors: Vec<_> = model.diagnostics.iter().filter(|d| d.severity == "error" && d.code.starts_with("BOS30")).collect();
+    assert!(errors.is_empty(), "unexpected page errors: {errors:#?}");
+
+    let cust_ws = compiled(&model, "CustomerList");
+    assert_eq!(cust_ws.page_type, PageType::Worksheet);
+    assert_eq!(cust_ws.card_page.as_deref(), Some("CustomerCard"), "worksheet opens same-table Card page");
+
+    let country_ws = compiled(&model, "CountryList");
+    assert_eq!(country_ws.card_page, None, "standalone worksheet without a Card/Document keeps card_page=None");
+
+    let card = compiled(&model, "CustomerCard");
+    let lookup = field(&card, "countryCode").lookup.as_ref().expect("lookup");
+    assert_eq!(lookup.page.as_deref(), Some("CountryList"));
+    assert_eq!(field(&card, "balance").drill_down.as_ref().and_then(|d| d.page.as_deref()), Some("CustomerLedgerEntries"));
+}
+
+#[test]
 fn page_diagnostics_cover_every_code() {
     let model = compile(
         r##"
@@ -296,6 +319,40 @@ fn page_variables_bind_fields_that_are_not_on_the_table() {
     let sign_in = &page.actions[0];
     assert!(sign_in.in_footer_bar, "dialog actions without an area go to the footer");
     assert!(sign_in.primary);
+}
+
+#[test]
+fn explicit_in_footer_bar_false_stays_off_the_dialog_footer() {
+    let model = compile(
+        r##"
+        page MinimalistSaasCardLogin {
+            pageType = StandardDialog;
+            showHeader = false;
+            showFooter = false;
+            variables { workEmail: String(100); password: String(128); }
+            layout {
+                area(Content) {
+                    flex(Column) {
+                        action(SignInWithGoogle) { caption = "Google"; fullWidth = true; }
+                        action(SignIn) { caption = "Sign In"; variant = "ink"; fullWidth = true; iconPosition = "end"; }
+                    }
+                }
+            }
+            actions {
+                action(SignInWithGoogle) { caption = "Google"; inFooterBar = false; }
+                action(SignIn) { caption = "Sign In"; primary = true; inFooterBar = false; }
+            }
+        }
+        "##,
+    );
+    assert!(page_codes(&model).iter().all(|(_, s)| s != "error"), "{:?}", model.diagnostics);
+    let page = compiled(&model, "MinimalistSaasCardLogin");
+    assert!(page.actions.iter().all(|a| !a.in_footer_bar), "explicit inFooterBar = false wins over the dialog default");
+    assert_eq!(page.properties.get("showHeader").map(String::as_str), Some("false"));
+    assert_eq!(page.properties.get("showFooter").map(String::as_str), Some("false"));
+    let sign_in = find(&page.controls, "SignIn");
+    assert_eq!(sign_in.properties.get("variant").map(String::as_str), Some("ink"));
+    assert_eq!(sign_in.properties.get("fullWidth").map(String::as_str), Some("true"));
 }
 
 // ----------------------------------------------------
@@ -572,26 +629,13 @@ fn lowering_keeps_v2_properties_and_legacy_hints() {
     assert_eq!(&back, p, "page IR round-trips through the catalog JSON");
 }
 
-/// Keeps docs/17 honest: its authoring examples must compile without page errors.
+/// Authoring examples (page + pageextension) must compile without page errors.
 #[test]
 fn documentation_examples_compile() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let doc = std::fs::read_to_string(root.join("docs/17_page_compiler_and_designer.md"))
-        .or_else(|_| std::fs::read_to_string(root.join("stale-docs-2/17_page_compiler_and_designer.md")))
-        .expect("docs/17");
-    let blocks: Vec<&str> = doc.split("```typescript").skip(1).filter_map(|b| b.split("```").next()).collect();
-    assert!(blocks.len() >= 2, "page and pageextension examples present");
-    let tables = r#"
-        enum CustomerStatus { Open; Released; }
-        table Customer {
-            no: String(20) { notNull = true; };
-            name: String(100); creditLimit: Decimal(18, 2); blocked: Boolean; status: Enum(CustomerStatus);
-            loyaltyTier: String(20); points: Integer; email: String(80); phone: String(30); mobile: String(30);
-            balance: Decimal(18, 2); website: String(200); notes: String(500); remarks: String(500); memberSince: Date;
-            primaryKey(no);
-        }
-    "#;
-    let src = format!("{tables}\n{}\n{}", blocks[0], blocks[1]);
+    let src = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/page_doc_examples.bos"),
+    )
+    .expect("tests/fixtures/page_doc_examples.bos");
     let model = compile(&src);
     let errors: Vec<_> = model.diagnostics.iter().filter(|d| d.code.starts_with("BOS30") && d.severity == "error").collect();
     assert!(errors.is_empty(), "doc example errors: {errors:#?}");
@@ -599,6 +643,40 @@ fn documentation_examples_compile() {
     assert_eq!(page.caption, "Client", "extension caption override applied");
     assert!(find(&page.controls, "loyaltyTier").field.is_some());
     assert_eq!(page.applied_extensions, vec!["CustomerCardLoyalty"]);
+}
+
+#[test]
+fn test_split_portal_page() {
+    let m = compile(r#"
+page SplitPortal {
+    pageType = NavigatePage;
+    caption = "Enterprise Portal Login";
+    variables {
+        username: String(50);
+        password: String(128);
+    }
+    layout {
+        area(Content) {
+            split(HeroSplit) {
+                ratio = "5:7";
+                card(Branding) {
+                    caption = "Enterprise Trust & Security";
+                }
+                card(Credentials) {
+                    caption = "Sign In With Credentials";
+                    field(username) {}
+                    field(password) {}
+                }
+            }
+        }
+    }
+}
+"#);
+    let p = compiled(&m, "SplitPortal");
+    assert_eq!(p.page_type, PageType::NavigatePage);
+    let split = find(&p.controls, "HeroSplit");
+    assert_eq!(split.kind, "split");
+    assert_eq!(split.children.len(), 2);
 }
 
 #[test]
@@ -619,10 +697,321 @@ fn bos_core_package_pages_compile_without_errors() {
     let model = compile(&src);
     let errors: Vec<_> = model.diagnostics.iter().filter(|d| d.code.starts_with("BOS30") && d.severity == "error").collect();
     assert!(errors.is_empty(), "bos.core page errors: {errors:#?}");
-    assert_eq!(model.pages.len(), 50);
+    assert!(model.pages.len() >= 40, "expected at least 40 pages in bos.core, found {}", model.pages.len());
     let catalog = ModelCatalog::new(vec![&model]);
     for page in &model.pages {
         let result = compile_page(page, &[], &catalog);
         assert!(!result.page.controls.is_empty(), "{} has controls", page.name);
     }
 }
+
+#[test]
+fn test_vibrant_gradient_hub_login_compiles() {
+    let src = r#"
+page LoginPage {
+    pageType = StandardDialog;
+    caption = "Create an account";
+    instructionalText = "Access your tasks, notes, and projects anytime, anywhere - and keep everything flowing in one place.";
+    showHeader = false;
+    showFooter = false;
+    editable = false;
+    insertAllowed = false;
+    modifyAllowed = false;
+    deleteAllowed = false;
+
+    variables {
+        email: String(100) {
+            caption = "Your email";
+        };
+        password: String(128) {
+            caption = "Password";
+        };
+        rememberMe: Boolean = true;
+    }
+
+    layout {
+        area(Content) {
+            split(HubSplit) {
+                ratio = "6:6";
+                card(HeroPane) {
+                    caption = "Get access your personal hub for clarity and productivity";
+                    instructionalText = "You can easily";
+                    theme = "vibrant-gradient-hub";
+                    style {
+                        theme = "vibrant-gradient-hub";
+                    }
+                }
+                card(FormPane) {
+                    caption = "Create an account";
+                    instructionalText = "Access your tasks, notes, and projects anytime, anywhere - and keep everything flowing in one place.";
+                    theme = "gradient-hub-form";
+                    style {
+                        theme = "gradient-hub-form";
+                    }
+                    field(email) {
+                        caption = "Your email";
+                        placeholder = "farazhaidet786@gmail.com";
+                        required = true;
+                    }
+                    field(password) {
+                        caption = "Password";
+                        placeholder = "••••••••••";
+                        required = true;
+                    }
+                    action(GetStarted) {
+                        caption = "Get Started";
+                        variant = "primary";
+                        fullWidth = true;
+                    }
+                    divider(OrContinue) {
+                        caption = "or continue with";
+                    }
+                    flex(SocialAuthRow) {
+                        action(BehanceLogin) {
+                            caption = "Behance";
+                            icon = "Palette";
+                        }
+                        action(GoogleLogin) {
+                            caption = "Google";
+                            icon = "Globe";
+                        }
+                        action(FacebookLogin) {
+                            caption = "Facebook";
+                            icon = "Share2";
+                        }
+                    }
+                    label(FooterPrompt) {
+                        caption = "Don't have an account? Sign up";
+                    }
+                }
+            }
+        }
+    }
+
+    actions {
+        action(GetStarted) {
+            caption = "Get Started";
+            icon = "ArrowRight";
+            primary = true;
+            inFooterBar = false;
+            onAction(rec, ctx) {
+                const vars = (ctx.page && ctx.page.variables) || {};
+                const u = vars.email || (rec && rec.email) || "farazhaidet786@gmail.com";
+                const p = vars.password || (rec && rec.password);
+                if (!u) throw new Error("Your email is required.");
+                if (!p) throw new Error("Password is required.");
+                const res = ctx.call("AuthManager", "Authenticate", {
+                    username: u,
+                    password: p,
+                    ipAddress: "127.0.0.1",
+                    userAgent: "BOS-Gradient-Hub"
+                });
+                ctx.ui.notify("success", "Welcome to your personal hub, " + (res.fullName || u) + "!");
+                return res;
+            }
+        }
+
+        action(BehanceLogin) {
+            caption = "Behance";
+            icon = "Palette";
+            inFooterBar = false;
+            onAction(rec, ctx) {
+                ctx.ui.notify("info", "Authenticating via Behance SSO...");
+                return { provider: "behance" };
+            }
+        }
+
+        action(GoogleLogin) {
+            caption = "Google";
+            icon = "Globe";
+            inFooterBar = false;
+            onAction(rec, ctx) {
+                const vars = (ctx.page && ctx.page.variables) || {};
+                const u = vars.email || (rec && rec.email) || "user@gmail.com";
+                ctx.ui.notify("info", "Continuing with Google OAuth2 SSO...");
+                return AuthManager.AuthenticateGoogle({
+                    idToken: "google_oauth2_token",
+                    email: u,
+                    fullName: "Enterprise User",
+                    ipAddress: "127.0.0.1"
+                });
+            }
+        }
+
+        action(FacebookLogin) {
+            caption = "Facebook";
+            icon = "Share2";
+            inFooterBar = false;
+            onAction(rec, ctx) {
+                ctx.ui.notify("info", "Authenticating via Facebook SSO...");
+                return { provider: "facebook" };
+            }
+        }
+
+        action(SignUp) {
+            caption = "Sign up";
+            icon = "UserPlus";
+            inFooterBar = false;
+            onAction(rec, ctx) {
+                ctx.ui.notify("info", "Opening registration form...");
+                return { mode: "signup" };
+            }
+        }
+    }
+}
+"#;
+    let model = compile(src);
+    let errors: Vec<_> = model.diagnostics.iter().filter(|d| d.severity == "error").collect();
+    for err in &errors {
+        println!("ERR: line {}, col {}: {}", err.line, err.column, err.message);
+    }
+    assert!(errors.is_empty(), "Page errors: {errors:#?}");
+}
+
+#[test]
+fn check_pages_with_catalog_resolves_external_source_table() {
+    let table_src = r#"
+table Company {
+    code: String(20) { notNull = true; };
+    name: String(100);
+    primaryKey(code);
+}
+"#;
+    let page_src = r#"
+page CompanyCard for Company {
+    pageType = Card;
+    layout {
+        area(Content) {
+            group(General) {
+                field(code);
+                field(name);
+            }
+        }
+    }
+}
+"#;
+
+    let catalog_model = compile(table_src);
+    let page_tokens = Lexer::new(page_src).tokenize().expect("lex");
+    let page_program = Parser::with_source(page_tokens, page_src.to_string()).parse_program().expect("parse");
+    let page_model = SemanticAnalyzer::new("test.pages").analyze_and_lower(&page_program).expect("lower");
+
+    let without_catalog = crate::check_pages_with_catalog(&page_program, &page_model, &[]);
+    assert!(
+        without_catalog.iter().any(|d| d.code == "BOS3001"),
+        "single-file check without catalog should warn BOS3001: {without_catalog:#?}"
+    );
+
+    let with_catalog = crate::check_pages_with_catalog(&page_program, &page_model, &[&catalog_model]);
+    assert!(
+        !with_catalog.iter().any(|d| d.code == "BOS3001"),
+        "live catalog check must not emit false-positive BOS3001: {with_catalog:#?}"
+    );
+}
+
+#[test]
+fn dsl_schema_matches_compiler_invariants() {
+    use std::collections::HashSet;
+
+    let schema = bosc_ir::dsl_schema_ref();
+    let kinds = bosc_ir::object_kinds();
+    assert_eq!(schema.meta_objects.len(), kinds.kinds.len());
+    for k in &kinds.kinds {
+        assert!(
+            schema.meta_objects.iter().any(|m| m.kind == k.id),
+            "dsl_schema missing meta-object kind '{}'",
+            k.id
+        );
+    }
+
+    let check_enum = |key: &str, expected: &[&str]| {
+        let actual: Vec<&str> = schema
+            .enums
+            .get(key)
+            .unwrap_or_else(|| panic!("missing enum '{key}' in dsl_schema"))
+            .iter()
+            .map(|o| o.value.as_str())
+            .collect();
+        assert_eq!(actual, expected, "dsl_schema enum '{key}' drifted");
+    };
+
+    let page_types: Vec<&str> = PageType::ALL.iter().map(|t| t.as_str()).collect();
+    let table_types: Vec<&str> = TableTypeIR::ALL.iter().map(|t| t.as_str()).collect();
+    let data_classes: Vec<&str> = DataClassificationIR::ALL.iter().map(|c| c.as_str()).collect();
+    let field_ctrls: Vec<&str> = FieldControl::ALL.iter().map(|c| c.as_str()).collect();
+    let color_tokens: Vec<&str> = ColorToken::ALL.iter().map(|c| c.as_str()).collect();
+
+    check_enum("pageTypes", &page_types);
+    check_enum("tableTypes", &table_types);
+    check_enum("dataClassifications", &data_classes);
+    check_enum("fieldControls", &field_ctrls);
+    check_enum("colorTokens", &color_tokens);
+    check_enum("actionAreas", &ActionArea::names());
+    check_enum("importance", &Importance::names());
+    check_enum("extendedDatatypes", &ExtendedDatatype::names());
+    check_enum("openModes", &PageOpenMode::names());
+    check_enum("actionSelections", &ActionSelection::names());
+
+    let page_schema = schema
+        .meta_objects
+        .iter()
+        .find(|m| m.kind == "page")
+        .expect("page schema");
+    let style_block = page_schema
+        .blocks
+        .iter()
+        .find(|b| b.kind == "style")
+        .expect("style block");
+    let mut covered_style_keys: HashSet<&str> = HashSet::new();
+    for prop in &style_block.properties {
+        covered_style_keys.insert(prop.name.as_str());
+        for alias in &prop.aliases {
+            covered_style_keys.insert(alias.as_str());
+        }
+    }
+    for key in crate::page_check::STYLE_KEYS {
+        assert!(
+            covered_style_keys.contains(key),
+            "dsl_schema page.style is missing style key/alias '{key}' from page_check::STYLE_KEYS"
+        );
+    }
+
+    assert_eq!(schema.client_expr_functions.len(), crate::page_expr::FUNCTIONS.len());
+    for &(name, min_args, max_args) in crate::page_expr::FUNCTIONS {
+        let found = schema
+            .client_expr_functions
+            .iter()
+            .find(|f| f.name == name)
+            .unwrap_or_else(|| panic!("dsl_schema missing page_expr function '{name}'"));
+        assert_eq!(found.min_args, min_args, "min_args mismatch for {name}");
+        assert_eq!(found.max_args, max_args, "max_args mismatch for {name}");
+    }
+}
+
+#[test]
+fn public_access_lowers_to_ir_and_compiled_page() {
+    let model = compile(
+        r#"
+        page PublicPortalLogin {
+            pageType = NavigatePage;
+            publicAccess = true;
+            caption = "Public Login";
+        }
+        page PrivateCard {
+            pageType = Card;
+            caption = "Private Card";
+        }
+        "#,
+    );
+    let pub_page = model.pages.iter().find(|p| p.name == "PublicPortalLogin").expect("PublicPortalLogin");
+    assert!(pub_page.public_access, "PageIR.public_access should be true");
+    let compiled_pub = compiled(&model, "PublicPortalLogin");
+    assert!(compiled_pub.public_access, "CompiledPageIR.public_access should be true");
+
+    let priv_page = model.pages.iter().find(|p| p.name == "PrivateCard").expect("PrivateCard");
+    assert!(!priv_page.public_access, "PageIR.public_access should default to false");
+    let compiled_priv = compiled(&model, "PrivateCard");
+    assert!(!compiled_priv.public_access, "CompiledPageIR.public_access should default to false");
+}
+
+

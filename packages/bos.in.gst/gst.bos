@@ -1,0 +1,141 @@
+// ============================================================================
+// bos.in.gst — India GST onboarding gates for production tenant mode
+// ============================================================================
+
+table IndiaGstSetup {
+    caption = "India GST Setup";
+    tableType = Setup;
+    dataPerCompany = true;
+
+    primaryKeyCode: String(10) {
+        caption = "Primary Key";
+        notNull = true;
+    };
+    enableLiveGst: Boolean {
+        caption = "Enable Live GST Posting";
+        default = false;
+    };
+    requireGstinOnCompany: Boolean {
+        caption = "Require GSTIN on Company";
+        default = true;
+    };
+    defaultPlaceOfSupplyState: String(10) {
+        caption = "Default Place of Supply State";
+    };
+    eInvoiceEnabled: Boolean {
+        caption = "E-Invoice Enabled";
+        default = false;
+    };
+
+    primaryKey(primaryKeyCode);
+}
+
+page IndiaGstSetupCard for IndiaGstSetup {
+    pageType = Card;
+    caption = "India GST Setup";
+    insertAllowed = false;
+    deleteAllowed = false;
+
+    layout {
+        area(Content) {
+            group(General) {
+                caption = "General";
+                field(enableLiveGst) { }
+                field(requireGstinOnCompany) { }
+                field(defaultPlaceOfSupplyState) { }
+            }
+            group(Policies) {
+                caption = "Policies";
+                field(eInvoiceEnabled) { }
+            }
+            group(Defaults) {
+                caption = "Defaults";
+            }
+            group(Numbering) {
+                caption = "Numbering";
+            }
+        }
+    }
+}
+
+codeunit IndiaGstManager {
+    AssertCompanyGstin(companyCode: String) {
+        const code = String((rec && rec.companyCode !== undefined) ? rec.companyCode : companyCode || "").trim().toUpperCase();
+        if (!code) throw new Error("companyCode is required.");
+        const setup = IndiaGstSetup.get("PRIMARY") || { requireGstinOnCompany: true, enableLiveGst: false };
+        const company = Company.get(code);
+        if (!company) throw new Error(`Company '${code}' not found.`);
+        if (String(company.countryCode || "").toUpperCase() !== "IN") {
+            return { ok: true, skipped: true };
+        }
+        const gstin = String(company.taxRegistrationNo || "").trim();
+        if (setup.requireGstinOnCompany && gstin.length !== 15) {
+            throw new Error("GSTIN_REQUIRED: India production companies need a 15-character GSTIN on Company before live GST posting.");
+        }
+        const tenantRows = Tenant.find({ isActive: true }) || [];
+        const mode = tenantRows.length > 0 ? String(tenantRows[0].tenantMode || "") : "";
+        if (mode === "Sandbox" || mode === "Demo") {
+            if (setup.enableLiveGst) {
+                throw new Error("LIVE_GST_BLOCKED: Sandbox/Demo tenants cannot enable live GST posting.");
+            }
+        }
+        if (mode === "Production" && !company.taxRegistrationNo && setup.requireGstinOnCompany) {
+            throw new Error("GSTIN_REQUIRED: Set Company.taxRegistrationNo (GSTIN) for production India companies.");
+        }
+        return { ok: true, gstin };
+    }
+
+    CompleteGstOnboarding() {
+        ctx.call("IndiaGstManager", "AssertCompanyGstin", {
+            companyCode: (ctx.companyId && String(ctx.companyId)) || ""
+        });
+        try {
+            ctx.call("OnboardingManager", "RecordActivation", {
+                eventCode: "india_gst_setup_complete",
+                detail: "GSTIN gate passed"
+            });
+        } catch (_e) {}
+        return { ok: true };
+    }
+}
+
+page IndiaGstOnboarding {
+    pageType = NavigatePage;
+    caption = "India GST Onboarding";
+    instructionalText = "Confirm GSTIN and place-of-supply before production India go-live. Soft-skip on Demo/Sandbox.";
+    editable = true;
+
+    variables {
+        companyCode: String(30) { caption = "Company Code"; };
+        placeOfSupplyState: String(10) { caption = "Place of Supply State"; };
+    }
+
+    layout {
+        area(Content) {
+            field(companyCode) { required = true; }
+            field(placeOfSupplyState) { }
+        }
+    }
+
+    actions {
+        action(ValidateGstin) {
+            caption = "Validate GSTIN Gate";
+            icon = "ShieldCheck";
+            primary = true;
+            inFooterBar = true;
+            onAction(rec, ctx) {
+                const vars = (ctx.page && ctx.page.variables) || {};
+                if (vars.placeOfSupplyState) {
+                    IndiaGstSetup.update("PRIMARY", {
+                        defaultPlaceOfSupplyState: String(vars.placeOfSupplyState).trim().toUpperCase()
+                    });
+                }
+                const res = ctx.call("IndiaGstManager", "AssertCompanyGstin", {
+                    companyCode: vars.companyCode
+                });
+                ctx.ui.notify("success", "GSTIN gate passed.");
+                return res;
+            }
+        }
+    }
+}

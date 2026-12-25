@@ -4,7 +4,7 @@
     Menu as MenubarMenu,
     Trigger as MenubarTrigger,
     Content as MenubarContent
-  } from "$lib/components/ui/menubar/index.js";
+  } from "./primitives/index.js";
   import MenuItem from "./MenuItem.svelte";
   import { cn } from "$lib/utils.js";
   import { resolveSurface } from "../theme/index.js";

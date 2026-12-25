@@ -1,0 +1,1069 @@
+// ============================================================================
+// BOS Core Mega-Package: Feature 11 - Core Enterprise Platform Reports
+// Administrative, Security, Audit Trail, Number Series & Dimension Reports
+// ============================================================================
+
+// ----------------------------------------------------------------------------
+// 1. REPORT: UserSecurityAuditReport
+// Compliance & Access audit: user master, assigned roles, status, and login audit
+// ----------------------------------------------------------------------------
+
+report UserSecurityAuditReport for User {
+    caption: "User Security & Access Audit";
+    usageCategory: Administration;
+    defaultLayout: "UserSecurityPDF";
+    processingOnly: false;
+
+    parameters {
+        includeInactive: Boolean [caption: "Include Inactive Users", default: false, required: false];
+        showRoleDetails: Boolean [caption: "Show Assigned Roles", default: true, required: false];
+    }
+
+    dataset {
+        datasource CompanyInfo from table Company {
+            column(company_name; name) {}
+            column(company_code; code) {}
+        }
+
+        dataitem UserRec from table User {
+            sorting: username asc;
+            requestFilterFields: username, status, userType;
+            column(username; username) { includeCaption: true; }
+            column(full_name; fullName) { includeCaption: true; }
+            column(email; email) { includeCaption: true; }
+            column(user_type; userType) { includeCaption: true; }
+            column(status; status) { includeCaption: true; }
+            column(failed_attempts; failedAttempts) {}
+            column(last_login; lastLoginAt) {}
+            column(is_active; isActive) {}
+
+            dataitem RoleAssignment from table UserRole {
+                link: username = field(UserRec.username);
+                column(role_code; roleCode) { includeCaption: true; }
+                column(assigned_by; assignedBy) {}
+            }
+        }
+    }
+
+    requestpage {
+        saveValues: true;
+        layout {
+            area(Content) {
+                group(Options) {
+                    field(includeInactive; "Include Inactive Users") {}
+                    field(showRoleDetails; "Show Assigned Roles") {}
+                }
+            }
+        }
+    }
+
+    rendering {
+        layout(UserSecurityPDF) {
+            type: BosLayout;
+            caption: "User Security & Access Audit (PDF)";
+            bands {
+                pageHeader(height: "26mm") {
+                    label(LblReportTitle) {
+                        x: "10mm";
+                        y: "4mm";
+                        width: "120mm";
+                        height: "7mm";
+                        caption: "User Security & Access Audit";
+                        fontSize: "14pt";
+                        fontWeight: "bold";
+                    }
+                    textbox(TxtCompanyName) {
+                        x: "145mm";
+                        y: "4mm";
+                        width: "55mm";
+                        height: "5mm";
+                        sourceExpr: "=CompanyInfo.company_name";
+                        fontSize: "9pt";
+                        textAlign: "right";
+                    }
+                    label(Hdr_username) {
+                        x: "10mm";
+                        y: "17mm";
+                        width: "35mm";
+                        height: "5mm";
+                        caption: "Username";
+                        fontSize: "9pt";
+                        fontWeight: "bold";
+                    }
+                    label(Hdr_full_name) {
+                        x: "48mm";
+                        y: "17mm";
+                        width: "45mm";
+                        height: "5mm";
+                        caption: "Full Name";
+                        fontSize: "9pt";
+                        fontWeight: "bold";
+                    }
+                    label(Hdr_email) {
+                        x: "96mm";
+                        y: "17mm";
+                        width: "50mm";
+                        height: "5mm";
+                        caption: "Email";
+                        fontSize: "9pt";
+                        fontWeight: "bold";
+                    }
+                    label(Hdr_user_type) {
+                        x: "149mm";
+                        y: "17mm";
+                        width: "25mm";
+                        height: "5mm";
+                        caption: "User Type";
+                        fontSize: "9pt";
+                        fontWeight: "bold";
+                    }
+                    label(Hdr_status) {
+                        x: "177mm";
+                        y: "17mm";
+                        width: "23mm";
+                        height: "5mm";
+                        caption: "Status";
+                        fontSize: "9pt";
+                        fontWeight: "bold";
+                    }
+                    line(HdrRule) {
+                        x: "10mm";
+                        y: "23mm";
+                        width: "190mm";
+                        height: "1mm";
+                    }
+                }
+                detail(dataItem: "UserRec", height: "8mm") {
+                    textbox(Cell_username) {
+                        x: "10mm";
+                        y: "1mm";
+                        width: "35mm";
+                        height: "5mm";
+                        sourceExpr: "=UserRec.username";
+                        fontSize: "9pt";
+                    }
+                    textbox(Cell_full_name) {
+                        x: "48mm";
+                        y: "1mm";
+                        width: "45mm";
+                        height: "5mm";
+                        sourceExpr: "=UserRec.full_name";
+                        fontSize: "9pt";
+                    }
+                    textbox(Cell_email) {
+                        x: "96mm";
+                        y: "1mm";
+                        width: "50mm";
+                        height: "5mm";
+                        sourceExpr: "=UserRec.email";
+                        fontSize: "9pt";
+                    }
+                    textbox(Cell_user_type) {
+                        x: "149mm";
+                        y: "1mm";
+                        width: "25mm";
+                        height: "5mm";
+                        sourceExpr: "=UserRec.user_type";
+                        fontSize: "9pt";
+                    }
+                    textbox(Cell_status) {
+                        x: "177mm";
+                        y: "1mm";
+                        width: "23mm";
+                        height: "5mm";
+                        sourceExpr: "=UserRec.status";
+                        fontSize: "9pt";
+                    }
+                }
+                detail(dataItem: "RoleAssignment", height: "6mm") {
+                    label(LblRolePrefix) {
+                        x: "18mm";
+                        y: "1mm";
+                        width: "25mm";
+                        height: "4mm";
+                        caption: "Assigned Role:";
+                        fontSize: "8pt";
+                    }
+                    textbox(Cell_role_code) {
+                        x: "48mm";
+                        y: "1mm";
+                        width: "45mm";
+                        height: "4mm";
+                        sourceExpr: "=RoleAssignment.role_code";
+                        fontSize: "8pt";
+                    }
+                    textbox(Cell_assigned_by) {
+                        x: "96mm";
+                        y: "1mm";
+                        width: "50mm";
+                        height: "4mm";
+                        sourceExpr: "=RoleAssignment.assigned_by";
+                        fontSize: "8pt";
+                    }
+                }
+                pageFooter(height: "12mm") {
+                    line(FtrRule) {
+                        x: "10mm";
+                        y: "1mm";
+                        width: "190mm";
+                        height: "1mm";
+                    }
+                    label(LblFooterNote) {
+                        x: "10mm";
+                        y: "3mm";
+                        width: "90mm";
+                        height: "5mm";
+                        caption: "Generated by BOS Enterprise Reporting";
+                        fontSize: "8pt";
+                    }
+                    textbox(TxtPageNumber) {
+                        x: "155mm";
+                        y: "3mm";
+                        width: "45mm";
+                        height: "5mm";
+                        sourceExpr: "=Globals.PageOf";
+                        fontSize: "8pt";
+                        textAlign: "right";
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ----------------------------------------------------------------------------
+// 2. REPORT: SecurityAuditTrailReport
+// Immutable security audit trail with date range, user & action filtering
+// ----------------------------------------------------------------------------
+
+report SecurityAuditTrailReport for SecurityAuditLog {
+    caption: "Security Audit Trail & Compliance Log";
+    usageCategory: Administration;
+    defaultLayout: "AuditTrailPDF";
+    processingOnly: false;
+
+    parameters {
+        onlyFailures: Boolean [caption: "Only Failures & Lockouts", default: false, required: false];
+    }
+
+    dataset {
+        datasource CompanyInfo from table Company {
+            column(company_name; name) {}
+        }
+
+        dataitem LogEntry from table SecurityAuditLog {
+            sorting: username asc;
+            requestFilterFields: username, action, isSuccess;
+            column(id; id) {}
+            column(username; username) { includeCaption: true; }
+            column(action; action) { includeCaption: true; }
+            column(ip_address; ipAddress) { includeCaption: true; }
+            column(user_agent; userAgent) {}
+            column(details; details) { includeCaption: true; }
+            column(is_success; isSuccess) { includeCaption: true; }
+        }
+    }
+
+    requestpage {
+        saveValues: true;
+        layout {
+            area(Content) {
+                group(Options) {
+                    field(onlyFailures; "Only Failures & Lockouts") {}
+                }
+            }
+        }
+    }
+
+    rendering {
+        layout(AuditTrailPDF) {
+            type: BosLayout;
+            caption: "Security Audit Trail (PDF)";
+            bands {
+                pageHeader(height: "26mm") {
+                    label(LblReportTitle) {
+                        x: "10mm";
+                        y: "4mm";
+                        width: "120mm";
+                        height: "7mm";
+                        caption: "Security Audit Trail & Compliance Log";
+                        fontSize: "14pt";
+                        fontWeight: "bold";
+                    }
+                    textbox(TxtCompanyName) {
+                        x: "145mm";
+                        y: "4mm";
+                        width: "55mm";
+                        height: "5mm";
+                        sourceExpr: "=CompanyInfo.company_name";
+                        fontSize: "9pt";
+                        textAlign: "right";
+                    }
+                    label(Hdr_username) {
+                        x: "10mm";
+                        y: "17mm";
+                        width: "35mm";
+                        height: "5mm";
+                        caption: "Username";
+                        fontSize: "9pt";
+                        fontWeight: "bold";
+                    }
+                    label(Hdr_action) {
+                        x: "48mm";
+                        y: "17mm";
+                        width: "40mm";
+                        height: "5mm";
+                        caption: "Action";
+                        fontSize: "9pt";
+                        fontWeight: "bold";
+                    }
+                    label(Hdr_ip_address) {
+                        x: "91mm";
+                        y: "17mm";
+                        width: "35mm";
+                        height: "5mm";
+                        caption: "IP Address";
+                        fontSize: "9pt";
+                        fontWeight: "bold";
+                    }
+                    label(Hdr_details) {
+                        x: "129mm";
+                        y: "17mm";
+                        width: "45mm";
+                        height: "5mm";
+                        caption: "Details";
+                        fontSize: "9pt";
+                        fontWeight: "bold";
+                    }
+                    label(Hdr_is_success) {
+                        x: "177mm";
+                        y: "17mm";
+                        width: "23mm";
+                        height: "5mm";
+                        caption: "Success";
+                        fontSize: "9pt";
+                        fontWeight: "bold";
+                    }
+                    line(HdrRule) {
+                        x: "10mm";
+                        y: "23mm";
+                        width: "190mm";
+                        height: "1mm";
+                    }
+                }
+                detail(dataItem: "LogEntry", height: "8mm") {
+                    textbox(Cell_username) {
+                        x: "10mm";
+                        y: "1mm";
+                        width: "35mm";
+                        height: "5mm";
+                        sourceExpr: "=LogEntry.username";
+                        fontSize: "9pt";
+                    }
+                    textbox(Cell_action) {
+                        x: "48mm";
+                        y: "1mm";
+                        width: "40mm";
+                        height: "5mm";
+                        sourceExpr: "=LogEntry.action";
+                        fontSize: "9pt";
+                    }
+                    textbox(Cell_ip_address) {
+                        x: "91mm";
+                        y: "1mm";
+                        width: "35mm";
+                        height: "5mm";
+                        sourceExpr: "=LogEntry.ip_address";
+                        fontSize: "9pt";
+                    }
+                    textbox(Cell_details) {
+                        x: "129mm";
+                        y: "1mm";
+                        width: "45mm";
+                        height: "5mm";
+                        sourceExpr: "=LogEntry.details";
+                        fontSize: "9pt";
+                    }
+                    textbox(Cell_is_success) {
+                        x: "177mm";
+                        y: "1mm";
+                        width: "23mm";
+                        height: "5mm";
+                        sourceExpr: "=LogEntry.is_success";
+                        fontSize: "9pt";
+                    }
+                }
+                pageFooter(height: "12mm") {
+                    line(FtrRule) {
+                        x: "10mm";
+                        y: "1mm";
+                        width: "190mm";
+                        height: "1mm";
+                    }
+                    label(LblFooterNote) {
+                        x: "10mm";
+                        y: "3mm";
+                        width: "90mm";
+                        height: "5mm";
+                        caption: "Generated by BOS Enterprise Reporting";
+                        fontSize: "8pt";
+                    }
+                    textbox(TxtPageNumber) {
+                        x: "155mm";
+                        y: "3mm";
+                        width: "45mm";
+                        height: "5mm";
+                        sourceExpr: "=Globals.PageOf";
+                        fontSize: "8pt";
+                        textAlign: "right";
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ----------------------------------------------------------------------------
+// 3. REPORT: CompanyOverviewReport
+// Corporate entity directory with tax identifiers, currency & localization
+// ----------------------------------------------------------------------------
+
+report CompanyOverviewReport for Company {
+    caption: "Legal Entities & Companies Overview";
+    usageCategory: Administration;
+    defaultLayout: "CompanyOverviewPDF";
+    processingOnly: false;
+
+    parameters {
+        activeOnly: Boolean [caption: "Active Companies Only", default: true, required: false];
+    }
+
+    dataset {
+        dataitem CompanyItem from table Company {
+            sorting: code asc;
+            requestFilterFields: code, countryCode, status;
+            column(code; code) { includeCaption: true; }
+            column(name; name) { includeCaption: true; }
+            column(legal_name; legalName) { includeCaption: true; }
+            column(tax_no; taxRegistrationNo) { includeCaption: true; }
+            column(base_currency; baseCurrencyCode) { includeCaption: true; }
+            column(country; countryCode) { includeCaption: true; }
+            column(city; city) {}
+            column(email; email) {}
+            column(phone; phoneNo) {}
+            column(status; status) { includeCaption: true; }
+            column(is_default; isDefaultCompany) {}
+        }
+    }
+
+    requestpage {
+        saveValues: true;
+        layout {
+            area(Content) {
+                group(Options) {
+                    field(activeOnly; "Active Companies Only") {}
+                }
+            }
+        }
+    }
+
+    rendering {
+        layout(CompanyOverviewPDF) {
+            type: BosLayout;
+            caption: "Legal Entities Overview (PDF)";
+            bands {
+                pageHeader(height: "26mm") {
+                    label(LblReportTitle) {
+                        x: "10mm";
+                        y: "4mm";
+                        width: "120mm";
+                        height: "7mm";
+                        caption: "Legal Entities & Companies Overview";
+                        fontSize: "14pt";
+                        fontWeight: "bold";
+                    }
+                    label(Hdr_code) {
+                        x: "10mm";
+                        y: "17mm";
+                        width: "28mm";
+                        height: "5mm";
+                        caption: "Code";
+                        fontSize: "9pt";
+                        fontWeight: "bold";
+                    }
+                    label(Hdr_name) {
+                        x: "41mm";
+                        y: "17mm";
+                        width: "52mm";
+                        height: "5mm";
+                        caption: "Company Name";
+                        fontSize: "9pt";
+                        fontWeight: "bold";
+                    }
+                    label(Hdr_tax_no) {
+                        x: "96mm";
+                        y: "17mm";
+                        width: "40mm";
+                        height: "5mm";
+                        caption: "Tax Reg. No.";
+                        fontSize: "9pt";
+                        fontWeight: "bold";
+                    }
+                    label(Hdr_base_currency) {
+                        x: "139mm";
+                        y: "17mm";
+                        width: "28mm";
+                        height: "5mm";
+                        caption: "Currency";
+                        fontSize: "9pt";
+                        fontWeight: "bold";
+                    }
+                    label(Hdr_status) {
+                        x: "170mm";
+                        y: "17mm";
+                        width: "30mm";
+                        height: "5mm";
+                        caption: "Status";
+                        fontSize: "9pt";
+                        fontWeight: "bold";
+                    }
+                    line(HdrRule) {
+                        x: "10mm";
+                        y: "23mm";
+                        width: "190mm";
+                        height: "1mm";
+                    }
+                }
+                detail(dataItem: "CompanyItem", height: "9mm") {
+                    textbox(Cell_code) {
+                        x: "10mm";
+                        y: "1mm";
+                        width: "28mm";
+                        height: "5mm";
+                        sourceExpr: "=CompanyItem.code";
+                        fontSize: "9pt";
+                    }
+                    textbox(Cell_name) {
+                        x: "41mm";
+                        y: "1mm";
+                        width: "52mm";
+                        height: "5mm";
+                        sourceExpr: "=CompanyItem.name";
+                        fontSize: "9pt";
+                    }
+                    textbox(Cell_tax_no) {
+                        x: "96mm";
+                        y: "1mm";
+                        width: "40mm";
+                        height: "5mm";
+                        sourceExpr: "=CompanyItem.tax_no";
+                        fontSize: "9pt";
+                    }
+                    textbox(Cell_base_currency) {
+                        x: "139mm";
+                        y: "1mm";
+                        width: "28mm";
+                        height: "5mm";
+                        sourceExpr: "=CompanyItem.base_currency";
+                        fontSize: "9pt";
+                    }
+                    textbox(Cell_status) {
+                        x: "170mm";
+                        y: "1mm";
+                        width: "30mm";
+                        height: "5mm";
+                        sourceExpr: "=CompanyItem.status";
+                        fontSize: "9pt";
+                    }
+                }
+                pageFooter(height: "12mm") {
+                    line(FtrRule) {
+                        x: "10mm";
+                        y: "1mm";
+                        width: "190mm";
+                        height: "1mm";
+                    }
+                    label(LblFooterNote) {
+                        x: "10mm";
+                        y: "3mm";
+                        width: "90mm";
+                        height: "5mm";
+                        caption: "Generated by BOS Enterprise Reporting";
+                        fontSize: "8pt";
+                    }
+                    textbox(TxtPageNumber) {
+                        x: "155mm";
+                        y: "3mm";
+                        width: "45mm";
+                        height: "5mm";
+                        sourceExpr: "=Globals.PageOf";
+                        fontSize: "8pt";
+                        textAlign: "right";
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ----------------------------------------------------------------------------
+// 4. REPORT: NumberSeriesStatusReport
+// Sequential numbering status, sequence health, and warning thresholds
+// ----------------------------------------------------------------------------
+
+report NumberSeriesStatusReport for NoSeries {
+    caption: "Number Series Status & Sequence Health";
+    usageCategory: Administration;
+    defaultLayout: "NumberSeriesPDF";
+    processingOnly: false;
+
+    parameters {
+        showLines: Boolean [caption: "Show Number Series Lines", default: true, required: false];
+    }
+
+    dataset {
+        datasource CompanyInfo from table Company {
+            column(company_name; name) {}
+        }
+
+        dataitem Series from table NoSeries {
+            sorting: code asc;
+            requestFilterFields: code, seriesType, manualNos;
+            column(code; code) { includeCaption: true; }
+            column(description; description) { includeCaption: true; }
+            column(series_type; seriesType) { includeCaption: true; }
+            column(manual_nos; manualNos) { includeCaption: true; }
+            column(date_order; dateOrder) {}
+            column(is_active; isActive) {}
+
+            dataitem Lines from table NoSeriesLine {
+                link: seriesCode = field(Series.code);
+                column(line_no; lineNo) {}
+                column(starting_date; startingDate) {}
+                column(starting_no; startingNo) { includeCaption: true; }
+                column(ending_no; endingNo) { includeCaption: true; }
+                column(last_no_used; lastNoUsed) { includeCaption: true; }
+                column(warning_no; warningNo) {}
+                column(increment_by; incrementBy) {}
+                column(is_open; isOpen) {}
+            }
+        }
+    }
+
+    requestpage {
+        saveValues: true;
+        layout {
+            area(Content) {
+                group(Options) {
+                    field(showLines; "Show Number Series Lines") {}
+                }
+            }
+        }
+    }
+
+    rendering {
+        layout(NumberSeriesPDF) {
+            type: BosLayout;
+            caption: "Number Series Status (PDF)";
+            bands {
+                pageHeader(height: "26mm") {
+                    label(LblReportTitle) {
+                        x: "10mm";
+                        y: "4mm";
+                        width: "120mm";
+                        height: "7mm";
+                        caption: "Number Series Status & Sequence Health";
+                        fontSize: "14pt";
+                        fontWeight: "bold";
+                    }
+                    textbox(TxtCompanyName) {
+                        x: "145mm";
+                        y: "4mm";
+                        width: "55mm";
+                        height: "5mm";
+                        sourceExpr: "=CompanyInfo.company_name";
+                        fontSize: "9pt";
+                        textAlign: "right";
+                    }
+                    label(Hdr_code) {
+                        x: "10mm";
+                        y: "17mm";
+                        width: "35mm";
+                        height: "5mm";
+                        caption: "Series Code";
+                        fontSize: "9pt";
+                        fontWeight: "bold";
+                    }
+                    label(Hdr_description) {
+                        x: "48mm";
+                        y: "17mm";
+                        width: "60mm";
+                        height: "5mm";
+                        caption: "Description";
+                        fontSize: "9pt";
+                        fontWeight: "bold";
+                    }
+                    label(Hdr_series_type) {
+                        x: "112mm";
+                        y: "17mm";
+                        width: "35mm";
+                        height: "5mm";
+                        caption: "Series Type";
+                        fontSize: "9pt";
+                        fontWeight: "bold";
+                    }
+                    label(Hdr_manual_nos) {
+                        x: "150mm";
+                        y: "17mm";
+                        width: "25mm";
+                        height: "5mm";
+                        caption: "Manual Nos";
+                        fontSize: "9pt";
+                        fontWeight: "bold";
+                    }
+                    label(Hdr_is_active) {
+                        x: "178mm";
+                        y: "17mm";
+                        width: "22mm";
+                        height: "5mm";
+                        caption: "Active";
+                        fontSize: "9pt";
+                        fontWeight: "bold";
+                    }
+                    line(HdrRule) {
+                        x: "10mm";
+                        y: "23mm";
+                        width: "190mm";
+                        height: "1mm";
+                    }
+                }
+                detail(dataItem: "Series", height: "8mm") {
+                    textbox(Cell_code) {
+                        x: "10mm";
+                        y: "1mm";
+                        width: "35mm";
+                        height: "5mm";
+                        sourceExpr: "=Series.code";
+                        fontSize: "9pt";
+                        fontWeight: "bold";
+                    }
+                    textbox(Cell_description) {
+                        x: "48mm";
+                        y: "1mm";
+                        width: "60mm";
+                        height: "5mm";
+                        sourceExpr: "=Series.description";
+                        fontSize: "9pt";
+                    }
+                    textbox(Cell_series_type) {
+                        x: "112mm";
+                        y: "1mm";
+                        width: "35mm";
+                        height: "5mm";
+                        sourceExpr: "=Series.series_type";
+                        fontSize: "9pt";
+                    }
+                    textbox(Cell_manual_nos) {
+                        x: "150mm";
+                        y: "1mm";
+                        width: "25mm";
+                        height: "5mm";
+                        sourceExpr: "=Series.manual_nos";
+                        fontSize: "9pt";
+                    }
+                    textbox(Cell_is_active) {
+                        x: "178mm";
+                        y: "1mm";
+                        width: "22mm";
+                        height: "5mm";
+                        sourceExpr: "=Series.is_active";
+                        fontSize: "9pt";
+                    }
+                }
+                detail(dataItem: "Lines", height: "7mm") {
+                    textbox(Cell_starting_date) {
+                        x: "18mm";
+                        y: "1mm";
+                        width: "28mm";
+                        height: "5mm";
+                        sourceExpr: "=Lines.starting_date";
+                        fontSize: "8pt";
+                    }
+                    textbox(Cell_starting_no) {
+                        x: "48mm";
+                        y: "1mm";
+                        width: "35mm";
+                        height: "5mm";
+                        sourceExpr: "=Lines.starting_no";
+                        fontSize: "8pt";
+                    }
+                    textbox(Cell_ending_no) {
+                        x: "86mm";
+                        y: "1mm";
+                        width: "35mm";
+                        height: "5mm";
+                        sourceExpr: "=Lines.ending_no";
+                        fontSize: "8pt";
+                    }
+                    textbox(Cell_last_no_used) {
+                        x: "124mm";
+                        y: "1mm";
+                        width: "35mm";
+                        height: "5mm";
+                        sourceExpr: "=Lines.last_no_used";
+                        fontSize: "8pt";
+                    }
+                    textbox(Cell_is_open) {
+                        x: "162mm";
+                        y: "1mm";
+                        width: "25mm";
+                        height: "5mm";
+                        sourceExpr: "=Lines.is_open";
+                        fontSize: "8pt";
+                    }
+                }
+                pageFooter(height: "12mm") {
+                    line(FtrRule) {
+                        x: "10mm";
+                        y: "1mm";
+                        width: "190mm";
+                        height: "1mm";
+                    }
+                    label(LblFooterNote) {
+                        x: "10mm";
+                        y: "3mm";
+                        width: "90mm";
+                        height: "5mm";
+                        caption: "Generated by BOS Enterprise Reporting";
+                        fontSize: "8pt";
+                    }
+                    textbox(TxtPageNumber) {
+                        x: "155mm";
+                        y: "3mm";
+                        width: "45mm";
+                        height: "5mm";
+                        sourceExpr: "=Globals.PageOf";
+                        fontSize: "8pt";
+                        textAlign: "right";
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ----------------------------------------------------------------------------
+// 5. REPORT: DimensionDirectoryReport
+// Master directory of analytical dimensions and dimension values
+// ----------------------------------------------------------------------------
+
+report DimensionDirectoryReport for Dimension {
+    caption: "Analytical Dimensions & Value Hierarchy";
+    usageCategory: Administration;
+    defaultLayout: "DimensionPDF";
+    processingOnly: false;
+
+    parameters {
+        includeBlocked: Boolean [caption: "Include Blocked Dimensions", default: false, required: false];
+    }
+
+    dataset {
+        datasource CompanyInfo from table Company {
+            column(company_name; name) {}
+        }
+
+        dataitem Dim from table Dimension {
+            sorting: code asc;
+            requestFilterFields: code, isBlocked;
+            column(code; code) { includeCaption: true; }
+            column(name; name) { includeCaption: true; }
+            column(description; description) { includeCaption: true; }
+            column(is_blocked; isBlocked) { includeCaption: true; }
+
+            dataitem Vals from table DimensionValue {
+                link: dimensionCode = field(Dim.code);
+                column(val_code; code) { includeCaption: true; }
+                column(val_name; name) { includeCaption: true; }
+                column(val_type; valueType) { includeCaption: true; }
+                column(indentation; indentation) {}
+                column(val_blocked; isBlocked) {}
+            }
+        }
+    }
+
+    requestpage {
+        saveValues: true;
+        layout {
+            area(Content) {
+                group(Options) {
+                    field(includeBlocked; "Include Blocked Dimensions") {}
+                }
+            }
+        }
+    }
+
+    rendering {
+        layout(DimensionPDF) {
+            type: BosLayout;
+            caption: "Dimension Directory (PDF)";
+            bands {
+                pageHeader(height: "26mm") {
+                    label(LblReportTitle) {
+                        x: "10mm";
+                        y: "4mm";
+                        width: "120mm";
+                        height: "7mm";
+                        caption: "Analytical Dimensions & Value Hierarchy";
+                        fontSize: "14pt";
+                        fontWeight: "bold";
+                    }
+                    textbox(TxtCompanyName) {
+                        x: "145mm";
+                        y: "4mm";
+                        width: "55mm";
+                        height: "5mm";
+                        sourceExpr: "=CompanyInfo.company_name";
+                        fontSize: "9pt";
+                        textAlign: "right";
+                    }
+                    label(Hdr_code) {
+                        x: "10mm";
+                        y: "17mm";
+                        width: "35mm";
+                        height: "5mm";
+                        caption: "Dimension Code";
+                        fontSize: "9pt";
+                        fontWeight: "bold";
+                    }
+                    label(Hdr_name) {
+                        x: "48mm";
+                        y: "17mm";
+                        width: "55mm";
+                        height: "5mm";
+                        caption: "Name";
+                        fontSize: "9pt";
+                        fontWeight: "bold";
+                    }
+                    label(Hdr_description) {
+                        x: "106mm";
+                        y: "17mm";
+                        width: "60mm";
+                        height: "5mm";
+                        caption: "Description";
+                        fontSize: "9pt";
+                        fontWeight: "bold";
+                    }
+                    label(Hdr_is_blocked) {
+                        x: "170mm";
+                        y: "17mm";
+                        width: "30mm";
+                        height: "5mm";
+                        caption: "Blocked";
+                        fontSize: "9pt";
+                        fontWeight: "bold";
+                    }
+                    line(HdrRule) {
+                        x: "10mm";
+                        y: "23mm";
+                        width: "190mm";
+                        height: "1mm";
+                    }
+                }
+                detail(dataItem: "Dim", height: "8mm") {
+                    textbox(Cell_code) {
+                        x: "10mm";
+                        y: "1mm";
+                        width: "35mm";
+                        height: "5mm";
+                        sourceExpr: "=Dim.code";
+                        fontSize: "9pt";
+                        fontWeight: "bold";
+                    }
+                    textbox(Cell_name) {
+                        x: "48mm";
+                        y: "1mm";
+                        width: "55mm";
+                        height: "5mm";
+                        sourceExpr: "=Dim.name";
+                        fontSize: "9pt";
+                    }
+                    textbox(Cell_description) {
+                        x: "106mm";
+                        y: "1mm";
+                        width: "60mm";
+                        height: "5mm";
+                        sourceExpr: "=Dim.description";
+                        fontSize: "9pt";
+                    }
+                    textbox(Cell_is_blocked) {
+                        x: "170mm";
+                        y: "1mm";
+                        width: "30mm";
+                        height: "5mm";
+                        sourceExpr: "=Dim.is_blocked";
+                        fontSize: "9pt";
+                    }
+                }
+                detail(dataItem: "Vals", height: "6mm") {
+                    textbox(Cell_val_code) {
+                        x: "18mm";
+                        y: "1mm";
+                        width: "30mm";
+                        height: "4mm";
+                        sourceExpr: "=Vals.val_code";
+                        fontSize: "8pt";
+                    }
+                    textbox(Cell_val_name) {
+                        x: "50mm";
+                        y: "1mm";
+                        width: "55mm";
+                        height: "4mm";
+                        sourceExpr: "=Vals.val_name";
+                        fontSize: "8pt";
+                    }
+                    textbox(Cell_val_type) {
+                        x: "108mm";
+                        y: "1mm";
+                        width: "40mm";
+                        height: "4mm";
+                        sourceExpr: "=Vals.val_type";
+                        fontSize: "8pt";
+                    }
+                    textbox(Cell_val_blocked) {
+                        x: "170mm";
+                        y: "1mm";
+                        width: "30mm";
+                        height: "4mm";
+                        sourceExpr: "=Vals.val_blocked";
+                        fontSize: "8pt";
+                    }
+                }
+                pageFooter(height: "12mm") {
+                    line(FtrRule) {
+                        x: "10mm";
+                        y: "1mm";
+                        width: "190mm";
+                        height: "1mm";
+                    }
+                    label(LblFooterNote) {
+                        x: "10mm";
+                        y: "3mm";
+                        width: "90mm";
+                        height: "5mm";
+                        caption: "Generated by BOS Enterprise Reporting";
+                        fontSize: "8pt";
+                    }
+                    textbox(TxtPageNumber) {
+                        x: "155mm";
+                        y: "3mm";
+                        width: "45mm";
+                        height: "5mm";
+                        sourceExpr: "=Globals.PageOf";
+                        fontSize: "8pt";
+                        textAlign: "right";
+                    }
+                }
+            }
+        }
+    }
+}

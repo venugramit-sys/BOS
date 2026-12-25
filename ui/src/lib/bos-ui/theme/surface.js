@@ -61,33 +61,33 @@ export const panelRadius = {
 };
 
 export const surfaceVariant = {
-  outline: "border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xs",
-  filled: "border-b-2 border-transparent bg-slate-100 dark:bg-slate-800/80 hover:bg-slate-200/70 dark:hover:bg-slate-800",
-  underline: "border-b-2 border-slate-300 dark:border-slate-700 bg-transparent rounded-none px-0 shadow-none",
-  ghost: "border border-transparent bg-transparent hover:bg-slate-100/70 dark:hover:bg-slate-800/60 shadow-none"
+  outline: "border border-[var(--bos-color-border,#e2e8f0)] dark:border-[var(--bos-color-border,#1e293b)] bg-[var(--bos-color-surface,#ffffff)] dark:bg-[var(--bos-color-surface,#0b1220)] text-[var(--bos-color-text,#0f172a)] dark:text-[var(--bos-color-text,#e2e8f0)] shadow-2xs",
+  filled: "border-b-2 border-transparent bg-[var(--bos-color-surfaceMuted,#f8fafc)] dark:bg-[var(--bos-color-surfaceMuted,#0f172a)] hover:bg-slate-200/70 dark:hover:bg-slate-800 text-[var(--bos-color-text,#0f172a)] dark:text-[var(--bos-color-text,#e2e8f0)]",
+  underline: "border-b-2 border-[var(--bos-color-border,#e2e8f0)] dark:border-[var(--bos-color-border,#1e293b)] bg-transparent rounded-none px-0 shadow-none text-[var(--bos-color-text,#0f172a)] dark:text-[var(--bos-color-text,#e2e8f0)]",
+  ghost: "border border-transparent bg-transparent hover:bg-[var(--bos-color-surfaceMuted,#f8fafc)]/70 dark:hover:bg-[var(--bos-color-surfaceMuted,#0f172a)]/60 shadow-none text-[var(--bos-color-text,#0f172a)] dark:text-[var(--bos-color-text,#e2e8f0)]"
 };
 
 /** Menu bar chrome. Underline does not strip horizontal padding. */
 export const chromeVariant = {
-  outline: "border border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 shadow-xs backdrop-blur-sm",
-  filled: "border border-transparent dark:border-transparent bg-slate-100 dark:bg-slate-800/80 shadow-none",
-  underline: "border-x-0 border-t-0 border-b-2 border-slate-300 dark:border-slate-700 bg-transparent rounded-none shadow-none",
+  outline: "border border-[var(--bos-color-border,#e2e8f0)] dark:border-[var(--bos-color-border,#1e293b)] bg-[var(--bos-color-surface,#ffffff)]/95 dark:bg-[var(--bos-color-surface,#0b1220)]/95 shadow-xs backdrop-blur-sm",
+  filled: "border border-transparent dark:border-transparent bg-[var(--bos-color-surfaceMuted,#f8fafc)] dark:bg-[var(--bos-color-surfaceMuted,#0f172a)] shadow-none",
+  underline: "border-x-0 border-t-0 border-b-2 border-[var(--bos-color-border,#e2e8f0)] dark:border-[var(--bos-color-border,#1e293b)] bg-transparent rounded-none shadow-none",
   ghost: "border border-transparent dark:border-transparent bg-transparent shadow-none"
 };
 
 export const panelVariant = {
-  outline: "border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xl",
-  filled: "border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 shadow-xl",
-  underline: "border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xl",
-  ghost: "border border-slate-200/80 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 shadow-lg backdrop-blur-sm"
+  outline: "border border-[var(--bos-color-border,#e2e8f0)] dark:border-[var(--bos-color-border,#1e293b)] bg-[var(--bos-color-surface,#ffffff)] dark:bg-[var(--bos-color-surface,#0b1220)] shadow-xl",
+  filled: "border border-[var(--bos-color-border,#e2e8f0)] dark:border-[var(--bos-color-border,#1e293b)] bg-[var(--bos-color-surfaceMuted,#f8fafc)] dark:bg-[var(--bos-color-surfaceMuted,#0b1220)] shadow-xl",
+  underline: "border border-[var(--bos-color-border,#e2e8f0)] dark:border-[var(--bos-color-border,#1e293b)] bg-[var(--bos-color-surface,#ffffff)] dark:bg-[var(--bos-color-surface,#0b1220)] shadow-xl",
+  ghost: "border border-[var(--bos-color-border,#e2e8f0)]/80 dark:border-[var(--bos-color-border,#1e293b)] bg-[var(--bos-color-surface,#ffffff)]/95 dark:bg-[var(--bos-color-surface,#0b1220)]/95 shadow-lg backdrop-blur-sm"
 };
 
 export const surfaceStatus = {
-  default: "focus-within:border-indigo-500 dark:focus-within:border-indigo-400 focus-within:ring-1 focus-within:ring-indigo-500/20",
-  error: "border-rose-500 dark:border-rose-500 focus-within:border-rose-600 focus-within:ring-1 focus-within:ring-rose-500/20",
-  warning: "border-amber-500 dark:border-amber-500 focus-within:border-amber-600 focus-within:ring-1 focus-within:ring-amber-500/20",
-  success: "border-emerald-500 dark:border-emerald-500 focus-within:border-emerald-600 focus-within:ring-1 focus-within:ring-emerald-500/20",
-  info: "border-sky-500 dark:border-sky-500 focus-within:border-sky-600 focus-within:ring-1 focus-within:ring-sky-500/20"
+  default: "focus-within:border-[var(--bos-color-primary,#4f46e5)] dark:focus-within:border-[var(--bos-color-primary,#818cf8)] focus-within:ring-1 focus-within:ring-[var(--bos-color-primary,#4f46e5)]/20",
+  error: "border-[var(--bos-color-unfavorable,#dc2626)] dark:border-[var(--bos-color-unfavorable,#f87171)] focus-within:border-[var(--bos-color-unfavorable,#dc2626)] focus-within:ring-1 focus-within:ring-[var(--bos-color-unfavorable,#dc2626)]/20",
+  warning: "border-[var(--bos-color-attention,#b45309)] dark:border-[var(--bos-color-attention,#fbbf24)] focus-within:border-[var(--bos-color-attention,#b45309)] focus-within:ring-1 focus-within:ring-[var(--bos-color-attention,#b45309)]/20",
+  success: "border-[var(--bos-color-favorable,#15803d)] dark:border-[var(--bos-color-favorable,#4ade80)] focus-within:border-[var(--bos-color-favorable,#15803d)] focus-within:ring-1 focus-within:ring-[var(--bos-color-favorable,#15803d)]/20",
+  info: "border-[var(--bos-color-info,#2563eb)] dark:border-[var(--bos-color-info,#60a5fa)] focus-within:border-[var(--bos-color-info,#2563eb)] focus-within:ring-1 focus-within:ring-[var(--bos-color-info,#2563eb)]/20"
 };
 
 /**

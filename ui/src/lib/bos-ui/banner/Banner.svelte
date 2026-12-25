@@ -1,40 +1,67 @@
 <script>
   import { cn } from "$lib/utils.js";
-  import { X } from "lucide-svelte";
+  import { X, AlertCircle, AlertTriangle, CheckCircle2, Info } from "lucide-svelte";
 
   let {
     tone = "info",
     title = "",
     dismissible = false,
     onDismiss = null,
+    icon = null,
     class: className = "",
     children
   } = $props();
 
-  const tones = {
-    info: "border-sky-200 bg-sky-50 text-sky-900 dark:border-sky-900 dark:bg-sky-950/40 dark:text-sky-100",
-    success: "border-emerald-200 bg-emerald-50 text-emerald-900 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-100",
-    warning: "border-amber-200 bg-amber-50 text-amber-950 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-100",
-    danger: "border-rose-200 bg-rose-50 text-rose-900 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-100"
+  const toneConfig = {
+    info: {
+      defaultIcon: Info,
+      container: "border-sky-200/80 bg-sky-50/80 text-sky-900 dark:border-sky-800/60 dark:bg-sky-950/40 dark:text-sky-200",
+      iconColor: "text-sky-600 dark:text-sky-400"
+    },
+    success: {
+      defaultIcon: CheckCircle2,
+      container: "border-emerald-200/80 bg-emerald-50/80 text-emerald-900 dark:border-emerald-800/60 dark:bg-emerald-950/40 dark:text-emerald-200",
+      iconColor: "text-emerald-600 dark:text-emerald-400"
+    },
+    warning: {
+      defaultIcon: AlertTriangle,
+      container: "border-amber-200/80 bg-amber-50/80 text-amber-900 dark:border-amber-800/60 dark:bg-amber-950/40 dark:text-amber-200",
+      iconColor: "text-amber-600 dark:text-amber-400"
+    },
+    danger: {
+      defaultIcon: AlertCircle,
+      container: "border-rose-200/90 bg-rose-50/80 text-rose-900 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-200",
+      iconColor: "text-rose-600 dark:text-rose-400"
+    }
   };
+
+  const cfg = $derived(toneConfig[tone] || toneConfig.info);
+  const ResolvedIcon = $derived(icon || cfg.defaultIcon);
 </script>
 
 <div
   role={tone === "danger" || tone === "warning" ? "alert" : "status"}
-  class={cn("flex items-start gap-2 rounded-md border px-3 py-2 text-xs", tones[tone] || tones.info, className)}
+  class={cn(
+    "relative flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs transition-all animate-in fade-in duration-150",
+    cfg.container,
+    className
+  )}
 >
-  <div class="min-w-0 flex-1">
+  <ResolvedIcon class={cn("size-3.5 shrink-0 stroke-[2]", cfg.iconColor)} />
+
+  <div class="min-w-0 flex-1 font-medium leading-tight">
     {#if title}
-      <p class="font-semibold">{title}</p>
+      <span class="font-semibold mr-1.5">{title}</span>
     {/if}
     {#if children}
-      <div class={title ? "mt-0.5" : ""}>{@render children()}</div>
+      {@render children()}
     {/if}
   </div>
+
   {#if dismissible}
     <button
       type="button"
-      class="p-0.5 rounded text-current/70 hover:text-current cursor-pointer"
+      class="shrink-0 p-0.5 rounded text-current/60 hover:text-current hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer"
       aria-label="Dismiss"
       onclick={() => onDismiss?.()}
     >

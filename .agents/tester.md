@@ -14,7 +14,7 @@ Deconstruct BOS into atomic test tasks categorized by `[UNIT]`, `[INTEGRATION]`,
 - **Runtime & DB**: Axum HTTP API, PostgreSQL pool, RLS, multi-tenancy, OCC (`_system_version`), table locks, 2-phase posting, immutable ledgers.
 - **Packages & Meta-Objects**: `bos.json` manifests, 12 meta-objects, QuickJS fuel/memory limits, Wasm invocation, loopback sidecars.
 - **Frontend UI Studio**: Svelte 5 runes (`$state`, `$derived`, `$effect`), presets, context switcher, table explorer, dark/light themes.
-- **Storage**: Maintain master matrix in `docs/18_qa_test_task_matrix.md`.
+- **Storage**: Maintain master matrix in `scripts/test-agent/
 
 ### Mode 2: Blast-Radius & Change Tracking ("track changes")
 - Inspect git status/diff (`git diff HEAD~1`).
@@ -36,7 +36,7 @@ Scan all endpoints in `crates/bosc-runtime/src/server.rs`:
 - **Invariants**: 0 server crashes or panics; 0 unhandled 500s; standard structured JSON errors `{ "error": "description" }`; transactional rollback on write failure.
 
 ### Mode 4: Visual Browser Testing via /browser ("visual test")
-Drives Chrome on `http://127.0.0.1:3000` via Playwright or Chrome DevTools:
+Drives Chrome against `http://127.0.0.1:3000` (unified runtime) or `http://127.0.0.1:5173` (Vite dev server) via Playwright or Chrome DevTools:
 - **Enterprise Personas**: Super Administrator (`admin`), Accounting & Finance Officer, Purchasing/Operations Agent.
 - **Interaction Testing**:
   - *Keyboard*: Full `Tab` navigation, `Enter` submission, `Esc` dialog cancel, `⌘K`/`Ctrl+K` command palette.

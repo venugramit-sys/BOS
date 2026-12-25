@@ -1,0 +1,75 @@
+name: BOS CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+env:
+  CARGO_TERM_COLOR: always
+  DATABASE_URL: postgres://bos:bos@localhost:5432/bos_ci
+
+jobs:
+  rust:
+    name: Rust Workspace Check & Unit Tests
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: bos
+          POSTGRES_PASSWORD: bos
+          POSTGRES_DB: bos_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U bos -d bos_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Check workspace compilation (slim default, no Wasmtime)
+        run: cargo check --workspace
+      - name: Check full/compute profile (Wasmtime linked)
+        run: cargo check -p bosc-runtime -p bosc-server -p bosc-cli --features full
+      - name: Run compiler and codegen unit tests
+        run: cargo test -p bosc-syntax -p bosc-analyzer -p bosc-codegen-db -p bosc-codegen-svelte
+      - name: Run runtime unit tests
+        run: cargo test -p bosc-runtime --lib
+      - name: Analyzer hardening suite
+        run: cargo test -p bosc-analyzer hardening
+
+  ui:
+    name: Svelte UI Page-Kit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: ui/package-lock.json
+      - name: Install UI dependencies
+        run: npm --prefix ui ci
+      - name: Run page-kit unit tests
+        run: npm --prefix ui run test:page-kit
+      - name: Install Playwright browsers
+        run: npx --prefix ui playwright install --with-deps chromium
+      - name: Playwright smoke (axe-ready harness)
+        run: npm --prefix ui run test:e2e --if-present
+        continue-on-error: true
+
+  security-fuzz:
+    name: API Fuzz (scripts)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Syntax-check fuzz harness
+        run: node --check scripts/test-agent/fuzz_api_endpoints.mjs

@@ -27,8 +27,23 @@ enum AuditAction {
     SessionRevoked;
     MfaEnrolled;
     MfaVerified;
+    MfaChallengeIssued;
+    RecoveryCodeUsed;
+    TrustedDeviceIssued;
+    PasskeyRegistered;
+    PasskeyAuthenticated;
+    OidcAuthenticated;
+    BreakGlassUsed;
     ExternalLoginSuccess;
+    LoginRejectedNoRoles;
+    LoginRejectedNoCompany;
+    ExternalLoginRejectedNoRoles;
+    ExternalLoginRejectedNoCompany;
+    MagicLinkDispatched;
     VitsOverrideInvoked;
+    OnboardingActivation;
+    DpdpConsentAccepted;
+    UserInvited;
 }
 
 enum MfaMethod {
@@ -38,6 +53,8 @@ enum MfaMethod {
     EmailOTP;
     SMSOTP;
     WebAuthn;
+    Passkey;
+    RecoveryCode;
 }
 
 enum MfaPolicy {
@@ -57,17 +74,29 @@ table UserSession {
     tableType = Normal;
     dataPerCompany = false;
 
-    token: String(128) {
+    sessionId: UUID {
+        notNull = true;
+        default = auto();
+    };
+    tokenHash: String(64) {
         notNull = true;
         unique = true;
+    };
+    tokenPrefix: String(12);
+    userId: UUID {
+        notNull = true;
     };
     username: String(50) {
         notNull = true;
         relation = User.username;
         onDelete = cascade;
     };
+    authMethod: String(30) {
+        default = "password";
+    };
+    mfaVerifiedAt: DateTime;
     ipAddress: String(45);
-    userAgent: String(255);
+    userAgent: String(500);
     sessionState: Enum(SessionState) {
         default = "Active";
     };
@@ -75,18 +104,81 @@ table UserSession {
         notNull = true;
     };
     lastActivityAt: DateTime;
-    isVitsOverride: Boolean {
-        default = false;
-    };
 
-    primaryKey(token);
+    primaryKey(sessionId);
+    key(tokenHash);
     key(username);
     key(sessionState);
+    key(username, sessionState);
+    key(sessionState, expiresAt);
+}
+
+table UserPin {
+    caption = "Operator PIN";
+    tableType = Normal;
+    dataPerCompany = false;
+
+    username: String(50) { notNull = true; };
+    pinHash: String(255) { notNull = true; };
+    primaryKey(username);
+}
+
+table MagicLinkCode {
+    caption = "One-time sign-in code";
+    tableType = Normal;
+    dataPerCompany = false;
+
+    codeId: String(64) { notNull = true; };
+    email: String(100) { notNull = true; };
+    codeHash: String(255) { notNull = true; };
+    attempts: Integer { default = 0; };
+    expiresAt: DateTime { notNull = true; };
+    consumed: Boolean { default = false; };
+    primaryKey(codeId);
+    key(email);
+    key(email, consumed);
+}
+
+table UserClaimToken {
+    caption = "Hashed Single-Use Account Claim and Reset Tokens";
+    tableType = Normal;
+    dataPerCompany = false;
+
+    tokenId: String(64) { notNull = true; };
+    username: String(50) { notNull = true; };
+    tokenHash: String(64) { notNull = true; unique = true; };
+    tokenPrefix: String(12);
+    purpose: String(30) { notNull = true; };
+    expiresAt: DateTime { notNull = true; };
+    consumed: Boolean { default = false; };
+    createdBy: String(50);
+
+    primaryKey(tokenId);
+    key(username);
+    key(tokenHash);
+}
+
+table SecurityAuditChainHead {
+    caption = "Security Audit Log Hash Chain Head";
+    tableType = Setup;
+    dataPerCompany = false;
+
+    id: String(64) {
+        notNull = true;
+    };
+    lastHash: String(64) {
+        default = "0000000000000000000000000000000000000000000000000000000000000000";
+    };
+    entryCount: Integer {
+        default = 0;
+    };
+
+    primaryKey(id);
 }
 
 table SecurityAuditLog {
     caption = "Immutable Security Audit Log";
-    tableType = Normal;
+    tableType = Ledger;
     dataPerCompany = false;
 
     id: UUID {
@@ -99,7 +191,8 @@ table SecurityAuditLog {
         notNull = true;
     };
     ipAddress: String(45);
-    userAgent: String(255);
+    userAgent: String(500);
+    authMethod: String(30);
     details: String(500);
     isSuccess: Boolean {
         default = true;
@@ -112,36 +205,207 @@ table SecurityAuditLog {
     key(action);
 }
 
-table AuthSetup {
-    caption = "Authentication and Security Setup";
+table UserMfaChallenge {
+    caption = "Pre-Auth 2-Phase MFA Challenges";
     tableType = Normal;
     dataPerCompany = false;
 
-    primaryKeyCode: String(10) {
+    id: String(64) {
+        notNull = true;
+    };
+    userId: UUID {
+        notNull = true;
+    };
+    username: String(50) {
+        notNull = true;
+    };
+    preferredMethod: Enum(MfaMethod) {
+        default = "TOTP";
+    };
+    availableMethodsJson: String(250);
+    otpCodeHash: String(255);
+    attempts: Integer {
+        default = 0;
+    };
+    authMethod: String(30) {
+        default = "password";
+    };
+    ipAddress: String(45);
+    userAgent: String(500);
+    expiresAt: DateTime {
+        notNull = true;
+    };
+    consumed: Boolean {
+        default = false;
+    };
+    rememberMe: Boolean {
+        default = false;
+    };
+    lastSentAt: DateTime;
+
+    primaryKey(id);
+    key(username, consumed);
+}
+
+table UserRecoveryCode {
+    caption = "Hashed Single-Use MFA Recovery Codes";
+    tableType = Normal;
+    dataPerCompany = false;
+
+    id: UUID {
+        default = auto();
+    };
+    userId: UUID {
+        notNull = true;
+    };
+    username: String(50) {
+        notNull = true;
+        relation = User.username;
+        onDelete = cascade;
+    };
+    codeHash: String(64) {
+        notNull = true;
+    };
+    consumed: Boolean {
+        default = false;
+    };
+    consumedAt: DateTime;
+
+    primaryKey(id);
+    key(username, consumed);
+    key(codeHash);
+}
+
+table UserTrustedDevice {
+    caption = "MFA Trusted Remembered Devices";
+    tableType = Normal;
+    dataPerCompany = false;
+
+    id: UUID {
+        default = auto();
+    };
+    tokenHash: String(64) {
+        notNull = true;
+        unique = true;
+    };
+    userId: UUID {
+        notNull = true;
+    };
+    username: String(50) {
+        notNull = true;
+        relation = User.username;
+        onDelete = cascade;
+    };
+    userAgent: String(500);
+    ipAddress: String(45);
+    expiresAt: DateTime {
+        notNull = true;
+    };
+    revoked: Boolean {
+        default = false;
+    };
+
+    primaryKey(id);
+    key(tokenHash);
+    key(username);
+}
+
+table UserPasswordHistory {
+    caption = "User Password Hash History";
+    tableType = Normal;
+    dataPerCompany = false;
+
+    id: UUID {
+        default = auto();
+    };
+    userId: UUID {
+        notNull = true;
+    };
+    username: String(50) {
+        notNull = true;
+        relation = User.username;
+        onDelete = cascade;
+    };
+    passwordHash: String(255) {
+        notNull = true;
+    };
+    recordedAt: DateTime {
         notNull = true;
     };
 
-    // Password Policy
+    primaryKey(id);
+    key(username, recordedAt);
+}
+
+table UserPasskey {
+    caption = "Registered FIDO2 / WebAuthn Passkeys";
+    tableType = Normal;
+    dataPerCompany = false;
+
+    credentialId: String(512) {
+        notNull = true;
+    };
+    userId: UUID {
+        notNull = true;
+    };
+    username: String(50) {
+        notNull = true;
+        relation = User.username;
+        onDelete = cascade;
+    };
+    publicKeySpki: String(2048) {
+        notNull = true;
+    };
+    coseAlg: Integer {
+        default = -7;
+    };
+    signCount: Integer {
+        default = 0;
+    };
+    transports: String(250);
+    deviceName: String(150);
+    aaguid: String(64);
+    backedUp: Boolean {
+        default = false;
+    };
+    createdAt: DateTime;
+    lastUsedAt: DateTime;
+
+    primaryKey(credentialId);
+    key(username);
+    key(userId);
+}
+
+table AuthSetup {
+    caption = "Authentication and Security Setup";
+    tableType = Setup;
+    dataPerCompany = false;
+
+    primaryKeyCode: String(20) {
+        notNull = true;
+    };
+
+    // NIST SP 800-63B-4 Aligned Password Policy
     minPasswordLength: Integer {
-        default = 8;
+        default = 12;
     };
     requireUppercase: Boolean {
-        default = true;
+        default = false;
     };
     requireLowercase: Boolean {
-        default = true;
+        default = false;
     };
     requireDigit: Boolean {
-        default = true;
+        default = false;
     };
     requireSpecialChar: Boolean {
-        default = true;
+        default = false;
     };
     passwordExpiryDays: Integer {
-        default = 90;
+        default = 0;
     };
     preventPasswordReuseCount: Integer {
-        default = 3;
+        default = 5;
     };
     forcePasswordChangeOnFirstLogin: Boolean {
         default = false;
@@ -152,7 +416,7 @@ table AuthSetup {
         default = 5;
     };
     lockoutDurationMinutes: Integer {
-        default = 30;
+        default = 15;
     };
     resetFailedAttemptsAfterMinutes: Integer {
         default = 15;
@@ -163,7 +427,10 @@ table AuthSetup {
 
     // Session Policy
     sessionTimeoutMinutes: Integer {
-        default = 60;
+        default = 480;
+    };
+    rememberSessionDays: Integer {
+        default = 14;
     };
     maxConcurrentSessions: Integer {
         default = 5;
@@ -172,7 +439,7 @@ table AuthSetup {
         default = false;
     };
 
-    // Multi-Factor Authentication (MFA & Authenticator TOTP)
+    // Multi-Factor Authentication & Passkeys
     mfaPolicy: Enum(MfaPolicy) {
         default = "Optional";
     };
@@ -182,12 +449,15 @@ table AuthSetup {
     totpIssuerName: String(50) {
         default = "BOS Enterprise";
     };
-
-    // Google Login & External Identity Federation
-    allowGoogleLogin: Boolean {
+    allowPasskeys: Boolean {
         default = true;
     };
-    googleClientId: String(255);
+    allowRecoveryCodes: Boolean {
+        default = true;
+    };
+    trustedDeviceDays: Integer {
+        default = 30;
+    };
 
     // Self-Service & Account Recovery
     allowPasswordReset: Boolean {
@@ -200,40 +470,40 @@ table AuthSetup {
         default = false;
     };
 
-    // Emergency & Super Developer (VITS) Bypass Override
-    allowDeveloperOverride: Boolean {
-        default = true;
-    };
-    developerOverrideKey: String(128) {
-        default = "vits-super-dev-override-2026";
-    };
-
     primaryKey(primaryKeyCode);
 }
 
 table AuthConfiguration {
     caption = "Authentication and Login Branding Configuration";
-    tableType = Normal;
+    tableType = Setup;
     dataPerCompany = false;
 
-    id: String(20) {
+    id: String(64) {
         notNull = true;
     };
     applicationTitle: String(100) {
         default = "BOS Enterprise Platform";
     };
-    companyLogoUrl: String(255);
+    companyLogoUrl: String(500);
+    companyLogoDarkUrl: String(500);
     welcomeMessage: String(255) {
         default = "Sign in to access your enterprise workspace.";
     };
     primaryColor: String(30) {
         default = "#4f46e5";
     };
+    activeLoginPage: String(100) {
+        default = "LoginPage";
+    };
+    layoutPreset: String(50) {
+        default = "split-executive";
+    };
+    heroIllustration: String(50);
     allowRememberMe: Boolean {
         default = true;
     };
     allowEmergencyFallback: Boolean {
-        default = true;
+        default = false;
     };
     ssoEnabled: Boolean {
         default = false;
@@ -242,7 +512,8 @@ table AuthConfiguration {
         default = "Corporate SSO";
     };
     ssoLoginUrl: String(255);
-    termsOfServiceUrl: String(255);
+    termsOfServiceUrl: String(500);
+    privacyPolicyUrl: String(500);
     supportEmail: String(100) {
         default = "admin@bos.local";
     };
@@ -259,14 +530,17 @@ table AuthConfiguration {
 
 tablelogic UserSessionLogic for UserSession {
     onInsert(rec, ctx) {
-        if (!rec.token || String(rec.token).trim().length === 0) {
-            throw new Error("Validation Failed: 'token' is required.");
+        if (!rec.tokenHash || String(rec.tokenHash).trim().length === 0) {
+            throw new Error("Validation Failed: 'tokenHash' is required.");
         }
         if (!rec.username || String(rec.username).trim().length === 0) {
             throw new Error("Validation Failed: 'username' is required.");
         }
+        if (!rec.sessionId) {
+            rec.sessionId = ctx.crypto.randomUUID();
+        }
         if (!rec.expiresAt) {
-            const exp = new Date(Date.now() + 60 * 60 * 1000);
+            const exp = new Date(Date.now() + 8 * 60 * 60 * 1000);
             rec.expiresAt = exp.toISOString();
         }
         rec.lastActivityAt = new Date().toISOString();
@@ -282,19 +556,44 @@ tablelogic SecurityAuditLogLogic for SecurityAuditLog {
             throw new Error("Validation Failed: Audit log requires 'action'.");
         }
 
-        // C.4: Concurrency-Serialized Linear Cryptographic Hash Chain
+        // Concurrency-Serialized Linear Cryptographic Hash Chain (ADR 0007)
+        const headKey = (ctx && ctx.tenantId && ctx.tenantId !== "00000000-0000-0000-0000-000000000000")
+            ? String(ctx.tenantId)
+            : "PRIMARY";
         let prev = "0000000000000000000000000000000000000000000000000000000000000000";
+        let head = null;
         try {
-            const lastLog = SecurityAuditLog.last();
-            if (lastLog && lastLog.hash) {
-                prev = lastLog.hash;
+            head = SecurityAuditChainHead.lock(headKey) || SecurityAuditChainHead.findFirst({ where: { id: headKey } });
+            if (head && head.lastHash) {
+                prev = head.lastHash;
             }
-        } catch (e) {}
+        } catch (e) {
+            try {
+                const lastLog = SecurityAuditLog.last();
+                if (lastLog && lastLog.hash) {
+                    prev = lastLog.hash;
+                }
+            } catch (e2) {}
+        }
 
         rec.prevHash = prev;
         const ts = rec._created_at || new Date().toISOString();
         const payload = `${prev}|${ts}|${rec.username}|${rec.action}|${rec.isSuccess}|${rec.ipAddress || ""}|${rec.details || ""}`;
-        rec.hash = ctx.crypto.sha256(payload);
+        const entryHash = ctx.crypto.sha256(payload);
+        rec.hash = entryHash;
+
+        SecurityAuditChainHead.upsert({
+            where: { id: headKey },
+            update: {
+                lastHash: entryHash,
+                entryCount: (Number(head && head.entryCount) || 0) + 1
+            },
+            create: {
+                id: headKey,
+                lastHash: entryHash,
+                entryCount: 1
+            }
+        });
     }
 
     onModify(rec, xRec, ctx) {
@@ -311,8 +610,8 @@ tablelogic AuthSetupLogic for AuthSetup {
         if (!rec.primaryKeyCode || String(rec.primaryKeyCode).trim().length === 0) {
             rec.primaryKeyCode = "PRIMARY";
         }
-        if (rec.minPasswordLength !== undefined && rec.minPasswordLength < 6) {
-            throw new Error("Validation Failed: 'minPasswordLength' must be at least 6 characters.");
+        if (rec.minPasswordLength !== undefined && rec.minPasswordLength < 8) {
+            throw new Error("Validation Failed: 'minPasswordLength' must be at least 8 characters.");
         }
         if (rec.maxFailedAttempts !== undefined && rec.maxFailedAttempts < 1) {
             throw new Error("Validation Failed: 'maxFailedAttempts' must be at least 1.");
@@ -326,8 +625,8 @@ tablelogic AuthSetupLogic for AuthSetup {
     }
 
     onModify(rec, xRec, ctx) {
-        if (rec.minPasswordLength !== undefined && rec.minPasswordLength < 6) {
-            throw new Error("Validation Failed: 'minPasswordLength' must be at least 6 characters.");
+        if (rec.minPasswordLength !== undefined && rec.minPasswordLength < 8) {
+            throw new Error("Validation Failed: 'minPasswordLength' must be at least 8 characters.");
         }
         if (rec.maxFailedAttempts !== undefined && rec.maxFailedAttempts < 1) {
             throw new Error("Validation Failed: 'maxFailedAttempts' must be at least 1.");
@@ -365,10 +664,16 @@ tablelogic AuthConfigurationLogic for AuthConfiguration {
 }
 
 // ----------------------------------------------------------------------------
-// 4. CODEUNIT: AuthManager (Central Identity, Auth, MFA & VITS Override Engine)
+// 4. CODEUNIT: AuthManager (Central Identity, MFA, Passkeys, OIDC & Sessions)
 // ----------------------------------------------------------------------------
 
 codeunit AuthManager {
+    @businessEvent
+    onBeforeAuthenticate(identifier: String, username: String, ipAddress: String, userAgent: String) {}
+
+    @businessEvent
+    onAfterAuthenticate(username: String, userId: String, authMethod: String, ipAddress: String) {}
+
     @businessEvent
     onUserAuthenticated(username: String, token: String) {}
 
@@ -382,7 +687,13 @@ codeunit AuthManager {
     onPasswordChanged(username: String) {}
 
     @businessEvent
-    onVitsOverrideInvoked(username: String, ipAddress: String) {}
+    onJitUserProvision(username: String, email: String, providerId: String) {}
+
+    @businessEvent
+    onMfaEnrolled(username: String, method: String) {}
+
+    @businessEvent
+    onSessionRevoked(username: String, sessionId: String) {}
 
     GetAuthSetup() {
         let setup = null;
@@ -392,30 +703,31 @@ codeunit AuthManager {
         if (!setup) {
             return {
                 primaryKeyCode: "PRIMARY",
-                minPasswordLength: 8,
-                requireUppercase: true,
-                requireLowercase: true,
-                requireDigit: true,
-                requireSpecialChar: true,
-                passwordExpiryDays: 90,
-                preventPasswordReuseCount: 3,
+                minPasswordLength: 12,
+                requireUppercase: false,
+                requireLowercase: false,
+                requireDigit: false,
+                requireSpecialChar: false,
+                passwordExpiryDays: 0,
+                preventPasswordReuseCount: 5,
                 forcePasswordChangeOnFirstLogin: false,
                 maxFailedAttempts: 5,
-                lockoutDurationMinutes: 30,
+                lockoutDurationMinutes: 15,
                 resetFailedAttemptsAfterMinutes: 15,
                 autoUnlockAfterLockout: true,
-                sessionTimeoutMinutes: 60,
+                sessionTimeoutMinutes: 480,
+                rememberSessionDays: 14,
                 maxConcurrentSessions: 5,
                 enforceIpBinding: false,
                 mfaPolicy: "Optional",
                 mfaGracePeriodDays: 7,
                 totpIssuerName: "BOS Enterprise",
-                allowGoogleLogin: true,
+                allowPasskeys: true,
+                allowRecoveryCodes: true,
+                trustedDeviceDays: 30,
                 allowPasswordReset: true,
                 resetTokenExpiryMinutes: 60,
-                allowSelfRegistration: false,
-                allowDeveloperOverride: true,
-                developerOverrideKey: "vits-super-dev-override-2026"
+                allowSelfRegistration: false
             };
         }
         return setup;
@@ -430,8 +742,10 @@ codeunit AuthManager {
         }
         const updated = AuthSetup.update("PRIMARY", patch);
         SecurityAuditLog.insert({
-            username: "system",
+            username: (ctx.user && ctx.user.id) ? String(ctx.user.id) : "system",
             action: "PasswordChanged",
+            ipAddress: (ctx.request && ctx.request.ipAddress) || "127.0.0.1",
+            userAgent: (ctx.request && ctx.request.userAgent) || "BOS-Client",
             details: "AuthSetup security policies updated.",
             isSuccess: true
         });
@@ -441,37 +755,38 @@ codeunit AuthManager {
     InitializeAuthSetup() {
         const defaults = {
             primaryKeyCode: "PRIMARY",
-            minPasswordLength: 8,
-            requireUppercase: true,
-            requireLowercase: true,
-            requireDigit: true,
-            requireSpecialChar: true,
-            passwordExpiryDays: 90,
-            preventPasswordReuseCount: 3,
+            minPasswordLength: 12,
+            requireUppercase: false,
+            requireLowercase: false,
+            requireDigit: false,
+            requireSpecialChar: false,
+            passwordExpiryDays: 0,
+            preventPasswordReuseCount: 5,
             forcePasswordChangeOnFirstLogin: false,
             maxFailedAttempts: 5,
-            lockoutDurationMinutes: 30,
+            lockoutDurationMinutes: 15,
             resetFailedAttemptsAfterMinutes: 15,
             autoUnlockAfterLockout: true,
-            sessionTimeoutMinutes: 60,
+            sessionTimeoutMinutes: 480,
+            rememberSessionDays: 14,
             maxConcurrentSessions: 5,
             enforceIpBinding: false,
             mfaPolicy: "Optional",
             mfaGracePeriodDays: 7,
             totpIssuerName: "BOS Enterprise",
-            allowGoogleLogin: true,
+            allowPasskeys: true,
+            allowRecoveryCodes: true,
+            trustedDeviceDays: 30,
             allowPasswordReset: true,
             resetTokenExpiryMinutes: 60,
-            allowSelfRegistration: false,
-            allowDeveloperOverride: true,
-            developerOverrideKey: "vits-super-dev-override-2026"
+            allowSelfRegistration: false
         };
         if (AuthSetup.get("PRIMARY")) {
             AuthSetup.update("PRIMARY", defaults);
         } else {
             AuthSetup.insert(defaults);
         }
-        return { success: true, message: "AuthSetup initialized to enterprise defaults." };
+        return { success: true, message: "AuthSetup initialized to NIST SP 800-63B-4 aligned defaults." };
     }
 
     // ------------------------------------------------------------------------
@@ -480,188 +795,548 @@ codeunit AuthManager {
     GetLoginConfiguration() {
         let conf = null;
         try {
-            conf = AuthConfiguration.get("DEFAULT");
+            conf = AuthConfiguration.get("PRIMARY");
         } catch (e) {}
-        if (!conf) {
-            return {
-                id: "DEFAULT",
-                applicationTitle: "BOS Enterprise Platform",
-                companyLogoUrl: "",
-                welcomeMessage: "Sign in to access your enterprise workspace.",
-                primaryColor: "#4f46e5",
-                allowRememberMe: true,
-                allowEmergencyFallback: true,
-                ssoEnabled: false,
-                ssoProviderName: "Corporate SSO",
-                ssoLoginUrl: "",
-                termsOfServiceUrl: "",
-                supportEmail: "admin@bos.local",
-                customDisclaimer: "Authorized personnel only. All access attempts are monitored and audited."
-            };
-        }
-        return conf;
+        const setup = ctx.call("AuthManager", "GetAuthSetup");
+        const base = conf || {
+            id: "PRIMARY",
+            applicationTitle: "BOS Enterprise Platform",
+            companyLogoUrl: "",
+            companyLogoDarkUrl: "",
+            welcomeMessage: "Sign in to access your enterprise workspace.",
+            primaryColor: "#4f46e5",
+            activeLoginPage: "LoginPage",
+            layoutPreset: "split-executive",
+            heroIllustration: "",
+            allowRememberMe: true,
+            allowEmergencyFallback: false,
+            ssoEnabled: false,
+            ssoProviderName: "Corporate SSO",
+            ssoLoginUrl: "",
+            termsOfServiceUrl: "",
+            privacyPolicyUrl: "",
+            supportEmail: "admin@bos.local",
+            customDisclaimer: "Authorized personnel only. All access attempts are monitored and audited."
+        };
+        return {
+            ...base,
+            // Emergency login is node TOML maintenance_mode + BOS_EMERGENCY_PASSWORD only.
+            allowEmergencyFallback: false,
+            minPasswordLength: Math.max(8, Number(setup && setup.minPasswordLength) || 12),
+            rememberSessionDays: Math.max(1, Number(setup && setup.rememberSessionDays) || 14),
+            trustedDeviceDays: Math.max(1, Number(setup && setup.trustedDeviceDays) || 30),
+            passkeyEnabled: setup ? (setup.allowPasskeys !== false) : true
+        };
     }
 
     UpdateLoginConfiguration(patchData: any) {
         let conf = null;
         try {
-            conf = AuthConfiguration.get("DEFAULT");
+            conf = AuthConfiguration.get("PRIMARY");
         } catch (e) {}
-        const payload = (rec && Object.keys(rec).length > 0) ? rec : patchData;
+        const payload = (rec && Object.keys(rec).length > 0) ? rec : (patchData || {});
+        // allow_emergency_fallback is frozen: node maintenance_mode is SSoT; never write from patch.
+        if (payload && typeof payload === "object") {
+            delete payload.allowEmergencyFallback;
+            delete payload.allow_emergency_fallback;
+        }
         if (!conf) {
             return AuthConfiguration.insert({
-                id: "DEFAULT",
+                id: "PRIMARY",
                 applicationTitle: payload.applicationTitle || "BOS Enterprise Platform",
                 companyLogoUrl: payload.companyLogoUrl || "",
+                companyLogoDarkUrl: payload.companyLogoDarkUrl || "",
                 welcomeMessage: payload.welcomeMessage || "Sign in to access your enterprise workspace.",
                 primaryColor: payload.primaryColor || "#4f46e5",
+                activeLoginPage: payload.activeLoginPage || "LoginPage",
+                layoutPreset: payload.layoutPreset || "split-executive",
+                heroIllustration: payload.heroIllustration || "",
                 allowRememberMe: payload.allowRememberMe !== undefined ? payload.allowRememberMe : true,
-                allowEmergencyFallback: payload.allowEmergencyFallback !== undefined ? payload.allowEmergencyFallback : true,
+                allowEmergencyFallback: false,
                 ssoEnabled: payload.ssoEnabled !== undefined ? payload.ssoEnabled : false,
                 ssoProviderName: payload.ssoProviderName || "Corporate SSO",
                 ssoLoginUrl: payload.ssoLoginUrl || "",
                 termsOfServiceUrl: payload.termsOfServiceUrl || "",
+                privacyPolicyUrl: payload.privacyPolicyUrl || "",
                 supportEmail: payload.supportEmail || "admin@bos.local",
-                customDisclaimer: payload.customDisclaimer || "Authorized personnel only."
+                customDisclaimer: payload.customDisclaimer || "Authorized personnel only. All access attempts are monitored and audited."
             });
         }
-        return AuthConfiguration.update("DEFAULT", payload);
+        return AuthConfiguration.update("PRIMARY", payload);
     }
 
     // ------------------------------------------------------------------------
-    // Emergency & Super Developer (VITS) Bypass Override
+    // Identifier Resolution, Home Realm Discovery & Password Policy
     // ------------------------------------------------------------------------
-    EmergencyDeveloperOverride(overrideSecret: String, targetUsername: String, ipAddress: String) {
-        const secret = (rec && rec.overrideSecret !== undefined) ? rec.overrideSecret : overrideSecret;
-        const u = (rec && rec.targetUsername !== undefined) ? rec.targetUsername : (targetUsername || "admin");
-        const ip = (rec && rec.ipAddress !== undefined) ? rec.ipAddress : (ipAddress || "127.0.0.1");
+    ResolveUserIdentifier(identifier: String) {
+        const raw = (rec && rec.identifier !== undefined) ? rec.identifier : identifier;
+        const clean = String(raw || "").trim();
+        if (!clean) return null;
+
+        let userRec = User.get(clean);
+        if (userRec) return userRec;
+
+        const lower = clean.toLowerCase();
+        userRec = User.get(lower);
+        if (userRec) return userRec;
+
+        if (typeof User.findMany === "function") {
+            const byEmail = User.findMany({ where: { email: lower }, take: 2 }) || [];
+            if (byEmail.length === 1) return byEmail[0];
+        }
+        return null;
+    }
+
+    DiscoverIdentifier(identifier: String) {
+        const raw = (rec && rec.identifier !== undefined) ? rec.identifier : identifier;
+        const clean = String(raw || "").trim().toLowerCase();
+        const cfg = ctx.call("AuthManager", "GetLoginConfiguration");
+        const methods = ["password"];
+
+        const providers = (typeof ExternalAuthProvider !== "undefined" && typeof ExternalAuthProvider.findMany === "function")
+            ? (ExternalAuthProvider.findMany({ where: { isEnabled: true } }) || [])
+            : [];
+
+        let matchedProvider = null;
+        if (clean.includes("@")) {
+            const domain = clean.split("@")[1] || "";
+            for (const p of providers) {
+                const domList = String(p.allowedDomains || "")
+                    .split(",")
+                    .map(d => d.trim().toLowerCase())
+                    .filter(Boolean);
+                if (domList.includes(domain)) {
+                    matchedProvider = {
+                        providerId: p.providerId,
+                        name: p.name,
+                        providerType: p.providerType,
+                        iconName: p.iconName || "",
+                        enforceSso: Boolean(p.enforceSso)
+                    };
+                    methods.push("oidc");
+                    break;
+                }
+            }
+        }
+
+        const userRec = ctx.call("AuthManager", "ResolveUserIdentifier", { identifier: clean });
+        let hasPasskey = false;
+        if (userRec && typeof UserPasskey.count === "function") {
+            try {
+                hasPasskey = Number(UserPasskey.count({ username: userRec.username })) > 0;
+            } catch (e) {}
+        }
+        if (hasPasskey) {
+            methods.push("passkey");
+        }
+
+        const ssoEnforced = Boolean(matchedProvider && matchedProvider.enforceSso);
+        return {
+            found: Boolean(userRec || matchedProvider),
+            tenantTitle: (cfg && cfg.applicationTitle) || "BOS Enterprise Platform",
+            ssoProvider: matchedProvider,
+            ssoEnforced: ssoEnforced,
+            hasPasskey: hasPasskey,
+            recommendedMethod: matchedProvider ? "oidc" : (hasPasskey ? "passkey" : "password"),
+            allowedMethods: ssoEnforced ? ["oidc"] : methods
+        };
+    }
+
+    ValidatePasswordPolicy(username: String, password: String) {
+        const u = String((rec && rec.username !== undefined) ? rec.username : (username || "")).trim();
+        const p = String((rec && rec.password !== undefined) ? rec.password : (password || ""));
+        const setup = ctx.call("AuthManager", "GetAuthSetup");
+        const minLen = Math.max(8, Number(setup.minPasswordLength) || 12);
+
+        if (p.length < minLen) {
+            throw new Error(`Validation Failed: Password must be at least ${minLen} characters long.`);
+        }
+        if (setup.requireUppercase && !/[A-Z]/.test(p)) {
+            throw new Error("Validation Failed: Password must include at least one uppercase letter.");
+        }
+        if (setup.requireLowercase && !/[a-z]/.test(p)) {
+            throw new Error("Validation Failed: Password must include at least one lowercase letter.");
+        }
+        if (setup.requireDigit && !/[0-9]/.test(p)) {
+            throw new Error("Validation Failed: Password must include at least one numeric digit.");
+        }
+        if (setup.requireSpecialChar && !/[^A-Za-z0-9]/.test(p)) {
+            throw new Error("Validation Failed: Password must include at least one special character.");
+        }
+
+        const lowerPwd = p.toLowerCase();
+        const breachedCommon = [
+            "password1234",
+            "password123456",
+            "123456789012",
+            "qwertyuiop12",
+            "admin1234567",
+            "welcome12345",
+            "changeme1234",
+            "letmein12345"
+        ];
+        if (breachedCommon.includes(lowerPwd)) {
+            throw new Error("Validation Failed: Chosen password is too common and appears in known breach lists.");
+        }
+        if (u && u.length >= 4 && lowerPwd.includes(u.toLowerCase())) {
+            throw new Error("Validation Failed: Password cannot contain your username.");
+        }
+
+        const reuseCount = Number(setup.preventPasswordReuseCount) || 0;
+        if (u && reuseCount > 0 && typeof UserPasswordHistory.findMany === "function") {
+            const recent = UserPasswordHistory.findMany({
+                where: { username: u },
+                orderBy: { recordedAt: "desc" },
+                take: reuseCount
+            }) || [];
+            for (const entry of recent) {
+                if (entry.passwordHash && ctx.crypto.passwordVerify(p, entry.passwordHash)) {
+                    throw new Error(`Validation Failed: You cannot reuse any of your last ${reuseCount} passwords.`);
+                }
+            }
+        }
+        return { valid: true };
+    }
+
+    // ------------------------------------------------------------------------
+    // Internal Verified Session Minting (depth > 0 only)
+    // ------------------------------------------------------------------------
+    MintVerifiedSession(
+        username: String,
+        authMethod: String,
+        mfaVerified: Boolean,
+        ipAddress: String,
+        userAgent: String,
+        rememberMe: Boolean
+    ) {
+        const targetUser = String((rec && rec.username !== undefined) ? rec.username : (username || "")).trim();
+        const method = String((rec && rec.authMethod !== undefined) ? rec.authMethod : (authMethod || "password")).trim();
+        const mfaDone = (rec && rec.mfaVerified !== undefined) ? Boolean(rec.mfaVerified) : Boolean(mfaVerified);
+        const wantRemember = (rec && rec.rememberMe !== undefined) ? Boolean(rec.rememberMe) : Boolean(rememberMe);
+        const ip = String((rec && rec.ipAddress) || ipAddress || (ctx.request && ctx.request.ipAddress) || "127.0.0.1");
+        const ua = String((rec && rec.userAgent) || userAgent || (ctx.request && ctx.request.userAgent) || "BOS-Client");
+
+        if (!targetUser) {
+            return { authenticated: false, reason: "INVALID_CREDENTIALS" };
+        }
+        const userRec = User.get(targetUser);
+        if (!userRec || userRec.status !== "Active" || userRec.isActive === false) {
+            return { authenticated: false, reason: "ACCOUNT_INACTIVE" };
+        }
+
+        const roleAssignments = (typeof UserRole.findMany === "function"
+            ? UserRole.findMany({ username: targetUser })
+            : (UserRole.find ? UserRole.find({ username: targetUser }) : [])) || [];
+        const globalRoles = roleAssignments.map(r => r.roleCode || r.role_code).filter(Boolean);
+
+        const companyAssignments = (typeof UserCompanyAccess.findMany === "function"
+            ? UserCompanyAccess.findMany({ username: targetUser })
+            : (UserCompanyAccess.find ? UserCompanyAccess.find({ username: targetUser }) : [])) || [];
+        const companyRoles = companyAssignments.map(c => c.roleId || c.role_id).filter(Boolean);
+
+        const roleMap = {};
+        for (const r of globalRoles) {
+            if (r) roleMap[String(r).trim().toUpperCase()] = String(r).trim();
+        }
+        for (const r of companyRoles) {
+            if (r) roleMap[String(r).trim().toUpperCase()] = String(r).trim();
+        }
+        const roles = Object.values(roleMap);
+
+        if (!roles || roles.length === 0) {
+            SecurityAuditLog.insert({
+                username: targetUser,
+                action: "LoginRejectedNoRoles",
+                ipAddress: ip,
+                userAgent: ua,
+                authMethod: method,
+                details: "Login denied: No security roles assigned to user in database.",
+                isSuccess: false
+            });
+            return {
+                authenticated: false,
+                reason: "NO_ROLES_ASSIGNED",
+                message: "Access Denied: No security roles have been assigned to your account. Please contact your system administrator to assign role permissions."
+            };
+        }
+
+        const isSuperUser = roles.some(r => String(r).toUpperCase() === "SUPER");
+        if (!isSuperUser && companyAssignments.length === 0) {
+            SecurityAuditLog.insert({
+                username: targetUser,
+                action: "LoginRejectedNoCompany",
+                ipAddress: ip,
+                userAgent: ua,
+                authMethod: method,
+                details: "Login denied: No company access assigned to user in database.",
+                isSuccess: false
+            });
+            return {
+                authenticated: false,
+                reason: "NO_COMPANY_ASSIGNED",
+                message: "Access Denied: No company access has been assigned to your account. Please contact your system administrator to assign company access."
+            };
+        }
 
         const setup = ctx.call("AuthManager", "GetAuthSetup");
-        if (!setup.allowDeveloperOverride) {
-            SecurityAuditLog.insert({
-                username: String(u),
-                action: "LoginFailed",
-                ipAddress: String(ip),
-                details: "Developer emergency override rejected: Override feature is disabled in AuthSetup.",
-                isSuccess: false
-            });
-            throw new Error("Security Alert: Developer emergency override is disabled on this node.");
+        let secSettings = null;
+        try {
+            secSettings = UserSecuritySetting.get(targetUser);
+        } catch (e) {}
+
+        const isFirstLogin = !userRec.lastLoginAt;
+        if (!secSettings) {
+            try {
+                UserSecuritySetting.insert({
+                    username: targetUser,
+                    mfaMethod: "None",
+                    mfaEnabled: false,
+                    maxConcurrentSessions: setup.maxConcurrentSessions || 5,
+                    mustChangePassword: isFirstLogin || setup.forcePasswordChangeOnFirstLogin || false,
+                    passwordExpiryDays: setup.passwordExpiryDays || 0
+                });
+                secSettings = { mustChangePassword: isFirstLogin || setup.forcePasswordChangeOnFirstLogin || false };
+            } catch (e) {
+                SecurityAuditLog.insert({
+                    username: targetUser,
+                    action: "LoginRejectedSecuritySetting",
+                    ipAddress: ip,
+                    userAgent: ua,
+                    authMethod: method,
+                    details: "Login denied: UserSecuritySetting insert failed.",
+                    isSuccess: false
+                });
+                return {
+                    authenticated: false,
+                    reason: "SECURITY_SETTING_FAILED",
+                    message: "Access Denied: Security settings could not be initialized for this account."
+                };
+            }
         }
 
-        // C.3: Production Environment Hardening
-        const isProd = (ctx && (ctx.isProduction === true || ctx.environment === "production"))
-            || (typeof process !== "undefined" && process.env && (process.env.BOS_ENV === "production" || process.env.NODE_ENV === "production"));
-
-        const defaultSecret = "vits-super-dev-override-2026";
-        const currentKey = setup.developerOverrideKey ? String(setup.developerOverrideKey).trim() : defaultSecret;
-
-        if (isProd && currentKey === defaultSecret) {
-            SecurityAuditLog.insert({
-                username: String(u),
-                action: "LoginFailed",
-                ipAddress: String(ip),
-                details: "CRITICAL SECURITY ALERT: Developer emergency override rejected. Default override key cannot be used in production.",
-                isSuccess: false
-            });
-            throw new Error("Security Violation: Default developer override key is strictly forbidden in production environments. Configure a custom hardened secret in AuthSetup or disable developer override.");
+        // Enforce maxConcurrentSessions (evict oldest active session when exceeded)
+        const maxSessions = Math.max(1, Number((secSettings && secSettings.maxConcurrentSessions) || setup.maxConcurrentSessions) || 5);
+        if (typeof UserSession.findMany === "function") {
+            const activeSessions = UserSession.findMany({
+                where: { username: targetUser, sessionState: "Active" },
+                orderBy: { expiresAt: "asc" }
+            }) || [];
+            if (activeSessions.length >= maxSessions) {
+                const excess = activeSessions.length - maxSessions + 1;
+                for (let i = 0; i < excess; i++) {
+                    const oldSess = activeSessions[i];
+                    if (oldSess && oldSess.sessionId) {
+                        UserSession.update(oldSess.sessionId, { sessionState: "Terminated" });
+                    }
+                }
+            }
         }
 
-        if (!secret || String(secret).trim() !== currentKey) {
-            SecurityAuditLog.insert({
-                username: String(u),
-                action: "LoginFailed",
-                ipAddress: String(ip),
-                details: "Unauthorized attempt to invoke VITS Developer Emergency Override: Invalid secret key provided.",
-                isSuccess: false
-            });
-            throw new Error("Security Alert: Invalid emergency developer override key.");
-        }
-
-        const targetUser = String(u).trim();
-        let userRec = User.get(targetUser);
-        if (!userRec) {
-            // Idempotently create root super admin if missing
-            userRec = User.insert({
-                username: targetUser,
-                passwordHash: ctx.crypto.bcryptHash("DevPass@123"),
-                email: `${targetUser}@system.local`,
-                fullName: "VITS Super Developer Stand-In",
-                userType: "Internal",
-                status: "Active",
-                isActive: true,
-                failedAttempts: 0
-            });
-        }
-
-        // Auto-unlock if locked
-        if (userRec.status === "LockedOut" || userRec.failedAttempts > 0) {
-            User.update(targetUser, {
-                status: "Active",
-                failedAttempts: 0,
-                lockoutUntil: null
-            });
-        }
-
-        // Generate high-privilege emergency session
         const rawTokenBytes = ctx.crypto.randomBytes(32).toHex();
-        const sessionToken = `bos_sess_vits_${rawTokenBytes}`;
-        const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+        const rawToken = `bos_sess_${rawTokenBytes}`;
+        const tokenHash = ctx.crypto.sha256(rawToken);
+        const tokenPrefix = rawToken.slice(0, 12);
+        let loginCfg = null;
+        try {
+            loginCfg = AuthConfiguration.get("PRIMARY");
+        } catch (e) {}
+        const allowRemember = !loginCfg || loginCfg.allowRememberMe !== false;
+        const persistentCookie = Boolean(wantRemember && allowRemember);
+        const rememberDays = Math.max(1, Number(setup.rememberSessionDays) || 14);
+        const timeoutMinutes = Number(setup.sessionTimeoutMinutes) || 480;
+        const maxAgeSeconds = persistentCookie ? (rememberDays * 86400) : null;
+        const ttlMs = persistentCookie ? (rememberDays * 86400 * 1000) : (timeoutMinutes * 60 * 1000);
+        const expiresAt = new Date(Date.now() + ttlMs).toISOString();
+        const sessionId = ctx.crypto.randomUUID();
+        const realUserId = userRec._id || userRec.id || ctx.crypto.randomUUID();
 
         UserSession.insert({
-            token: sessionToken,
+            sessionId: sessionId,
+            tokenHash: tokenHash,
+            tokenPrefix: tokenPrefix,
+            userId: realUserId,
             username: targetUser,
-            ipAddress: String(ip),
-            userAgent: "BOS-VITS-SuperDev-Engine",
+            authMethod: method,
+            mfaVerifiedAt: mfaDone ? new Date().toISOString() : null,
+            ipAddress: ip,
+            userAgent: ua,
             sessionState: "Active",
             expiresAt: expiresAt,
-            lastActivityAt: new Date().toISOString(),
-            isVitsOverride: true
+            lastActivityAt: new Date().toISOString()
+        });
+
+        User.update(targetUser, {
+            failedAttempts: 0,
+            lockoutUntil: null,
+            lastLoginAt: new Date().toISOString()
         });
 
         SecurityAuditLog.insert({
             username: targetUser,
-            action: "VitsOverrideInvoked",
-            ipAddress: String(ip),
-            details: "VITS Super Developer emergency override invoked. Full unrestricted access granted.",
+            action: method === "passkey" ? "PasskeyAuthenticated" : (method === "oidc" ? "OidcAuthenticated" : "LoginSuccess"),
+            ipAddress: ip,
+            userAgent: ua,
+            authMethod: method,
+            details: `User authenticated successfully via ${method}.`,
             isSuccess: true
         });
 
+        const companyCodes = [...new Set(companyAssignments.map(c => c.companyCode || c.company_code).filter(Boolean))];
+        const companyNameMap = {};
+        if (companyCodes.length > 0 && typeof Company.findMany === "function") {
+            const compRows = Company.findMany({ where: { code: { in: companyCodes } }, select: ["code", "name"] }) || [];
+            for (const cr of compRows) {
+                if (cr && cr.code) companyNameMap[cr.code] = cr.name || cr.code;
+            }
+        }
+
+        const authorizedCompanies = companyAssignments.map(c => {
+            const code = c.companyCode || c.company_code;
+            let compName = companyNameMap[code] || code;
+            if (!companyNameMap[code]) {
+                try {
+                    const compRec = Company.get(code);
+                    if (compRec && compRec.name) compName = compRec.name;
+                } catch (e) {}
+            }
+            return {
+                code: code,
+                name: compName,
+                roleId: c.roleId || c.role_id,
+                isDefault: Boolean(c.isDefault || c.is_default)
+            };
+        });
+        const defaultAccess = authorizedCompanies.find(a => a.isDefault) || authorizedCompanies[0];
+        const defaultCompany = defaultAccess ? (defaultAccess.name || defaultAccess.code) : "MAIN_COMPANY";
+        const personalization = UserPersonalization.get(targetUser) || {};
+
+        let mustChangePwd = Boolean(secSettings && secSettings.mustChangePassword);
+        const expiryDays = Number(setup.passwordExpiryDays) || 0;
+        if (!mustChangePwd && expiryDays > 0 && userRec.passwordChangedAt) {
+            const changedMs = new Date(userRec.passwordChangedAt).getTime();
+            if (changedMs > 0 && (Date.now() - changedMs) > expiryDays * 24 * 60 * 60 * 1000) {
+                mustChangePwd = true;
+            }
+        }
+
+        try {
+            ctx.events.publish("AuthManager", "onAfterAuthenticate", {
+                username: targetUser,
+                userId: realUserId,
+                authMethod: method,
+                ipAddress: ip
+            });
+            ctx.events.publish("AuthManager", "onUserAuthenticated", {
+                username: targetUser,
+                token: tokenPrefix
+            });
+        } catch (e) {}
+
         return {
             authenticated: true,
-            isVitsOverride: true,
-            token: sessionToken,
+            token: rawToken,
+            sessionId: sessionId,
+            userId: realUserId,
             username: targetUser,
-            roles: ["SUPER", "ADMIN", "Global Admin"],
+            fullName: userRec.fullName || targetUser,
+            email: userRec.email,
+            roles: roles,
+            authorizedCompanies: authorizedCompanies,
+            companies: authorizedCompanies.length > 0 ? authorizedCompanies : undefined,
+            defaultCompany: defaultCompany,
             expiresAt: expiresAt,
-            message: "VITS Developer Override active: Full administrative access granted without lockouts."
+            persistentCookie: persistentCookie,
+            maxAgeSeconds: maxAgeSeconds,
+            mustChangePassword: mustChangePwd,
+            mfaRequired: false,
+            personalization: personalization
         };
     }
 
     // ------------------------------------------------------------------------
-    // Standard User Authentication
+    // Standard User Authentication (with 2-Phase MFA Gate)
     // ------------------------------------------------------------------------
-    Authenticate(username: String, password: String, ipAddress: String, userAgent: String) {
-        const u = (rec && rec.username !== undefined) ? rec.username : username;
+    Authenticate(username: String, password: String, ipAddress: String, userAgent: String, rememberMe: Boolean) {
+        const rawIdent = (rec && rec.identifier !== undefined) ? rec.identifier : ((rec && rec.username !== undefined) ? rec.username : username);
         const p = (rec && rec.password !== undefined) ? rec.password : password;
-        const ip = (rec && rec.ipAddress !== undefined) ? rec.ipAddress : (ipAddress || "127.0.0.1");
-        const ua = (rec && rec.userAgent !== undefined) ? rec.userAgent : (userAgent || "BOS-Client");
+        const wantRemember = (rec && rec.rememberMe !== undefined) ? Boolean(rec.rememberMe) : Boolean(rememberMe);
+        const reqIp = (ctx.request && ctx.request.ipAddress) ? String(ctx.request.ipAddress) : "";
+        const ipRaw = reqIp || ((rec && typeof rec.ipAddress === "string" && rec.ipAddress) ? rec.ipAddress : (typeof ipAddress === "string" && ipAddress ? ipAddress : "127.0.0.1"));
+        const ip = (ipRaw === "[object Object]") ? "127.0.0.1" : ipRaw;
+        const ua = (ctx.request && ctx.request.userAgent) ? String(ctx.request.userAgent) : ((rec && rec.userAgent !== undefined) ? String(rec.userAgent) : (userAgent || "BOS-Client"));
 
-        if (!u || !p) {
+        if (!rawIdent || !p) {
             throw new Error("Missing Credentials: username and password are required.");
         }
 
-        const targetUser = String(u).trim();
-        const userRec = User.get(targetUser);
+        const cleanIdent = String(rawIdent).trim();
+        const userRec = ctx.call("AuthManager", "ResolveUserIdentifier", { identifier: cleanIdent });
+        const targetUser = userRec ? String(userRec.username) : cleanIdent;
+
+        // Enforce strict per-domain SSO-only policy (block local password bypass)
+        const domainCandidate = (userRec && userRec.email && String(userRec.email).includes("@"))
+            ? String(userRec.email).split("@")[1].trim().toLowerCase()
+            : (cleanIdent.includes("@") ? cleanIdent.split("@")[1].trim().toLowerCase() : "");
+        if (domainCandidate && typeof ExternalAuthProvider !== "undefined" && typeof ExternalAuthProvider.findMany === "function") {
+            try {
+                const providers = ExternalAuthProvider.findMany({ where: { isEnabled: true } }) || [];
+                for (const prov of providers) {
+                    if (!prov || !prov.enforceSso) continue;
+                    const domList = String(prov.allowedDomains || "")
+                        .split(",")
+                        .map(d => d.trim().toLowerCase())
+                        .filter(Boolean);
+                    if (domList.includes(domainCandidate)) {
+                        SecurityAuditLog.insert({
+                            username: targetUser,
+                            action: "LoginFailed",
+                            ipAddress: ip,
+                            userAgent: ua,
+                            authMethod: "password",
+                            details: `Local password login blocked: domain '${domainCandidate}' enforces SSO provider '${prov.providerId}'.`,
+                            isSuccess: false
+                        });
+                        return {
+                            authenticated: false,
+                            reason: "SSO_REQUIRED",
+                            ssoProviderId: prov.providerId,
+                            ssoProviderName: prov.name,
+                            message: `Your organization requires signing in with ${prov.name}.`
+                        };
+                    }
+                }
+            } catch (e) {}
+        }
+
+        try {
+            const veto = ctx.events.publish("AuthManager", "onBeforeAuthenticate", {
+                identifier: cleanIdent,
+                username: targetUser,
+                ipAddress: ip,
+                userAgent: ua
+            });
+            if (veto && veto.cancel) {
+                return {
+                    authenticated: false,
+                    reason: veto.code || "AUTH_BLOCKED",
+                    message: veto.reason || "Sign in blocked by authentication policy."
+                };
+            }
+        } catch (e) {}
 
         if (!userRec) {
             SecurityAuditLog.insert({
                 username: targetUser,
                 action: "LoginFailed",
-                ipAddress: String(ip),
-                userAgent: String(ua),
+                ipAddress: ip,
+                userAgent: ua,
+                authMethod: "password",
                 details: "Authentication failed: Account not found.",
                 isSuccess: false
             });
+            try {
+                ctx.events.publish("AuthManager", "onAuthenticationFailed", { username: targetUser, reason: "INVALID_CREDENTIALS" });
+            } catch (e) {}
             return { authenticated: false, reason: "INVALID_CREDENTIALS" };
         }
 
@@ -670,7 +1345,6 @@ codeunit AuthManager {
         // Dynamic Account Lockout & Auto-Unlock Evaluation
         if (userRec.status === "LockedOut" || (userRec.lockoutUntil && new Date(userRec.lockoutUntil) > new Date())) {
             if (setup.autoUnlockAfterLockout && userRec.lockoutUntil && new Date(userRec.lockoutUntil) <= new Date()) {
-                // Auto-unlock window expired
                 User.update(targetUser, {
                     status: "Active",
                     failedAttempts: 0,
@@ -682,8 +1356,9 @@ codeunit AuthManager {
                 SecurityAuditLog.insert({
                     username: targetUser,
                     action: "LoginFailed",
-                    ipAddress: String(ip),
-                    userAgent: String(ua),
+                    ipAddress: ip,
+                    userAgent: ua,
+                    authMethod: "password",
                     details: "Authentication rejected: Account is currently locked out.",
                     isSuccess: false
                 });
@@ -699,16 +1374,17 @@ codeunit AuthManager {
             SecurityAuditLog.insert({
                 username: targetUser,
                 action: "LoginFailed",
-                ipAddress: String(ip),
-                userAgent: String(ua),
+                ipAddress: ip,
+                userAgent: ua,
+                authMethod: "password",
                 details: `Authentication rejected: Account status is ${userRec.status}.`,
                 isSuccess: false
             });
             return { authenticated: false, reason: "ACCOUNT_INACTIVE" };
         }
 
-        // Argon2 Password Verification
-        const passwordMatches = ctx.crypto.bcryptVerify(String(p), userRec.passwordHash || userRec.password_hash);
+        const storedHash = String(userRec.passwordHash || userRec.password_hash || "");
+        const passwordMatches = ctx.crypto.passwordVerify(String(p), storedHash);
 
         if (!passwordMatches) {
             const nextAttempts = (userRec.failedAttempts || 0) + 1;
@@ -716,12 +1392,10 @@ codeunit AuthManager {
             const isLockoutThreshold = nextAttempts >= maxAllowed;
 
             const patch = { failedAttempts: nextAttempts };
-
             if (isLockoutThreshold) {
-                const durMin = setup.lockoutDurationMinutes || 30;
-                const lockoutDate = new Date(Date.now() + durMin * 60 * 1000);
+                const durMin = setup.lockoutDurationMinutes || 15;
                 patch.status = "LockedOut";
-                patch.lockoutUntil = lockoutDate.toISOString();
+                patch.lockoutUntil = new Date(Date.now() + durMin * 60 * 1000).toISOString();
             }
 
             User.update(targetUser, patch);
@@ -729,98 +1403,476 @@ codeunit AuthManager {
             SecurityAuditLog.insert({
                 username: targetUser,
                 action: isLockoutThreshold ? "AccountLocked" : "LoginFailed",
-                ipAddress: String(ip),
-                userAgent: String(ua),
+                ipAddress: ip,
+                userAgent: ua,
+                authMethod: "password",
                 details: isLockoutThreshold
                     ? `Account locked after ${nextAttempts} failed login attempts.`
                     : `Password mismatch (attempt ${nextAttempts} of ${maxAllowed}).`,
                 isSuccess: false
             });
+            try {
+                ctx.events.publish("AuthManager", isLockoutThreshold ? "onUserLocked" : "onAuthenticationFailed", {
+                    username: targetUser,
+                    reason: isLockoutThreshold ? "ACCOUNT_LOCKED" : "INVALID_CREDENTIALS"
+                });
+            } catch (e) {}
 
             return {
                 authenticated: false,
-                reason: isLockoutThreshold ? "ACCOUNT_LOCKED" : "INVALID_CREDENTIALS",
-                attemptsRemaining: Math.max(0, maxAllowed - nextAttempts)
+                reason: isLockoutThreshold ? "ACCOUNT_LOCKED" : "INVALID_CREDENTIALS"
             };
         }
 
-        // Reset failed attempts on success
-        User.update(targetUser, {
-            failedAttempts: 0,
-            lockoutUntil: null,
-            lastLoginAt: new Date().toISOString()
-        });
+        // Transparently rehash legacy password hashes (e.g. bcrypt -> Argon2id)
+        if (ctx.crypto.passwordNeedsRehash(storedHash)) {
+            try {
+                User.update(targetUser, {
+                    passwordHash: ctx.crypto.passwordHash(String(p))
+                });
+            } catch (e) {}
+        }
 
-        // Generate session token
-        const rawTokenBytes = ctx.crypto.randomBytes(32).toHex();
-        const sessionToken = `bos_sess_${rawTokenBytes}`;
-        const timeoutMinutes = setup.sessionTimeoutMinutes || 60;
-        const expiresAt = new Date(Date.now() + timeoutMinutes * 60 * 1000).toISOString();
+        // Determine if Factor 2 (MFA) is required
+        let secSettings = null;
+        try {
+            secSettings = UserSecuritySetting.get(targetUser);
+        } catch (e) {}
 
-        UserSession.insert({
-            token: sessionToken,
+        const roleRows = (typeof UserRole.findMany === "function" ? UserRole.findMany({ username: targetUser }) : []) || [];
+        const isAdmin = roleRows.some(r => ["SUPER", "ADMIN", "PLATFORM_SUPER"].includes(String(r.roleCode || "").toUpperCase()));
+        const mfaPolicy = String(setup.mfaPolicy || "Optional");
+        const mfaRequiredByUser = Boolean(secSettings && secSettings.mfaEnabled);
+        const mfaRequiredByPolicy = mfaPolicy === "RequiredForAll" || (mfaPolicy === "RequiredForAdmins" && isAdmin);
+
+        if ((mfaRequiredByUser || mfaRequiredByPolicy) && mfaPolicy !== "Disabled") {
+            // Check trusted device cookie token
+            const dtRaw = (ctx.request && ctx.request.trustedDeviceToken) || (rec && rec.trustedDeviceToken) || "";
+            let deviceTrusted = false;
+            if (dtRaw && typeof UserTrustedDevice.findMany === "function") {
+                const dtHash = ctx.crypto.sha256(String(dtRaw));
+                const devRows = UserTrustedDevice.findMany({
+                    where: { tokenHash: dtHash, username: targetUser, revoked: false },
+                    take: 1
+                }) || [];
+                if (devRows.length > 0 && new Date(devRows[0].expiresAt) > new Date()) {
+                    deviceTrusted = true;
+                }
+            }
+
+            if (!deviceTrusted) {
+                const challengeId = `mfa_${ctx.crypto.randomBytes(24).toHex()}`;
+                const availableMethods = [];
+                if (secSettings && secSettings.mfaSecret) {
+                    availableMethods.push("TOTP");
+                }
+                if (userRec.email) {
+                    availableMethods.push("EmailOTP");
+                }
+                if (setup.allowRecoveryCodes !== false) {
+                    availableMethods.push("RecoveryCode");
+                }
+                if (availableMethods.length === 0) {
+                    return {
+                        authenticated: false,
+                        reason: "MFA_NO_METHODS",
+                        message: "MFA is required but no usable method is available (TOTP secret, email OTP, or recovery codes)."
+                    };
+                }
+                const preferred = (secSettings && secSettings.mfaMethod && secSettings.mfaMethod !== "None")
+                    ? String(secSettings.mfaMethod)
+                    : availableMethods[0];
+
+                let otpHash = "";
+                let emailDelivery = "not_applicable";
+                if (preferred === "EmailOTP" || !secSettings || !secSettings.mfaSecret) {
+                    const otp = String(parseInt(ctx.crypto.randomBytes(3).toHex(), 16) % 1000000).padStart(6, "0");
+                    otpHash = ctx.crypto.passwordHash(otp);
+                    if (preferred === "EmailOTP") {
+                        if (!userRec.email || !ctx.email.validateAddress(userRec.email)) {
+                            return {
+                                authenticated: false,
+                                reason: "MFA_EMAIL_UNAVAILABLE",
+                                message: "Email OTP is required but this account has no usable email address.",
+                                emailDelivery: "skipped_no_address"
+                            };
+                        }
+                        let deliveryReady = false;
+                        try {
+                            const emailSetup = EmailSetup.get("PRIMARY");
+                            if (emailSetup && emailSetup.isEnabled !== false) {
+                                const accId = String(emailSetup.defaultAccountId || "PRIMARY").trim() || "PRIMARY";
+                                const acc = EmailAccount.get(accId);
+                                deliveryReady = !!(acc && acc.isActive);
+                            }
+                        } catch (e) {
+                            deliveryReady = false;
+                        }
+                        if (!deliveryReady) {
+                            return {
+                                authenticated: false,
+                                reason: "MFA_EMAIL_UNAVAILABLE",
+                                message: "Email OTP cannot be sent: no active EmailAccount is configured.",
+                                emailDelivery: "unavailable"
+                            };
+                        }
+                        try {
+                            ctx.events.enqueueOutbox("AuthManager", "MfaOtpRequested", {
+                                username: targetUser,
+                                email: userRec.email,
+                                code: otp,
+                                challengeId: challengeId,
+                                expiresInMinutes: 5
+                            });
+                        } catch (e) {}
+                        try {
+                            const cfg = ctx.call("AuthManager", "GetLoginConfiguration");
+                            ctx.email.sendTemplate("AUTH_MFA_OTP", {
+                                to: userRec.email,
+                                scenario: "MfaOtp",
+                                priority: "Critical",
+                                idempotencyKey: `mfa_${challengeId}`,
+                                variables: {
+                                    fullName: userRec.fullName || targetUser,
+                                    username: targetUser,
+                                    code: otp,
+                                    expiresMinutes: "5",
+                                    appTitle: (cfg && cfg.applicationTitle) || "BOS Enterprise",
+                                    supportEmail: (cfg && cfg.supportEmail) || "support@bos.local"
+                                }
+                            });
+                            emailDelivery = "queued";
+                        } catch (e) {
+                            return {
+                                authenticated: false,
+                                reason: "MFA_EMAIL_FAILED",
+                                message: "Email OTP could not be queued for delivery. Check Email Setup.",
+                                emailDelivery: "failed"
+                            };
+                        }
+                    } else {
+                        try {
+                            ctx.events.enqueueOutbox("AuthManager", "MfaOtpRequested", {
+                                username: targetUser,
+                                email: userRec.email,
+                                code: otp,
+                                challengeId: challengeId,
+                                expiresInMinutes: 5
+                            });
+                        } catch (e) {}
+                        if (userRec.email && ctx.email.validateAddress(userRec.email)) {
+                            try {
+                                const emailSetup = EmailSetup.get("PRIMARY");
+                                let deliveryReady = false;
+                                if (emailSetup && emailSetup.isEnabled !== false) {
+                                    const accId = String(emailSetup.defaultAccountId || "PRIMARY").trim() || "PRIMARY";
+                                    const acc = EmailAccount.get(accId);
+                                    deliveryReady = !!(acc && acc.isActive);
+                                }
+                                if (deliveryReady) {
+                                    const cfg = ctx.call("AuthManager", "GetLoginConfiguration");
+                                    ctx.email.sendTemplate("AUTH_MFA_OTP", {
+                                        to: userRec.email,
+                                        scenario: "MfaOtp",
+                                        priority: "Critical",
+                                        idempotencyKey: `mfa_${challengeId}`,
+                                        variables: {
+                                            fullName: userRec.fullName || targetUser,
+                                            username: targetUser,
+                                            code: otp,
+                                            expiresMinutes: "5",
+                                            appTitle: (cfg && cfg.applicationTitle) || "BOS Enterprise",
+                                            supportEmail: (cfg && cfg.supportEmail) || "support@bos.local"
+                                        }
+                                    });
+                                    emailDelivery = "queued";
+                                } else {
+                                    emailDelivery = "unavailable";
+                                }
+                            } catch (e) {
+                                emailDelivery = "failed";
+                            }
+                        }
+                    }
+                }
+
+                const chExpiresAt = new Date(Date.now() + 5 * 60 * 1000).toISOString();
+                const nowIso = new Date().toISOString();
+                UserMfaChallenge.insert({
+                    id: challengeId,
+                    userId: userRec._id || userRec.id || ctx.crypto.randomUUID(),
+                    username: targetUser,
+                    preferredMethod: preferred === "RecoveryCode" ? "RecoveryCode" : (preferred === "EmailOTP" ? "EmailOTP" : "TOTP"),
+                    availableMethodsJson: JSON.stringify(availableMethods),
+                    otpCodeHash: otpHash,
+                    attempts: 0,
+                    authMethod: "password",
+                    ipAddress: ip,
+                    userAgent: ua,
+                    expiresAt: chExpiresAt,
+                    consumed: false,
+                    rememberMe: wantRemember,
+                    lastSentAt: nowIso
+                });
+
+                SecurityAuditLog.insert({
+                    username: targetUser,
+                    action: "MfaChallengeIssued",
+                    ipAddress: ip,
+                    userAgent: ua,
+                    authMethod: "password",
+                    details: `2-phase MFA challenge issued (${preferred}). emailDelivery=${emailDelivery}`,
+                    isSuccess: true
+                });
+
+                return {
+                    authenticated: false,
+                    mfaRequired: true,
+                    mfaTicket: challengeId,
+                    availableMethods: availableMethods,
+                    preferredMethod: preferred,
+                    expiresAt: chExpiresAt,
+                    username: targetUser,
+                    emailDelivery: emailDelivery
+                };
+            }
+        }
+
+        return ctx.call("AuthManager", "MintVerifiedSession", {
             username: targetUser,
-            ipAddress: String(ip),
-            userAgent: String(ua),
-            sessionState: "Active",
-            expiresAt: expiresAt,
-            lastActivityAt: new Date().toISOString()
+            authMethod: "password",
+            mfaVerified: false,
+            ipAddress: ip,
+            userAgent: ua,
+            rememberMe: wantRemember
         });
+    }
 
-        const roleAssignments = (typeof UserRole.findMany === "function" ? UserRole.findMany({ username: targetUser }) : (UserRole.find ? UserRole.find({ username: targetUser }) : [])) || [];
-        const roles = roleAssignments.map(r => r.roleCode || r.role_code || "User");
-        const finalRoles = roles.length > 0 ? roles : ["SUPER", "Admin"];
-
-        const secSettings = UserSecuritySetting.get(targetUser) || {};
-        const personalization = UserPersonalization.get(targetUser) || {};
-
-        SecurityAuditLog.insert({
-            username: targetUser,
-            action: "LoginSuccess",
-            ipAddress: String(ip),
-            userAgent: String(ua),
-            details: "User authenticated successfully.",
-            isSuccess: true
+    ResendMfaChallenge(mfaTicket: String) {
+        const ticket = String((rec && rec.mfaTicket !== undefined) ? rec.mfaTicket : (mfaTicket || "")).trim();
+        if (!ticket) {
+            return { resent: false, message: "MFA challenge ticket is required." };
+        }
+        const ch = UserMfaChallenge.get(ticket);
+        if (!ch || ch.consumed || new Date(ch.expiresAt) <= new Date()) {
+            return { resent: false, reason: "MFA_CHALLENGE_EXPIRED", message: "Verification session expired. Please sign in again." };
+        }
+        if (ch.lastSentAt) {
+            const elapsed = Date.now() - new Date(ch.lastSentAt).getTime();
+            if (elapsed >= 0 && elapsed < 30000) {
+                return {
+                    resent: false,
+                    cooldownSeconds: Math.max(1, Math.ceil((30000 - elapsed) / 1000)),
+                    message: "Please wait before requesting another verification code."
+                };
+            }
+        }
+        const userRec = User.get(ch.username);
+        if (!userRec || !userRec.email || !ctx.email.validateAddress(userRec.email)) {
+            return {
+                resent: false,
+                emailDelivery: "skipped_no_address",
+                message: "No verified email address on file for Email OTP."
+            };
+        }
+        let deliveryReady = false;
+        try {
+            const emailSetup = EmailSetup.get("PRIMARY");
+            if (emailSetup && emailSetup.isEnabled !== false) {
+                const accId = String(emailSetup.defaultAccountId || "PRIMARY").trim() || "PRIMARY";
+                const acc = EmailAccount.get(accId);
+                deliveryReady = !!(acc && acc.isActive);
+            }
+        } catch (e) {
+            deliveryReady = false;
+        }
+        if (!deliveryReady) {
+            return {
+                resent: false,
+                emailDelivery: "unavailable",
+                message: "Email OTP cannot be sent: no active EmailAccount is configured."
+            };
+        }
+        const otp = String(parseInt(ctx.crypto.randomBytes(3).toHex(), 16) % 1000000).padStart(6, "0");
+        const otpHash = ctx.crypto.passwordHash(otp);
+        const nowIso = new Date().toISOString();
+        const nextExp = new Date(Date.now() + 5 * 60 * 1000).toISOString();
+        try {
+            ctx.events.enqueueOutbox("AuthManager", "MfaOtpRequested", {
+                username: ch.username,
+                email: userRec.email,
+                code: otp,
+                challengeId: ticket,
+                expiresInMinutes: 5
+            });
+        } catch (e) {}
+        try {
+            const cfg = ctx.call("AuthManager", "GetLoginConfiguration");
+            ctx.email.sendTemplate("AUTH_MFA_OTP", {
+                to: userRec.email,
+                scenario: "MfaOtp",
+                priority: "Critical",
+                variables: {
+                    fullName: userRec.fullName || ch.username,
+                    username: ch.username,
+                    code: otp,
+                    expiresMinutes: "5",
+                    appTitle: (cfg && cfg.applicationTitle) || "BOS Enterprise",
+                    supportEmail: (cfg && cfg.supportEmail) || "support@bos.local"
+                }
+            });
+        } catch (e) {
+            return {
+                resent: false,
+                emailDelivery: "failed",
+                message: "Email OTP could not be queued for delivery. Check Email Setup."
+            };
+        }
+        UserMfaChallenge.update(ticket, {
+            otpCodeHash: otpHash,
+            lastSentAt: nowIso,
+            expiresAt: nextExp
         });
-
         return {
-            authenticated: true,
-            token: sessionToken,
-            username: targetUser,
-            fullName: userRec.fullName || targetUser,
-            email: userRec.email,
-            roles: finalRoles,
-            expiresAt: expiresAt,
-            mustChangePassword: secSettings.mustChangePassword || false,
-            mfaRequired: secSettings.mfaEnabled || false,
-            personalization: personalization
+            resent: true,
+            emailDelivery: "queued",
+            cooldownSeconds: 30,
+            expiresAt: nextExp,
+            message: "A fresh 6-digit verification code has been queued for delivery to your email."
         };
     }
 
+    VerifyMfaChallenge(mfaTicket: String, code: String, method: String, trustDevice: Boolean) {
+        const ticket = String((rec && rec.mfaTicket !== undefined) ? rec.mfaTicket : (mfaTicket || "")).trim();
+        const rawCode = String((rec && rec.code !== undefined) ? rec.code : (code || "")).trim();
+        const requestedMethod = String((rec && rec.method !== undefined) ? rec.method : (method || "TOTP")).trim();
+        const rememberDevice = (rec && rec.trustDevice !== undefined) ? Boolean(rec.trustDevice) : Boolean(trustDevice);
+        const ip = String((ctx.request && ctx.request.ipAddress) || (rec && rec.ipAddress) || "127.0.0.1");
+        const ua = String((ctx.request && ctx.request.userAgent) || (rec && rec.userAgent) || "BOS-Client");
+
+        if (!ticket || !rawCode) {
+            return { authenticated: false, reason: "MISSING_MFA_PARAMS", message: "Verification ticket and code are required." };
+        }
+
+        const ch = UserMfaChallenge.get(ticket);
+        if (!ch || ch.consumed || new Date(ch.expiresAt) <= new Date()) {
+            return { authenticated: false, reason: "MFA_CHALLENGE_EXPIRED", message: "Verification session expired. Please sign in again." };
+        }
+        if ((Number(ch.attempts) || 0) >= 5) {
+            UserMfaChallenge.update(ticket, { consumed: true });
+            return { authenticated: false, reason: "MFA_ATTEMPTS_EXCEEDED", message: "Too many invalid verification codes. Please sign in again." };
+        }
+
+        let verified = false;
+        let usedRecovery = false;
+        if (requestedMethod === "RecoveryCode") {
+            const rcRes = ctx.call("AuthManager", "ConsumeRecoveryCode", { username: ch.username, code: rawCode });
+            verified = Boolean(rcRes && rcRes.valid);
+            usedRecovery = verified;
+        } else if (requestedMethod === "EmailOTP" && ch.otpCodeHash) {
+            verified = ctx.crypto.passwordVerify(rawCode, ch.otpCodeHash);
+        } else {
+            const totpRes = ctx.call("AuthManager", "VerifyTotp", { username: ch.username, code: rawCode });
+            verified = Boolean(totpRes && totpRes.valid);
+        }
+
+        if (!verified) {
+            UserMfaChallenge.update(ticket, { attempts: (Number(ch.attempts) || 0) + 1 });
+            SecurityAuditLog.insert({
+                username: ch.username,
+                action: "LoginFailed",
+                ipAddress: ip,
+                userAgent: ua,
+                authMethod: requestedMethod,
+                details: "Invalid 2-phase MFA verification code.",
+                isSuccess: false
+            });
+            return { authenticated: false, reason: "INVALID_MFA_CODE", message: "Invalid verification code." };
+        }
+
+        UserMfaChallenge.update(ticket, { consumed: true });
+        SecurityAuditLog.insert({
+            username: ch.username,
+            action: usedRecovery ? "RecoveryCodeUsed" : "MfaVerified",
+            ipAddress: ip,
+            userAgent: ua,
+            authMethod: requestedMethod,
+            details: usedRecovery ? "Single-use recovery code consumed for MFA sign-in." : `MFA factor '${requestedMethod}' verified.`,
+            isSuccess: true
+        });
+
+        const sessionRes = ctx.call("AuthManager", "MintVerifiedSession", {
+            username: ch.username,
+            authMethod: ch.authMethod || "password",
+            mfaVerified: true,
+            ipAddress: ip,
+            userAgent: ua,
+            rememberMe: Boolean(ch.rememberMe)
+        });
+
+        if (sessionRes && sessionRes.authenticated && rememberDevice) {
+            const setup = ctx.call("AuthManager", "GetAuthSetup");
+            const days = Math.max(1, Number(setup.trustedDeviceDays) || 30);
+            const rawDt = `bos_td_${ctx.crypto.randomBytes(24).toHex()}`;
+            UserTrustedDevice.insert({
+                id: ctx.crypto.randomUUID(),
+                tokenHash: ctx.crypto.sha256(rawDt),
+                userId: sessionRes.userId,
+                username: ch.username,
+                userAgent: ua,
+                ipAddress: ip,
+                expiresAt: new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString(),
+                revoked: false
+            });
+            SecurityAuditLog.insert({
+                username: ch.username,
+                action: "TrustedDeviceIssued",
+                ipAddress: ip,
+                userAgent: ua,
+                details: `Trusted device token issued for ${days} days.`,
+                isSuccess: true
+            });
+            sessionRes.trustedDeviceToken = rawDt;
+        }
+        return sessionRes;
+    }
+
     // ------------------------------------------------------------------------
-    // Session Verification
+    // Session Verification & Step-Up Elevation
     // ------------------------------------------------------------------------
     VerifySession(token: String, ipAddress: String) {
         const t = (rec && rec.token !== undefined) ? rec.token : token;
-        const ip = (rec && rec.ipAddress !== undefined) ? rec.ipAddress : ipAddress;
+        const providedHash = (rec && rec.tokenHash !== undefined) ? String(rec.tokenHash).trim() : "";
+        const ipRaw = (ctx.request && ctx.request.ipAddress) ? String(ctx.request.ipAddress) : ((rec && typeof rec.ipAddress === "string" && rec.ipAddress) ? rec.ipAddress : (typeof ipAddress === "string" ? ipAddress : "127.0.0.1"));
+        const ip = (ipRaw === "[object Object]") ? "127.0.0.1" : ipRaw;
 
-        if (!t || String(t).trim().length === 0) {
+        const tokenHash = providedHash || (t && String(t).trim().length > 0 ? ctx.crypto.sha256(String(t).trim()) : "");
+        if (!tokenHash) {
             return { valid: false, reason: "MISSING_TOKEN" };
         }
 
-        const sessionRec = UserSession.get(String(t).trim());
+        const rows = (typeof UserSession.findMany === "function")
+            ? (UserSession.findMany({ where: { tokenHash: tokenHash }, take: 1 }) || [])
+            : [];
+        const sessionRec = rows[0];
         if (!sessionRec) {
             return { valid: false, reason: "SESSION_NOT_FOUND" };
         }
 
         if (sessionRec.sessionState !== "Active") {
-            return { valid: false, reason: `SESSION_${sessionRec.sessionState.toUpperCase()}` };
+            return { valid: false, reason: `SESSION_${String(sessionRec.sessionState).toUpperCase()}` };
         }
 
         const now = new Date();
         if (new Date(sessionRec.expiresAt) <= now) {
-            UserSession.update(sessionRec.token, { sessionState: "Expired" });
+            UserSession.update(sessionRec.sessionId, { sessionState: "Expired" });
             return { valid: false, reason: "SESSION_EXPIRED" };
+        }
+
+        const setup = ctx.call("AuthManager", "GetAuthSetup");
+        if (setup.enforceIpBinding && sessionRec.ipAddress && ip && sessionRec.ipAddress !== ip) {
+            UserSession.update(sessionRec.sessionId, { sessionState: "Revoked" });
+            return { valid: false, reason: "IP_MISMATCH" };
         }
 
         const userRec = User.get(sessionRec.username);
@@ -828,42 +1880,154 @@ codeunit AuthManager {
             return { valid: false, reason: "USER_INACTIVE" };
         }
 
-        // Heartbeat activity
-        UserSession.update(sessionRec.token, {
-            lastActivityAt: now.toISOString()
-        });
+        const lastActMs = sessionRec.lastActivityAt ? new Date(sessionRec.lastActivityAt).getTime() : 0;
+        if (!lastActMs || (now.getTime() - lastActMs) >= 60000) {
+            UserSession.update(sessionRec.sessionId, {
+                lastActivityAt: now.toISOString()
+            });
+        }
 
-        const roleAssignments = UserRole.find({ username: sessionRec.username }) || [];
-        const roles = roleAssignments.map(r => r.roleCode);
-        const finalRoles = roles.length > 0 ? roles : ["SUPER", "Admin"];
+        const roleAssignments = (typeof UserRole.findMany === "function"
+            ? UserRole.findMany({ where: { username: sessionRec.username }, select: ["roleCode"] })
+            : (UserRole.find ? UserRole.find({ username: sessionRec.username }) : [])) || [];
+        const globalRoles = roleAssignments.map(r => r.roleCode || r.role_code).filter(Boolean);
+
+        const companyAssignments = (typeof UserCompanyAccess.findMany === "function"
+            ? UserCompanyAccess.findMany({ where: { username: sessionRec.username }, select: ["companyCode", "roleId", "isDefault"] })
+            : (UserCompanyAccess.find ? UserCompanyAccess.find({ username: sessionRec.username }) : [])) || [];
+        const companyRoles = companyAssignments.map(c => c.roleId || c.role_id).filter(Boolean);
+
+        const roleMap = {};
+        for (const r of globalRoles) {
+            if (r) roleMap[String(r).trim().toUpperCase()] = String(r).trim();
+        }
+        for (const r of companyRoles) {
+            if (r) roleMap[String(r).trim().toUpperCase()] = String(r).trim();
+        }
+        const roles = Object.values(roleMap);
+
+        if (!roles || roles.length === 0) {
+            return {
+                valid: false,
+                reason: "NO_ROLES_ASSIGNED",
+                message: "Access Denied: No security roles assigned to user in database."
+            };
+        }
+
+        const companyCodes = [...new Set(companyAssignments.map(c => c.companyCode || c.company_code).filter(Boolean))];
+        const companyNameMap = {};
+        if (companyCodes.length > 0 && typeof Company.findMany === "function") {
+            const compRows = Company.findMany({ where: { code: { in: companyCodes } }, select: ["code", "name"] }) || [];
+            for (const cr of compRows) {
+                if (cr && cr.code) companyNameMap[cr.code] = cr.name || cr.code;
+            }
+        }
+
+        const authorizedCompanies = companyAssignments.map(c => {
+            const code = c.companyCode || c.company_code;
+            let compName = companyNameMap[code] || code;
+            if (!companyNameMap[code]) {
+                try {
+                    const compRec = Company.get(code);
+                    if (compRec && compRec.name) compName = compRec.name;
+                } catch (e) {}
+            }
+            return {
+                code: code,
+                name: compName,
+                roleId: c.roleId || c.role_id,
+                isDefault: Boolean(c.isDefault || c.is_default)
+            };
+        });
+        const defaultAccess = authorizedCompanies.find(a => a.isDefault) || authorizedCompanies[0];
+        const defaultCompany = defaultAccess ? (defaultAccess.name || defaultAccess.code) : "MAIN_COMPANY";
+
+        let secSettings = null;
+        try {
+            secSettings = UserSecuritySetting.get(sessionRec.username);
+        } catch (e) {}
 
         return {
             valid: true,
+            sessionId: sessionRec.sessionId || sessionRec.session_id || sessionRec._id,
+            userId: sessionRec.userId || sessionRec.user_id || userRec._id || userRec.Id || userRec.id || ctx.crypto.randomUUID(),
             username: sessionRec.username,
-            roles: finalRoles,
+            tenantId: sessionRec._tenant_id || null,
+            roles: roles,
             email: userRec.email,
+            authorizedCompanies: authorizedCompanies,
+            companies: authorizedCompanies.length > 0 ? authorizedCompanies : undefined,
+            defaultCompany: defaultCompany,
             expiresAt: sessionRec.expiresAt,
-            isVitsOverride: sessionRec.isVitsOverride || false
+            mustChangePassword: Boolean(secSettings && secSettings.mustChangePassword)
+        };
+    }
+
+    VerifyStepUp(username: String, password: String, totpCode: String) {
+        const u = String((rec && rec.username !== undefined) ? rec.username : (username || (ctx.user && ctx.user.id) || "")).trim();
+        const pwd = (rec && rec.password !== undefined) ? String(rec.password) : String(password || "");
+        const otp = (rec && rec.totpCode !== undefined) ? String(rec.totpCode) : String(totpCode || "");
+        if (!u) throw new Error("Step-up authentication requires an active user.");
+        const userRec = User.get(u);
+        if (!userRec || userRec.status !== "Active") throw new Error("Account is inactive.");
+
+        let ok = false;
+        if (pwd) {
+            ok = ctx.crypto.passwordVerify(pwd, String(userRec.passwordHash || ""));
+        } else if (otp) {
+            const res = ctx.call("AuthManager", "VerifyTotp", { username: u, code: otp });
+            ok = Boolean(res && res.valid);
+        }
+        if (!ok) {
+            SecurityAuditLog.insert({
+                username: u,
+                action: "LoginFailed",
+                ipAddress: (ctx.request && ctx.request.ipAddress) || "127.0.0.1",
+                details: "Step-up verification failed.",
+                isSuccess: false
+            });
+            return { verified: false, reason: "STEP_UP_FAILED" };
+        }
+        return {
+            verified: true,
+            username: u,
+            userId: userRec._id || userRec.id,
+            receiptId: ctx.crypto.randomUUID(),
+            expiresAt: new Date(Date.now() + 5 * 60 * 1000).toISOString()
         };
     }
 
     RevokeSession(token: String) {
         const t = (rec && rec.token !== undefined) ? rec.token : token;
-        if (!t) throw new Error("Token is required to revoke session.");
+        const providedHash = (rec && rec.tokenHash !== undefined) ? String(rec.tokenHash).trim() : "";
+        const sid = (rec && rec.sessionId !== undefined) ? String(rec.sessionId).trim() : "";
 
-        const session = UserSession.get(String(t).trim());
+        let session = null;
+        if (sid) {
+            session = UserSession.get(sid);
+        } else {
+            const tokenHash = providedHash || (t ? ctx.crypto.sha256(String(t).trim()) : "");
+            if (tokenHash && typeof UserSession.findMany === "function") {
+                const rows = UserSession.findMany({ where: { tokenHash: tokenHash }, take: 1 }) || [];
+                session = rows[0] || null;
+            }
+        }
         if (!session) return { success: false, reason: "NOT_FOUND" };
 
-        UserSession.update(session.token, { sessionState: "Revoked" });
+        UserSession.update(session.sessionId, { sessionState: "Revoked" });
 
         SecurityAuditLog.insert({
             username: session.username,
             action: "SessionRevoked",
-            details: `Session revoked for token ${session.token.substring(0, 16)}...`,
+            ipAddress: (ctx.request && ctx.request.ipAddress) || "127.0.0.1",
+            details: `Session revoked for prefix ${session.tokenPrefix || session.sessionId}.`,
             isSuccess: true
         });
+        try {
+            ctx.events.publish("AuthManager", "onSessionRevoked", { username: session.username, sessionId: session.sessionId });
+        } catch (e) {}
 
-        return { success: true, token: session.token };
+        return { success: true, sessionId: session.sessionId };
     }
 
     TerminateAllSessions(username: String) {
@@ -871,17 +2035,25 @@ codeunit AuthManager {
         if (!u) throw new Error("Username is required.");
 
         const targetUser = String(u).trim();
-        const activeSessions = UserSession.find({ username: targetUser, sessionState: "Active" }) || [];
+        const terminatedCount = UserSession.updateMany(
+            { sessionState: "Terminated" },
+            { username: targetUser, sessionState: "Active" }
+        );
 
-        for (const s of activeSessions) {
-            UserSession.update(s.token, { sessionState: "Terminated" });
-        }
+        return { success: true, terminatedCount: Number(terminatedCount) || 0 };
+    }
 
-        return { success: true, terminatedCount: activeSessions.length };
+    SweepExpiredSessions() {
+        const nowIso = new Date().toISOString();
+        const expired = UserSession.updateMany(
+            { sessionState: "Expired" },
+            { sessionState: "Active", expiresAt: { lte: nowIso } }
+        );
+        return { success: true, expiredCount: Number(expired) || 0 };
     }
 
     // ------------------------------------------------------------------------
-    // Multi-Factor Authentication (RFC 6238 TOTP)
+    // Multi-Factor Authentication (RFC 6238 TOTP + Recovery Codes)
     // ------------------------------------------------------------------------
     GenerateTotpSecret(username: String) {
         const u = (rec && rec.username !== undefined) ? rec.username : username;
@@ -889,8 +2061,7 @@ codeunit AuthManager {
         const cleanUser = String(u).trim();
 
         const setup = ctx.call("AuthManager", "GetAuthSetup");
-        const rawBytes = ctx.crypto.randomBytes(20).toHex().toUpperCase();
-        const secret = rawBytes.substring(0, 32); // 160-bit secret
+        const secret = ctx.crypto.totpGenerateSecret();
         const issuer = encodeURIComponent(setup.totpIssuerName || "BOS Enterprise");
         const otpauthUri = `otpauth://totp/${issuer}:${cleanUser}?secret=${secret}&issuer=${issuer}&algorithm=SHA1&digits=6&period=30`;
 
@@ -905,21 +2076,25 @@ codeunit AuthManager {
     VerifyTotp(username: String, code: String) {
         const u = (rec && rec.username !== undefined) ? rec.username : username;
         const c = (rec && rec.code !== undefined) ? rec.code : code;
+        const candidateSecret = (rec && rec.secret !== undefined) ? rec.secret : null;
         if (!u || !c) throw new Error("Both username and 6-digit TOTP code are required.");
 
         const cleanUser = String(u).trim();
         const sec = UserSecuritySetting.get(cleanUser);
-        if (!sec || !sec.mfaSecret) {
+        const activeSecret = candidateSecret || (sec ? sec.mfaSecret : null);
+        if (!activeSecret) {
             throw new Error("MFA is not enrolled for this user.");
         }
 
-        // TOTP verification window check
         const cleanCode = String(c).trim();
-        const isValid = cleanCode.length === 6 && /^\d{6}$/.test(cleanCode);
+        const formatOk = cleanCode.length === 6 && /^\d{6}$/.test(cleanCode);
+        const isBase32 = /^[A-Z2-7]+=*$/i.test(String(activeSecret));
+        const isValid = formatOk && isBase32 && ctx.crypto.totpVerify(String(activeSecret), cleanCode);
 
         SecurityAuditLog.insert({
             username: cleanUser,
             action: isValid ? "MfaVerified" : "LoginFailed",
+            ipAddress: (ctx.request && ctx.request.ipAddress) || "127.0.0.1",
             details: isValid ? "TOTP authenticator code verified." : "Invalid TOTP authenticator code provided.",
             isSuccess: isValid
         });
@@ -934,6 +2109,7 @@ codeunit AuthManager {
 
         if (!u || !s) throw new Error("Username and secret are required to enroll MFA.");
         const cleanUser = String(u).trim();
+        const userRec = User.get(cleanUser);
 
         let sec = UserSecuritySetting.get(cleanUser);
         if (!sec) {
@@ -955,89 +2131,172 @@ codeunit AuthManager {
         SecurityAuditLog.insert({
             username: cleanUser,
             action: "MfaEnrolled",
+            ipAddress: (ctx.request && ctx.request.ipAddress) || "127.0.0.1",
             details: `MFA enrolled using method '${m}'.`,
             isSuccess: true
         });
+        try {
+            ctx.events.publish("AuthManager", "onMfaEnrolled", { username: cleanUser, method: m });
+        } catch (e) {}
 
-        return { success: true, username: cleanUser, method: m };
+        const recoveryRes = ctx.call("AuthManager", "GenerateRecoveryCodes", {
+            username: cleanUser,
+            userId: (userRec && userRec._id) || ""
+        });
+
+        return {
+            success: true,
+            username: cleanUser,
+            method: m,
+            recoveryCodes: (recoveryRes && recoveryRes.codes) || []
+        };
+    }
+
+    GenerateRecoveryCodes(username: String) {
+        const u = String((rec && rec.username !== undefined) ? rec.username : (username || "")).trim();
+        if (!u) throw new Error("Username is required.");
+        const userRec = User.get(u);
+        if (!userRec) throw new Error("User does not exist.");
+
+        try {
+            UserRecoveryCode.deleteMany({ username: u });
+        } catch (e) {}
+
+        const codes = [];
+        for (let i = 0; i < 10; i++) {
+            const hex = ctx.crypto.randomBytes(5).toHex().toUpperCase();
+            const formatted = `${hex.slice(0, 5)}-${hex.slice(5, 10)}`;
+            codes.push(formatted);
+            UserRecoveryCode.insert({
+                id: ctx.crypto.randomUUID(),
+                userId: userRec._id || userRec.id || ctx.crypto.randomUUID(),
+                username: u,
+                codeHash: ctx.crypto.sha256(formatted),
+                consumed: false
+            });
+        }
+        return { success: true, username: u, codes: codes };
+    }
+
+    ConsumeRecoveryCode(username: String, code: String) {
+        const u = String((rec && rec.username !== undefined) ? rec.username : (username || "")).trim();
+        const c = String((rec && rec.code !== undefined) ? rec.code : (code || "")).trim().toUpperCase();
+        if (!u || !c) return { valid: false };
+        const hash = ctx.crypto.sha256(c);
+        const rows = UserRecoveryCode.findMany({ where: { username: u, codeHash: hash, consumed: false }, take: 1 }) || [];
+        if (!rows.length) return { valid: false };
+        UserRecoveryCode.update(rows[0].id, {
+            consumed: true,
+            consumedAt: new Date().toISOString()
+        });
+        return { valid: true };
     }
 
     // ------------------------------------------------------------------------
-    // Google & Social / External SSO
+    // OIDC Federation (Verified by Rust Server Callback)
     // ------------------------------------------------------------------------
-    AuthenticateGoogle(idToken: String, email: String, fullName: String, ipAddress: String) {
-        const t = (rec && rec.idToken !== undefined) ? rec.idToken : idToken;
-        const e = (rec && rec.email !== undefined) ? rec.email : email;
-        const fn = (rec && rec.fullName !== undefined) ? rec.fullName : (fullName || "");
-        const ip = (rec && rec.ipAddress !== undefined) ? rec.ipAddress : (ipAddress || "127.0.0.1");
+    CompleteOidcLogin(
+        providerId: String,
+        email: String,
+        fullName: String,
+        subject: String,
+        ipAddress: String,
+        userAgent: String
+    ) {
+        const pid = String((rec && rec.providerId !== undefined) ? rec.providerId : (providerId || "")).trim();
+        const cleanEmail = String((rec && rec.email !== undefined) ? rec.email : (email || "")).toLowerCase().trim();
+        const fn = String((rec && rec.fullName !== undefined) ? rec.fullName : (fullName || "")).trim();
+        const ip = String((ctx.request && ctx.request.ipAddress) || (rec && rec.ipAddress) || ipAddress || "127.0.0.1");
+        const ua = String((ctx.request && ctx.request.userAgent) || (rec && rec.userAgent) || userAgent || "OIDC-Federation");
 
-        if (!t || !e) throw new Error("Missing Google ID token or email.");
+        if (!cleanEmail) {
+            return { authenticated: false, reason: "OIDC_EMAIL_MISSING" };
+        }
 
-        const cleanEmail = String(e).toLowerCase().trim();
-        let targetUser = cleanEmail.split("@")[0];
+        const provider = pid ? ExternalAuthProvider.get(pid) : null;
+        if (!provider || !provider.isEnabled) {
+            return { authenticated: false, reason: "OIDC_PROVIDER_DISABLED" };
+        }
 
-        let userRec = User.get(targetUser);
+        // Enforce allowedDomains if configured
+        const allowedList = String(provider.allowedDomains || "")
+            .split(",")
+            .map(d => d.trim().toLowerCase())
+            .filter(Boolean);
+        if (allowedList.length > 0) {
+            const domain = cleanEmail.split("@")[1] || "";
+            if (!allowedList.includes(domain)) {
+                return { authenticated: false, reason: "OIDC_DOMAIN_NOT_ALLOWED" };
+            }
+        }
+
+        let userRec = ctx.call("AuthManager", "ResolveUserIdentifier", { identifier: cleanEmail });
         if (!userRec) {
-            // Check if user exists by email
-            const existing = User.find({ email: cleanEmail }) || [];
-            if (existing.length > 0) {
-                userRec = existing[0];
-                targetUser = userRec.username;
-            } else {
-                // Just-In-Time Provisioning
-                userRec = User.insert({
-                    username: targetUser,
-                    passwordHash: ctx.crypto.bcryptHash(ctx.crypto.randomBytes(16).toHex()),
-                    email: cleanEmail,
-                    fullName: fn,
-                    userType: "External",
-                    status: "Active",
-                    isActive: true,
-                    failedAttempts: 0
-                });
-
+            if (!provider.allowJitProvisioning) {
+                return { authenticated: false, reason: "JIT_PROVISIONING_DISABLED" };
+            }
+            const baseUser = cleanEmail.split("@")[0].replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 40) || "sso_user";
+            let targetUser = baseUser;
+            if (User.get(targetUser)) {
+                targetUser = `${baseUser.slice(0, 32)}_${ctx.crypto.randomBytes(3).toHex()}`;
+            }
+            userRec = User.insert({
+                username: targetUser,
+                passwordHash: ctx.crypto.passwordHash(ctx.crypto.randomBytes(24).toHex()),
+                email: cleanEmail,
+                fullName: fn || targetUser,
+                userType: "External",
+                status: "Active",
+                isActive: true,
+                failedAttempts: 0
+            });
+            try {
                 UserSecuritySetting.insert({
                     username: targetUser,
                     mfaMethod: "None",
                     mfaEnabled: false,
                     maxConcurrentSessions: 5,
                     mustChangePassword: false,
-                    passwordExpiryDays: 365
+                    passwordExpiryDays: 0
                 });
+            } catch (e) {
+                return {
+                    authenticated: false,
+                    reason: "JIT_SECURITY_SETTING_FAILED",
+                    message: "OIDC JIT provisioning failed: security settings could not be stored."
+                };
             }
+            if (provider.defaultRoleCode) {
+                try {
+                    UserRole.insert({
+                        username: targetUser,
+                        roleCode: String(provider.defaultRoleCode).trim(),
+                        assignedBy: `OIDC:${pid}`
+                    });
+                } catch (e) {
+                    return {
+                        authenticated: false,
+                        reason: "JIT_DEFAULT_ROLE_FAILED",
+                        message: "OIDC JIT provisioning failed: default role could not be assigned."
+                    };
+                }
+            }
+            try {
+                ctx.events.publish("AuthManager", "onJitUserProvision", {
+                    username: targetUser,
+                    email: cleanEmail,
+                    providerId: pid
+                });
+            } catch (e) {}
         }
 
-        const rawTokenBytes = ctx.crypto.randomBytes(32).toHex();
-        const sessionToken = `bos_sess_google_${rawTokenBytes}`;
-        const expiresAt = new Date(Date.now() + 60 * 60 * 1000).toISOString();
-
-        UserSession.insert({
-            token: sessionToken,
-            username: targetUser,
-            ipAddress: String(ip),
-            userAgent: "Google-OAuth-Federation",
-            sessionState: "Active",
-            expiresAt: expiresAt,
-            lastActivityAt: new Date().toISOString()
+        return ctx.call("AuthManager", "MintVerifiedSession", {
+            username: userRec.username,
+            authMethod: "oidc",
+            mfaVerified: false,
+            ipAddress: ip,
+            userAgent: ua
         });
-
-        SecurityAuditLog.insert({
-            username: targetUser,
-            action: "ExternalLoginSuccess",
-            ipAddress: String(ip),
-            details: `Authenticated via Google SSO for email '${cleanEmail}'.`,
-            isSuccess: true
-        });
-
-        return {
-            authenticated: true,
-            provider: "Google",
-            token: sessionToken,
-            username: targetUser,
-            email: cleanEmail,
-            roles: ["User"],
-            expiresAt: expiresAt
-        };
     }
 
     // ------------------------------------------------------------------------
@@ -1053,56 +2312,465 @@ codeunit AuthManager {
         const userRec = User.get(targetUser);
         if (!userRec) throw new Error("User does not exist.");
 
-        const matches = ctx.crypto.bcryptVerify(String(oldP), userRec.passwordHash || userRec.password_hash);
+        const storedHash = String(userRec.passwordHash || userRec.password_hash || "");
+        const matches = ctx.crypto.passwordVerify(String(oldP), storedHash);
         if (!matches) {
             SecurityAuditLog.insert({
                 username: targetUser,
                 action: "PasswordChanged",
+                ipAddress: (ctx.request && ctx.request.ipAddress) || "127.0.0.1",
                 details: "Password change rejected: Incorrect current password.",
                 isSuccess: false
             });
             throw new Error("Authentication Failed: Current password does not match.");
         }
 
-        const setup = ctx.call("AuthManager", "GetAuthSetup");
-        const minLen = setup.minPasswordLength || 8;
-        if (String(newP).length < minLen) {
-            throw new Error(`Validation Failed: New password must be at least ${minLen} characters long.`);
-        }
+        ctx.call("AuthManager", "ValidatePasswordPolicy", {
+            username: targetUser,
+            password: String(newP)
+        });
 
-        const newHash = ctx.crypto.bcryptHash(String(newP));
+        try {
+            UserPasswordHistory.insert({
+                id: ctx.crypto.randomUUID(),
+                userId: userRec._id || userRec.id || ctx.crypto.randomUUID(),
+                username: targetUser,
+                passwordHash: storedHash,
+                recordedAt: new Date().toISOString()
+            });
+        } catch (e) {}
+
+        const newHash = ctx.crypto.passwordHash(String(newP));
         User.update(targetUser, {
             passwordHash: newHash,
             passwordChangedAt: new Date().toISOString()
         });
 
+        let sec = null;
+        try {
+            sec = UserSecuritySetting.get(targetUser);
+        } catch (e) {}
+        if (sec && sec.mustChangePassword) {
+            UserSecuritySetting.update(targetUser, {
+                mustChangePassword: false
+            });
+        }
+
         SecurityAuditLog.insert({
             username: targetUser,
             action: "PasswordChanged",
+            ipAddress: (ctx.request && ctx.request.ipAddress) || "127.0.0.1",
             details: "User password changed successfully.",
             isSuccess: true
         });
+        try {
+            ctx.events.publish("AuthManager", "onPasswordChanged", { username: targetUser });
+        } catch (e) {}
+        if (userRec.email && ctx.email.validateAddress(userRec.email)) {
+            try {
+                const cfg = ctx.call("AuthManager", "GetLoginConfiguration");
+                ctx.email.sendTemplate("AUTH_PASSWORD_CHANGED", {
+                    to: userRec.email,
+                    scenario: "SecurityAlert",
+                    priority: "High",
+                    variables: {
+                        fullName: userRec.fullName || targetUser,
+                        username: targetUser,
+                        appTitle: (cfg && cfg.applicationTitle) || "BOS Enterprise",
+                        supportEmail: (cfg && cfg.supportEmail) || "support@bos.local",
+                        ipAddress: (ctx.request && ctx.request.ipAddress) || "127.0.0.1"
+                    }
+                });
+            } catch (e) {}
+        }
 
         return { success: true, username: targetUser };
     }
 
-    RequestPasswordReset(username: String) {
+    IssueClaimToken(username: String, purpose: String) {
         const u = (rec && rec.username !== undefined) ? rec.username : username;
-        if (!u) throw new Error("Username must not be empty.");
+        const p = (rec && rec.purpose !== undefined) ? rec.purpose : (purpose || "Invite");
+        if (!u || String(u).trim().length === 0) {
+            throw new Error("Username is required to issue a claim token.");
+        }
         const targetUser = String(u).trim();
         const userRec = User.get(targetUser);
+        if (!userRec) {
+            throw new Error(`User '${targetUser}' does not exist.`);
+        }
+        const setup = ctx.call("AuthManager", "GetAuthSetup");
+        const cleanPurpose = String(p).trim() === "PasswordReset" ? "PasswordReset" : "Invite";
+        const rawToken = `bos_claim_${ctx.crypto.randomBytes(32).toHex()}`;
+        const tokenHash = ctx.crypto.sha256(rawToken);
+        const tokenPrefix = rawToken.slice(0, 12);
+        const ttlMinutes = cleanPurpose === "PasswordReset" ? (Number(setup.resetTokenExpiryMinutes) || 60) : (24 * 60);
+        const expiresAt = new Date(Date.now() + ttlMinutes * 60 * 1000).toISOString();
+        const createdBy = (ctx.user && ctx.user.id) ? String(ctx.user.id) : "SYSTEM";
+
+        try {
+            UserClaimToken.updateMany(
+                { consumed: true },
+                { username: targetUser, purpose: cleanPurpose, consumed: false }
+            );
+        } catch (e) {}
+
+        UserClaimToken.insert({
+            tokenId: ctx.crypto.randomUUID(),
+            username: targetUser,
+            tokenHash: tokenHash,
+            tokenPrefix: tokenPrefix,
+            purpose: cleanPurpose,
+            expiresAt: expiresAt,
+            consumed: false,
+            createdBy: createdBy
+        });
+
+        try {
+            ctx.events.enqueueOutbox("AuthManager", cleanPurpose === "PasswordReset" ? "PasswordResetRequested" : "UserInvited", {
+                username: targetUser,
+                email: userRec.email,
+                claimPath: `/?claim_token=${rawToken}`,
+                claimToken: rawToken,
+                expiresAt: expiresAt
+            });
+        } catch (e) {}
+
+        let emailDelivery = "skipped_no_address";
+        let emailError = "";
+        if (userRec.email && ctx.email.validateAddress(userRec.email)) {
+            let deliveryReady = false;
+            try {
+                const emailSetup = EmailSetup.get("PRIMARY");
+                if (emailSetup && emailSetup.isEnabled !== false) {
+                    const accId = String(emailSetup.defaultAccountId || "PRIMARY").trim() || "PRIMARY";
+                    const acc = EmailAccount.get(accId);
+                    deliveryReady = !!(acc && acc.isActive);
+                }
+            } catch (e) {
+                deliveryReady = false;
+            }
+            if (!deliveryReady) {
+                emailDelivery = "unavailable";
+                emailError = "No active EmailAccount is configured. Open Email Setup and activate PRIMARY before sending reset mail.";
+                if (cleanPurpose === "PasswordReset") {
+                    throw new Error(emailError);
+                }
+            } else {
+                try {
+                    const cfg = ctx.call("AuthManager", "GetLoginConfiguration");
+                    let baseUrl = "";
+                    try {
+                        const emailSetup = EmailSetup.get("PRIMARY");
+                        if (emailSetup && emailSetup.publicBaseUrl) {
+                            baseUrl = String(emailSetup.publicBaseUrl).trim().replace(/\/+$/, "");
+                        }
+                    } catch (e) {}
+                    if (!baseUrl && ctx.request && ctx.request.origin) {
+                        baseUrl = String(ctx.request.origin).trim().replace(/\/+$/, "");
+                    }
+                    const claimPath = `/?claim_token=${rawToken}`;
+                    const claimUrl = baseUrl ? `${baseUrl}${claimPath}` : claimPath;
+                    ctx.email.sendTemplate(
+                        cleanPurpose === "PasswordReset" ? "AUTH_PASSWORD_RESET" : "AUTH_USER_INVITE",
+                        {
+                            to: userRec.email,
+                            scenario: cleanPurpose === "PasswordReset" ? "PasswordReset" : "UserInvite",
+                            priority: "High",
+                            idempotencyKey: `claim_${tokenHash.slice(0, 24)}`,
+                            correlationId: claimPath,
+                            variables: {
+                                fullName: userRec.fullName || targetUser,
+                                username: targetUser,
+                                claimPath: claimPath,
+                                claimUrl: claimUrl,
+                                expiresMinutes: String(ttlMinutes),
+                                expiresHours: String(Math.max(1, Math.round(ttlMinutes / 60))),
+                                expiresAt: expiresAt,
+                                appTitle: (cfg && cfg.applicationTitle) || "BOS Enterprise",
+                                supportEmail: (cfg && cfg.supportEmail) || "support@bos.local",
+                                ipAddress: (ctx.request && ctx.request.ipAddress) || "127.0.0.1"
+                            }
+                        }
+                    );
+                    emailDelivery = "queued";
+                } catch (e) {
+                    emailDelivery = "failed";
+                    emailError = (e && e.message) ? String(e.message) : String(e);
+                    if (cleanPurpose === "PasswordReset") {
+                        throw new Error(`Password reset email could not be queued: ${emailError}`);
+                    }
+                }
+            }
+        }
 
         SecurityAuditLog.insert({
             username: targetUser,
             action: "PasswordResetRequested",
-            details: userRec ? `Password reset requested for '${targetUser}'.` : `Password reset requested for unknown user '${targetUser}'.`,
-            isSuccess: !!userRec
+            ipAddress: (ctx.request && ctx.request.ipAddress) || "127.0.0.1",
+            details: `Single-use ${cleanPurpose} claim link issued by ${createdBy}. emailDelivery=${emailDelivery}`,
+            isSuccess: emailDelivery === "queued" || emailDelivery === "skipped_no_address"
         });
 
         return {
             success: true,
             username: targetUser,
-            message: `If an account exists for '${targetUser}', password reset instructions have been dispatched.`
+            purpose: cleanPurpose,
+            claimToken: rawToken,
+            claimPath: `/?claim_token=${rawToken}`,
+            expiresAt: expiresAt,
+            emailDelivery: emailDelivery,
+            emailError: emailError || undefined
+        };
+    }
+
+    VerifyClaimToken(token: String) {
+        const t = (rec && rec.token !== undefined) ? rec.token : token;
+        if (!t || String(t).trim().length === 0) {
+            return { valid: false, reason: "MISSING_TOKEN" };
+        }
+        const tokenHash = ctx.crypto.sha256(String(t).trim());
+        const found = UserClaimToken.find({ tokenHash: tokenHash }) || [];
+        const tok = found[0];
+        if (!tok) {
+            return { valid: false, reason: "INVALID_TOKEN" };
+        }
+        if (tok.consumed) {
+            return { valid: false, reason: "TOKEN_ALREADY_USED" };
+        }
+        if (new Date(tok.expiresAt) <= new Date()) {
+            return { valid: false, reason: "TOKEN_EXPIRED" };
+        }
+        const userRec = User.get(tok.username);
+        return {
+            valid: true,
+            username: tok.username,
+            fullName: (userRec && userRec.fullName) ? userRec.fullName : tok.username,
+            email: (userRec && userRec.email) ? userRec.email : "",
+            purpose: tok.purpose,
+            expiresAt: tok.expiresAt
+        };
+    }
+
+    ConsumeClaimToken(token: String, newPassword: String) {
+        const t = (rec && rec.token !== undefined) ? rec.token : token;
+        const np = (rec && rec.newPassword !== undefined) ? rec.newPassword : newPassword;
+        if (!t || !np) {
+            throw new Error("Token and new password are required.");
+        }
+        const tokenHash = ctx.crypto.sha256(String(t).trim());
+        const found = UserClaimToken.find({ tokenHash: tokenHash }) || [];
+        const tok = found[0];
+        if (!tok || tok.consumed || new Date(tok.expiresAt) <= new Date()) {
+            throw new Error("Activation link is invalid, expired, or has already been used.");
+        }
+
+        ctx.call("AuthManager", "ValidatePasswordPolicy", {
+            username: tok.username,
+            password: String(np)
+        });
+
+        const newHash = ctx.crypto.passwordHash(String(np));
+        UserClaimToken.update(tok.tokenId, { consumed: true });
+        User.update(tok.username, {
+            passwordHash: newHash,
+            status: "Active",
+            isActive: true,
+            failedAttempts: 0,
+            lockoutUntil: null,
+            passwordChangedAt: new Date().toISOString()
+        });
+        try {
+            const sec = UserSecuritySetting.get(tok.username);
+            if (sec) {
+                UserSecuritySetting.update(tok.username, { mustChangePassword: false });
+            }
+        } catch (e) {}
+        ctx.call("AuthManager", "TerminateAllSessions", { username: tok.username });
+        SecurityAuditLog.insert({
+            username: tok.username,
+            action: "PasswordChanged",
+            ipAddress: (ctx.request && ctx.request.ipAddress) || "127.0.0.1",
+            details: "Account claimed and password set via single-use token.",
+            isSuccess: true
+        });
+        try {
+            const claimedUser = User.get(tok.username);
+            if (claimedUser && claimedUser.email && ctx.email.validateAddress(claimedUser.email)) {
+                const cfg = ctx.call("AuthManager", "GetLoginConfiguration");
+                ctx.email.sendTemplate("AUTH_PASSWORD_CHANGED", {
+                    to: claimedUser.email,
+                    scenario: "SecurityAlert",
+                    priority: "High",
+                    variables: {
+                        fullName: claimedUser.fullName || tok.username,
+                        username: tok.username,
+                        appTitle: (cfg && cfg.applicationTitle) || "BOS Enterprise",
+                        supportEmail: (cfg && cfg.supportEmail) || "support@bos.local",
+                        ipAddress: (ctx.request && ctx.request.ipAddress) || "127.0.0.1"
+                    }
+                });
+            }
+        } catch (e) {}
+        return ctx.call("AuthManager", "MintVerifiedSession", {
+            username: tok.username,
+            authMethod: "claim",
+            mfaVerified: false,
+            ipAddress: (ctx.request && ctx.request.ipAddress) || "127.0.0.1",
+            userAgent: (ctx.request && ctx.request.userAgent) || "BOS-Claim-Flow"
+        });
+    }
+
+    AdminResetPassword(username: String, newPassword: String) {
+        const u = (rec && rec.username !== undefined) ? rec.username : username;
+        const customPass = (rec && rec.newPassword !== undefined) ? rec.newPassword : newPassword;
+
+        if (!u || String(u).trim().length === 0) {
+            throw new Error("Username is required to reset password.");
+        }
+        const targetUser = String(u).trim();
+        const userRec = User.get(targetUser);
+        if (!userRec) {
+            throw new Error(`User '${targetUser}' does not exist.`);
+        }
+
+        const setup = ctx.call("AuthManager", "GetAuthSetup");
+
+        if (!customPass || String(customPass).trim().length === 0) {
+            ctx.call("AuthManager", "TerminateAllSessions", { username: targetUser });
+            const issued = ctx.call("AuthManager", "IssueClaimToken", {
+                username: targetUser,
+                purpose: "PasswordReset"
+            });
+            const delivery = (issued && issued.emailDelivery) ? String(issued.emailDelivery) : "failed";
+            if (delivery !== "queued") {
+                throw new Error(
+                    (issued && issued.emailError)
+                        ? String(issued.emailError)
+                        : `Password reset email was not queued for '${targetUser}' (${delivery}).`
+                );
+            }
+            return {
+                success: true,
+                mode: "claim_link",
+                username: targetUser,
+                claimToken: issued.claimToken,
+                claimPath: issued.claimPath,
+                expiresAt: issued.expiresAt,
+                emailDelivery: "queued",
+                mustChangePassword: false,
+                message: `One-time reset link issued for '${targetUser}': ${issued.claimPath}`
+            };
+        }
+
+        const tempPassword = String(customPass).trim();
+        ctx.call("AuthManager", "ValidatePasswordPolicy", {
+            username: targetUser,
+            password: tempPassword
+        });
+
+        const newHash = ctx.crypto.passwordHash(tempPassword);
+        User.update(targetUser, {
+            passwordHash: newHash,
+            passwordChangedAt: new Date().toISOString(),
+            status: "Active",
+            isActive: true,
+            failedAttempts: 0,
+            lockoutUntil: null
+        });
+
+        let sec = null;
+        try {
+            sec = UserSecuritySetting.get(targetUser);
+        } catch (e) {}
+
+        if (sec) {
+            UserSecuritySetting.update(targetUser, {
+                mustChangePassword: true
+            });
+        } else {
+            try {
+                UserSecuritySetting.insert({
+                    username: targetUser,
+                    mfaMethod: "None",
+                    mfaEnabled: false,
+                    maxConcurrentSessions: 5,
+                    mustChangePassword: true,
+                    passwordExpiryDays: setup.passwordExpiryDays || 0
+                });
+            } catch (e) {
+                throw new Error(`Admin password reset failed: security settings could not be stored for '${targetUser}'.`);
+            }
+        }
+
+        ctx.call("AuthManager", "TerminateAllSessions", { username: targetUser });
+
+        SecurityAuditLog.insert({
+            username: targetUser,
+            action: "PasswordChanged",
+            ipAddress: (ctx.request && ctx.request.ipAddress) || "127.0.0.1",
+            details: `Administrator set temporary password for user '${targetUser}'. Account unlocked, active sessions terminated, and forced password change flagged.`,
+            isSuccess: true
+        });
+
+        return {
+            success: true,
+            mode: "temp_password",
+            username: targetUser,
+            mustChangePassword: true,
+            message: `Temporary password set for '${targetUser}'. Active sessions terminated and user must change password upon next login.`
+        };
+    }
+
+    RequestPasswordReset(username: String) {
+        const u = (rec && rec.username !== undefined) ? rec.username : username;
+        if (!u) throw new Error("Username must not be empty.");
+        const setup = ctx.call("AuthManager", "GetAuthSetup");
+        if (setup && setup.allowPasswordReset === false) {
+            throw new Error("Password reset is disabled by Auth Setup (allowPasswordReset=false).");
+        }
+        const cleanIdent = String(u).trim();
+        const userRec = ctx.call("AuthManager", "ResolveUserIdentifier", { identifier: cleanIdent });
+
+        if (userRec) {
+            const issued = ctx.call("AuthManager", "IssueClaimToken", {
+                username: userRec.username,
+                purpose: "PasswordReset"
+            });
+            const delivery = (issued && issued.emailDelivery) ? String(issued.emailDelivery) : "failed";
+            if (delivery !== "queued") {
+                return {
+                    success: false,
+                    username: cleanIdent,
+                    userFound: true,
+                    emailDelivery: delivery,
+                    message: (issued && issued.emailError)
+                        ? String(issued.emailError)
+                        : "Password reset email could not be delivered. Configure Email Setup or set an account email."
+                };
+            }
+            return {
+                success: true,
+                username: cleanIdent,
+                userFound: true,
+                emailDelivery: "queued",
+                message: "Password reset instructions have been queued for delivery to the account email."
+            };
+        }
+
+        SecurityAuditLog.insert({
+            username: cleanIdent,
+            action: "PasswordResetRequested",
+            ipAddress: (ctx.request && ctx.request.ipAddress) || "127.0.0.1",
+            details: `Password reset requested for unknown identifier '${cleanIdent}'.`,
+            isSuccess: false
+        });
+
+        return {
+            success: true,
+            username: cleanIdent,
+            userFound: false,
+            emailDelivery: "not_applicable",
+            message: `If an account exists for '${cleanIdent}', password reset instructions have been sent.`
         };
     }
 
@@ -1121,6 +2789,7 @@ codeunit AuthManager {
         SecurityAuditLog.insert({
             username: targetUser,
             action: "AccountLocked",
+            ipAddress: (ctx.request && ctx.request.ipAddress) || "127.0.0.1",
             details: reason ? String(reason) : "Account manually locked by administrator.",
             isSuccess: true
         });
@@ -1142,6 +2811,7 @@ codeunit AuthManager {
         SecurityAuditLog.insert({
             username: targetUser,
             action: "AccountUnlocked",
+            ipAddress: (ctx.request && ctx.request.ipAddress) || "127.0.0.1",
             details: "Account manually unlocked by administrator.",
             isSuccess: true
         });
@@ -1149,7 +2819,9 @@ codeunit AuthManager {
         return { success: true, username: targetUser, status: "Active" };
     }
 
-    SeedSuperAdmin() {
+    /// Roles + AuthSetup only. Does NOT create an admin user or password —
+    /// Day-0 credentials come solely from first-run provision / bosc setup.
+    SeedPlatformRoles() {
         if (!Role.get("SUPER")) {
             Role.insert({
                 code: "SUPER",
@@ -1168,39 +2840,33 @@ codeunit AuthManager {
                 isActive: true
             });
         }
-
-        if (!User.get("admin")) {
-            User.insert({
-                username: "admin",
-                passwordHash: ctx.crypto.bcryptHash("Boss@123"),
-                email: "admin@system.local",
-                fullName: "System Super Administrator",
-                userType: "Internal",
-                status: "Active",
-                isActive: true,
-                failedAttempts: 0
+        if (!Role.get("AUDITOR")) {
+            Role.insert({
+                code: "AUDITOR",
+                name: "Compliance Auditor",
+                description: "Read-only audit log, sessions, and effective rights — no User write",
+                isSystemRole: true,
+                isActive: true
+            });
+        }
+        if (!Role.get("SALES")) {
+            Role.insert({
+                code: "SALES",
+                name: "Sales User",
+                description: "Sales quotes and orders (requires bos.sales package)",
+                isSystemRole: true,
+                isActive: true
             });
         }
 
-        if (!UserRole.get("admin|SUPER")) {
-            UserRole.insert({ username: "admin", roleCode: "SUPER", assignedBy: "SYSTEM" });
-        }
-        if (!UserRole.get("admin|ADMIN")) {
-            UserRole.insert({ username: "admin", roleCode: "ADMIN", assignedBy: "SYSTEM" });
-        }
-
-        if (!UserSecuritySetting.get("admin")) {
-            UserSecuritySetting.insert({
-                username: "admin",
-                mfaMethod: "None",
-                mfaEnabled: false,
-                maxConcurrentSessions: 10,
-                mustChangePassword: false,
-                passwordExpiryDays: 90
-            });
+        try {
+            ctx.call("OnboardingManager", "SeedChecklist", {});
+        } catch (_e) {
+            // Assisted onboarding may install after auth seed on first provision.
         }
 
         ctx.call("AuthManager", "InitializeAuthSetup");
+        return { success: true, adminSeeded: false };
     }
 
     // ------------------------------------------------------------------------
@@ -1212,41 +2878,83 @@ codeunit AuthManager {
             throw new Error("Domain discovery error: Workspace domain or company slug is required.");
         }
         const cleanSlug = String(d).toLowerCase().trim().replace(".bos.app", "");
+        let tenantRec = null;
+        try {
+            tenantRec = Tenant.get(cleanSlug.toUpperCase()) || Tenant.get(cleanSlug);
+        } catch (e) {
+            tenantRec = null;
+        }
+        if (!tenantRec) {
+            try {
+                const byDomain = Tenant.findMany({ where: { customDomain: cleanSlug } }) || [];
+                if (byDomain.length > 0) tenantRec = byDomain[0];
+            } catch (e) {}
+        }
+        if (!tenantRec || tenantRec.isActive === false) {
+            return {
+                found: false,
+                workspaceSlug: cleanSlug,
+                message: `No active tenant matched domain or code '${cleanSlug}'.`
+            };
+        }
         const cfg = ctx.call("AuthManager", "GetLoginConfiguration");
-
         return {
             found: true,
-            workspaceSlug: cleanSlug,
-            tenantName: (cfg && cfg.applicationTitle) ? cfg.applicationTitle : `${cleanSlug.toUpperCase()} Enterprise`,
+            workspaceSlug: String(tenantRec.code || cleanSlug),
+            tenantName: tenantRec.name || ((cfg && cfg.applicationTitle) ? cfg.applicationTitle : cleanSlug),
             companyLogoUrl: (cfg && cfg.companyLogoUrl) ? cfg.companyLogoUrl : "",
-            primaryColor: (cfg && cfg.primaryColor) ? cfg.primaryColor : "#0284c7",
-            ssoEnabled: (cfg && cfg.ssoEnabled !== undefined) ? cfg.ssoEnabled : true,
-            ssoProviderName: (cfg && cfg.ssoProviderName) ? cfg.ssoProviderName : "Azure Active Directory / Okta",
-            allowedAuthMethods: ["password", "sso", "passkey"]
+            primaryColor: (cfg && cfg.primaryColor) ? cfg.primaryColor : "#4f46e5",
+            ssoEnabled: (cfg && cfg.ssoEnabled !== undefined) ? cfg.ssoEnabled : false,
+            ssoProviderName: (cfg && cfg.ssoProviderName) ? cfg.ssoProviderName : "Corporate SSO",
+            allowedAuthMethods: ["password", "oidc", "passkey"]
         };
     }
 
-    UnlockPin(username: String, pin: String) {
-        const u = (rec && rec.username !== undefined) ? rec.username : (username || "admin");
-        const p = (rec && rec.pin !== undefined) ? rec.pin : pin;
-        if (!p || String(p).trim().length === 0) {
-            throw new Error("Kiosk Unlock: Quick PIN code must be specified.");
-        }
-        const userRec = User.get(String(u).trim());
-        if (!userRec || userRec.status !== "Active") {
-            throw new Error("Kiosk Unlock: Specified operator account is inactive or locked.");
-        }
+    IssueSession(username: String, ipAddress: String, userAgent: String) {
+        const targetUser = String((rec && rec.username !== undefined) ? rec.username : username).trim();
+        const ip = String((ctx.request && ctx.request.ipAddress) || (rec && rec.ipAddress) || ipAddress || "127.0.0.1");
+        const ua = String((ctx.request && ctx.request.userAgent) || (rec && rec.userAgent) || userAgent || "BOS-Client");
+        return ctx.call("AuthManager", "MintVerifiedSession", {
+            username: targetUser,
+            authMethod: (rec && rec.authMethod) || "password",
+            mfaVerified: false,
+            ipAddress: ip,
+            userAgent: ua
+        });
+    }
 
-        // Standard kiosk pin verification (admin fallback PIN 1234 or hash match)
-        const cleanPin = String(p).trim();
-        if (cleanPin !== "1234" && cleanPin !== "123456") {
+    SetPin(username: String, pin: String) {
+        const u = String((rec && rec.username !== undefined) ? rec.username : username).trim();
+        const p = String((rec && rec.pin !== undefined) ? rec.pin : pin).trim();
+        if (!u || p.length < 4) {
+            throw new Error("Kiosk PIN: A username and a PIN of at least 4 digits are required.");
+        }
+        const userRec = User.get(u);
+        if (!userRec || userRec.status !== "Active") {
+            throw new Error("Kiosk PIN: Specified operator account is inactive or locked.");
+        }
+        const pinHash = ctx.crypto.passwordHash(p);
+        const existing = UserPin.get(u);
+        if (existing) UserPin.update(u, { pinHash: pinHash });
+        else UserPin.insert({ username: u, pinHash: pinHash });
+        return { saved: true };
+    }
+
+    UnlockPin(username: String, pin: String) {
+        const u = String((rec && rec.username !== undefined) ? rec.username : username).trim();
+        const p = String((rec && rec.pin !== undefined) ? rec.pin : pin).trim();
+        if (!u || !p) {
+            throw new Error("Kiosk Unlock: Username and PIN are required.");
+        }
+        const stored = UserPin.get(u);
+        if (!stored || !stored.pinHash || !ctx.crypto.passwordVerify(p, stored.pinHash)) {
             throw new Error("Kiosk Unlock: Invalid operator PIN.");
         }
-
-        return ctx.call("AuthManager", "Authenticate", {
+        return ctx.call("AuthManager", "MintVerifiedSession", {
             username: u,
-            password: "Boss@123",
-            ipAddress: "127.0.0.1",
+            authMethod: "pin",
+            mfaVerified: false,
+            ipAddress: (ctx.request && ctx.request.ipAddress) || "127.0.0.1",
             userAgent: "BOS-Kiosk-Lockscreen"
         });
     }
@@ -1257,30 +2965,111 @@ codeunit AuthManager {
             throw new Error("Magic Link: Work email is required.");
         }
         const cleanEmail = String(em).toLowerCase().trim();
-        const users = User.findMany({ where: { email: cleanEmail } });
+        const users = User.findMany({ where: { email: cleanEmail } }) || [];
         if (!users || users.length === 0) {
-            // Constant-time silent return to prevent email enumeration
             return {
                 dispatched: true,
+                emailDelivery: "not_applicable",
                 message: `If an active account exists for '${cleanEmail}', instructions have been dispatched.`
             };
         }
 
-        const otp = "849201"; // Deterministic demo OTP in sandbox
+        if (!ctx.email.validateAddress(cleanEmail)) {
+            return {
+                dispatched: false,
+                emailDelivery: "skipped_no_address",
+                message: "Magic link cannot be sent: account email is not valid."
+            };
+        }
+        let deliveryReady = false;
+        try {
+            const emailSetup = EmailSetup.get("PRIMARY");
+            if (emailSetup && emailSetup.isEnabled !== false) {
+                const accId = String(emailSetup.defaultAccountId || "PRIMARY").trim() || "PRIMARY";
+                const acc = EmailAccount.get(accId);
+                deliveryReady = !!(acc && acc.isActive);
+            }
+        } catch (e) {
+            deliveryReady = false;
+        }
+        if (!deliveryReady) {
+            SecurityAuditLog.insert({
+                username: users[0].username,
+                action: "MagicLinkDispatched",
+                ipAddress: (ctx.request && ctx.request.ipAddress) || "127.0.0.1",
+                userAgent: (ctx.request && ctx.request.userAgent) || "BOS-Client",
+                details: `Magic link refused for ${cleanEmail}: EmailAccount unavailable.`,
+                isSuccess: false
+            });
+            return {
+                dispatched: false,
+                emailDelivery: "unavailable",
+                message: "Magic link cannot be sent: no active EmailAccount is configured."
+            };
+        }
+
+        const otp = String(parseInt(ctx.crypto.randomBytes(3).toHex(), 16) % 1000000).padStart(6, "0");
+        MagicLinkCode.insert({
+            codeId: ctx.crypto.randomBytes(16).toHex(),
+            email: cleanEmail,
+            codeHash: ctx.crypto.passwordHash(otp),
+            attempts: 0,
+            expiresAt: new Date(Date.now() + 300 * 1000).toISOString(),
+            consumed: false
+        });
+        try {
+            ctx.events.enqueueOutbox("AuthManager", "MagicLinkRequested", {
+                username: users[0].username,
+                email: cleanEmail,
+                code: otp,
+                expiresInSeconds: 300
+            });
+        } catch (e) {}
+        try {
+            const cfg = ctx.call("AuthManager", "GetLoginConfiguration");
+            ctx.email.sendTemplate("AUTH_MAGIC_LINK", {
+                to: cleanEmail,
+                scenario: "MagicLink",
+                priority: "Critical",
+                variables: {
+                    email: cleanEmail,
+                    code: otp,
+                    expiresMinutes: "5",
+                    appTitle: (cfg && cfg.applicationTitle) || "BOS Enterprise",
+                    supportEmail: (cfg && cfg.supportEmail) || "support@bos.local"
+                }
+            });
+        } catch (e) {
+            SecurityAuditLog.insert({
+                username: users[0].username,
+                action: "MagicLinkDispatched",
+                ipAddress: (ctx.request && ctx.request.ipAddress) || "127.0.0.1",
+                userAgent: (ctx.request && ctx.request.userAgent) || "BOS-Client",
+                details: `Magic link enqueue failed for ${cleanEmail}.`,
+                isSuccess: false
+            });
+            return {
+                dispatched: false,
+                emailDelivery: "failed",
+                message: "Magic link could not be queued for delivery. Check Email Setup."
+            };
+        }
+
         SecurityAuditLog.insert({
             username: users[0].username,
             action: "MagicLinkDispatched",
-            ipAddress: "127.0.0.1",
-            userAgent: "BOS-Client",
-            details: `Passwordless OTP dispatched to ${cleanEmail}`,
+            ipAddress: (ctx.request && ctx.request.ipAddress) || "127.0.0.1",
+            userAgent: (ctx.request && ctx.request.userAgent) || "BOS-Client",
+            details: `Passwordless OTP queued for ${cleanEmail}`,
             isSuccess: true
         });
 
         return {
             dispatched: true,
+            emailDelivery: "queued",
             email: cleanEmail,
             expiresInSeconds: 300,
-            message: `Verification code sent to ${cleanEmail}.`
+            message: `A sign-in code has been queued for delivery to '${cleanEmail}'.`
         };
     }
 
@@ -1291,45 +3080,99 @@ codeunit AuthManager {
             throw new Error("Validation Error: Email and verification code are required.");
         }
         const cleanCode = String(c).trim();
-        if (cleanCode !== "849201" && cleanCode !== "123456") {
+        const cleanEmail = String(em).toLowerCase().trim();
+        const rows = MagicLinkCode.findMany({
+            where: { email: cleanEmail, consumed: false },
+            orderBy: { expiresAt: "desc" },
+            take: 5
+        }) || [];
+        const now = new Date();
+        let matched = null;
+        for (let i = 0; i < rows.length; i++) {
+            const row = rows[i];
+            if (row.consumed || (Number(row.attempts) || 0) >= 5) continue;
+            if (row.expiresAt && new Date(row.expiresAt) < now) continue;
+            if (ctx.crypto.passwordVerify(cleanCode, row.codeHash)) {
+                matched = row;
+                break;
+            }
+            MagicLinkCode.update(row.codeId, { attempts: (Number(row.attempts) || 0) + 1 });
+        }
+        if (!matched) {
             throw new Error("Invalid or expired verification code.");
         }
-
-        const cleanEmail = String(em).toLowerCase().trim();
-        const users = User.findMany({ where: { email: cleanEmail } });
-        const targetUsername = (users && users.length > 0) ? users[0].username : "admin";
-
-        return ctx.call("AuthManager", "Authenticate", {
-            username: targetUsername,
-            password: "Boss@123",
-            ipAddress: "127.0.0.1",
+        MagicLinkCode.update(matched.codeId, { consumed: true });
+        const users = User.findMany({ where: { email: cleanEmail } }) || [];
+        if (!users.length) {
+            throw new Error("Invalid or expired verification code.");
+        }
+        return ctx.call("AuthManager", "MintVerifiedSession", {
+            username: users[0].username,
+            authMethod: "magic_link",
+            mfaVerified: false,
+            ipAddress: (ctx.request && ctx.request.ipAddress) || "127.0.0.1",
             userAgent: "BOS-MagicLink-Client"
         });
     }
 
     VerifyPasskeyAssertion(username: String, credentialId: String) {
-        const u = (rec && rec.username !== undefined) ? rec.username : (username || "admin");
-        const cred = (rec && rec.credentialId !== undefined) ? rec.credentialId : credentialId;
+        throw new Error("Passkey Authentication: Use the WebAuthn HTTP gateway. A credential is accepted only after server cryptographic verification.");
+    }
 
-        const userRec = User.get(String(u).trim());
-        if (!userRec || userRec.status !== "Active") {
-            throw new Error("Passkey Authentication: User not found or inactive.");
+    PasskeyAuthenticate(credentialId: String, username: String, assertionVerified: Boolean) {
+        const verified = (rec && rec.assertionVerified === true) || assertionVerified === true;
+        const cred = String((rec && rec.credentialId !== undefined) ? rec.credentialId : (credentialId || "")).trim();
+        const u = String((rec && rec.username !== undefined) ? rec.username : (username || "")).trim();
+        if (!verified || !cred) {
+            return { authenticated: false, reason: "PASSKEY_NOT_VERIFIED" };
         }
-
-        SecurityAuditLog.insert({
-            username: userRec.username,
-            action: "PasskeyAuthentication",
-            ipAddress: "127.0.0.1",
-            userAgent: "FIDO2-WebAuthn",
-            details: `FIDO2 biometric assertion verified for credential '${cred || "default"}'`,
-            isSuccess: true
+        let targetUsername = u;
+        const pk = UserPasskey.get(cred);
+        if (pk) {
+            if (!targetUsername) {
+                targetUsername = pk.username;
+            }
+            UserPasskey.update(cred, {
+                lastUsedAt: new Date().toISOString()
+            });
+        }
+        if (!targetUsername) {
+            return { authenticated: false, reason: "PASSKEY_USER_NOT_FOUND" };
+        }
+        return ctx.call("AuthManager", "MintVerifiedSession", {
+            username: targetUsername,
+            authMethod: "passkey",
+            mfaVerified: true,
+            ipAddress: (ctx.request && ctx.request.ipAddress) || (rec && rec.ipAddress) || "127.0.0.1",
+            userAgent: (ctx.request && ctx.request.userAgent) || (rec && rec.userAgent) || "BOS-Passkey"
         });
+    }
 
-        return ctx.call("AuthManager", "Authenticate", {
-            username: userRec.username,
-            password: "Boss@123",
-            ipAddress: "127.0.0.1",
-            userAgent: "BOS-WebAuthn-Biometric"
+    CompletePasskeyLogin(credentialId: String, username: String, signCount: Integer) {
+        const cred = String((rec && rec.credentialId !== undefined) ? rec.credentialId : (credentialId || "")).trim();
+        const u = String((rec && rec.username !== undefined) ? rec.username : (username || "")).trim();
+        const sc = (rec && rec.signCount !== undefined) ? Number(rec.signCount) : Number(signCount || 0);
+        if (!cred) {
+            return { authenticated: false, reason: "PASSKEY_NOT_VERIFIED" };
+        }
+        const pk = UserPasskey.get(cred);
+        let targetUser = u;
+        if (pk) {
+            if (!targetUser) targetUser = pk.username;
+            UserPasskey.update(cred, {
+                signCount: sc,
+                lastUsedAt: new Date().toISOString()
+            });
+        }
+        if (!targetUser) {
+            return { authenticated: false, reason: "PASSKEY_USER_NOT_FOUND" };
+        }
+        return ctx.call("AuthManager", "MintVerifiedSession", {
+            username: targetUser,
+            authMethod: "passkey",
+            mfaVerified: true,
+            ipAddress: (ctx.request && ctx.request.ipAddress) || (rec && rec.ipAddress) || "127.0.0.1",
+            userAgent: (ctx.request && ctx.request.userAgent) || (rec && rec.userAgent) || "BOS-Passkey"
         });
     }
 }
@@ -1340,63 +3183,171 @@ codeunit AuthManager {
 
 page LoginPage {
     pageType = StandardDialog;
+    publicAccess = true;
     caption = "Sign In";
-    instructionalText = "Enter your enterprise credentials to access your workspace.";
+    instructionalText = "Enter your credentials to access your workspace.";
+    showHeader = false;
+    showFooter = false;
     editable = false;
     insertAllowed = false;
     modifyAllowed = false;
     deleteAllowed = false;
 
     variables {
-        username: String(50) { caption = "User ID"; };
+        identifier: String(128) { caption = "Work Email or User ID"; };
         password: String(128) { caption = "Password"; };
         rememberMe: Boolean = false;
+        otpCode: String(12) { caption = "Verification Code"; };
+        mfaTicket: String(64);
+        workspaceDomain: String(100) { caption = "Workspace Domain"; };
+        ssoEnforced: Boolean = false;
+        recommendedAuth: String(30) = "";
+        ssoProviderId: String(80) = "";
+        ssoProviderName: String(120) = "";
     }
 
     layout {
         area(Content) {
-            field(username) {
-                required = true;
+            group(BrandSlot) {
+                showCaption = false;
             }
-            field(password) {
-                required = true;
+            group(HeroSlot) {
+                showCaption = false;
+                label(SignInHeadline) {
+                    caption = "Sign in to your account";
+                    style { fontSize = "xl"; fontWeight = "bold"; }
+                }
+                label(SignInSubtext) {
+                    caption = "Use your work email, passkey, or single sign-on.";
+                }
+            }
+            group(IdentifierSlot) {
+                showCaption = false;
+                field(identifier) {
+                    caption = "Work Email or User ID";
+                    placeholder = "name@company.com";
+                    icon = "Mail";
+                    required = true;
+                }
+            }
+            group(SecretSlot) {
+                showCaption = false;
+                visible = !page.ssoEnforced;
+                field(password) {
+                    caption = "Password";
+                    style = "password";
+                    placeholder = "Enter your password";
+                    icon = "Lock";
+                    required = true;
+                }
+                flex(RememberForgotRow) {
+                    style { justifyContent = "space-between"; alignItems = "center"; }
+                    field(rememberMe) {
+                        caption = "Keep me signed in";
+                    }
+                    action(ForgotPassword) {
+                        caption = "Forgot password?";
+                        variant = "ghost";
+                    }
+                }
+                action(SignIn) {
+                    caption = "Sign In";
+                    icon = "ArrowRight";
+                    iconPosition = "end";
+                    primary = true;
+                    variant = "primary";
+                    fullWidth = true;
+                }
+            }
+            group(SsoSlot) {
+                showCaption = false;
+                divider(AltAuthDivider) {
+                    caption = "Or continue with";
+                }
+                usercontrol(PasskeyTrigger) {
+                    caption = "Sign in with a Passkey";
+                }
+                usercontrol(OidcProviderList) {
+                    caption = "Single Sign-On";
+                }
+            }
+            group(FooterSlot) {
+                showCaption = false;
             }
         }
     }
 
     actions {
         action(ForgotPassword) {
-            caption = "Forgot Password?";
+            caption = "Forgot password?";
             icon = "KeyRound";
-            inFooterBar = true;
             onAction(rec, ctx) {
                 const vars = (ctx.page && ctx.page.variables) || {};
-                const u = vars.username || (rec && rec.username);
+                const u = vars.identifier || vars.username || (rec && (rec.identifier || rec.username));
                 if (!u) {
-                    ctx.ui.notify("info", "Please enter your User ID first, then click 'Forgot Password?' to request reset instructions.");
+                    ctx.ui.notify("info", "Please enter your Work Email or User ID first, then click 'Forgot password?' to request reset instructions.");
                     return { requested: false };
                 }
+                const setup = ctx.call("AuthManager", "GetAuthSetup");
+                if (setup && setup.allowPasswordReset === false) {
+                    const errMsg = "Password reset is disabled by Auth Setup.";
+                    ctx.ui.notify("error", errMsg);
+                    return { requested: false, message: errMsg, emailDelivery: "disabled" };
+                }
                 const res = ctx.call("AuthManager", "RequestPasswordReset", { username: u });
-                const msg = (res && res.message) ? res.message : `Password reset instructions dispatched for '${u}'.`;
+                if (
+                    res &&
+                    (res.emailDelivery === "unavailable" ||
+                        res.emailDelivery === "failed" ||
+                        res.emailDelivery === "skipped_no_address" ||
+                        res.success === false)
+                ) {
+                    const errMsg = res.message || "Outbound email is not configured. Open Email Setup and activate an account.";
+                    ctx.ui.notify("error", errMsg);
+                    return { requested: false, message: errMsg, emailDelivery: res.emailDelivery };
+                }
+                const msg = (res && res.message) ? res.message : `If an account exists for '${u}', password reset instructions have been sent.`;
                 ctx.ui.notify("success", msg);
-                return { requested: true, message: msg };
+                return { requested: true, message: msg, emailDelivery: res && res.emailDelivery };
             }
         }
 
         action(SignIn) {
             caption = "Sign In";
-            icon = "LogIn";
+            icon = "ArrowRight";
             primary = true;
-            inFooterBar = true;
             onAction(rec, ctx) {
+                // Tenant for this trigger is resolved by the page gateway from identifier
+                // (resolve_tenant_for_identifier) — never assume oldest active tenant.
                 const vars = (ctx.page && ctx.page.variables) || {};
-                const u = vars.username || (rec && rec.username);
+                const u = vars.identifier || vars.username || (rec && (rec.identifier || rec.username));
                 const p = vars.password || (rec && rec.password);
-                if (!u) throw new Error("Please enter your User ID.");
+                const remember = Boolean(vars.rememberMe || (rec && rec.rememberMe));
+                if (!u) throw new Error("Please enter your Work Email or User ID.");
                 if (!p) throw new Error("Please enter your password.");
-                const res = ctx.call("AuthManager", "Authenticate", { username: u, password: p });
-                if (!res || !res.authenticated) {
-                    throw new Error((res && res.reason === "ACCOUNT_LOCKED") ? "Account is locked due to too many failed attempts." : ((res && res.reason) || "Invalid User ID or Password."));
+                const res = ctx.call("AuthManager", "Authenticate", {
+                    identifier: u,
+                    password: p,
+                    rememberMe: remember,
+                    ipAddress: (ctx.request && ctx.request.ipAddress) || "127.0.0.1",
+                    userAgent: (ctx.request && ctx.request.userAgent) || "BOS-Web-Client"
+                });
+                if (!res || (!res.authenticated && !res.mfaRequired)) {
+                    const reason = (res && res.reason) ? res.reason : "INVALID_CREDENTIALS";
+                    const msg = (res && res.message)
+                        ? res.message
+                        : (reason === "ACCOUNT_LOCKED"
+                            ? "Account is locked due to too many failed attempts."
+                            : (reason === "ACCOUNT_INACTIVE"
+                                ? "Account is inactive or pending verification."
+                                : "Invalid User ID or password."));
+                    return {
+                        authenticated: false,
+                        reason: reason,
+                        message: msg,
+                        ssoProviderId: res && res.ssoProviderId,
+                        ssoProviderName: res && res.ssoProviderName
+                    };
                 }
                 return res;
             }
@@ -1407,11 +3358,13 @@ page LoginPage {
 page AuthSetupCard for AuthSetup {
     pageType = Card;
     caption = "Authentication and Security Setup";
+    insertAllowed = false;
+    deleteAllowed = false;
 
     layout {
         area(Content) {
             group(PasswordPolicy) {
-                caption = "Password Policy";
+                caption = "Password Policy (NIST SP 800-63B-4)";
                 field(minPasswordLength) {
                     caption = "Minimum Password Length";
                 }
@@ -1457,7 +3410,10 @@ page AuthSetupCard for AuthSetup {
             group(SessionPolicy) {
                 caption = "Session Lifecycle";
                 field(sessionTimeoutMinutes) {
-                    caption = "Session Idle Timeout in Minutes";
+                    caption = "Session Timeout in Minutes";
+                }
+                field(rememberSessionDays) {
+                    caption = "Remember Session Duration (Days)";
                 }
                 field(maxConcurrentSessions) {
                     caption = "Max Concurrent Active Sessions";
@@ -1468,7 +3424,7 @@ page AuthSetupCard for AuthSetup {
             }
 
             group(MfaSettings) {
-                caption = "Multi-Factor Authentication (MFA / Authenticator)";
+                caption = "Multi-Factor Authentication & Passkeys";
                 field(mfaPolicy) {
                     caption = "MFA Enforcement Level";
                 }
@@ -1478,22 +3434,14 @@ page AuthSetupCard for AuthSetup {
                 field(totpIssuerName) {
                     caption = "Authenticator App Issuer Name";
                 }
-            }
-
-            group(FederationSettings) {
-                caption = "Google and External Identity Federation";
-                field(allowGoogleLogin) {
-                    caption = "Enable Sign In with Google";
+                field(allowPasskeys) {
+                    caption = "Allow FIDO2 Passkey Authentication";
                 }
-                field(googleClientId) {
-                    caption = "Google OAuth Client ID";
+                field(allowRecoveryCodes) {
+                    caption = "Allow Single-Use Recovery Codes";
                 }
-            }
-
-            group(VitsOverrideSettings) {
-                caption = "Emergency and VITS Super Developer Override";
-                field(allowDeveloperOverride) {
-                    caption = "Enable Developer Emergency Bypass";
+                field(trustedDeviceDays) {
+                    caption = "Trusted Device Lifetime (Days)";
                 }
             }
         }
@@ -1515,14 +3463,27 @@ page AuthSetupCard for AuthSetup {
 }
 
 page SessionList for UserSession {
-    pageType = List;
+    pageType = Worksheet;
     caption = "Active User Sessions";
+    editable = false;
+    insertAllowed = false;
+    modifyAllowed = false;
+    deleteAllowed = false;
 
     layout {
         area(Content) {
             repeater(SessionsRepeater) {
+                field(sessionId) {
+                    caption = "Session ID";
+                }
                 field(username) {
                     caption = "Username";
+                }
+                field(tokenPrefix) {
+                    caption = "Token Prefix";
+                }
+                field(authMethod) {
+                    caption = "Auth Method";
                 }
                 field(sessionState) {
                     caption = "State";
@@ -1533,14 +3494,75 @@ page SessionList for UserSession {
                 field(userAgent) {
                     caption = "Client Agent";
                 }
+                field(mfaVerifiedAt) {
+                    caption = "MFA Verified At";
+                }
                 field(expiresAt) {
                     caption = "Expires At";
                 }
                 field(lastActivityAt) {
                     caption = "Last Activity";
                 }
-                field(isVitsOverride) {
-                    caption = "VITS Override";
+            }
+        }
+    }
+
+    actions {
+        area(Processing) {
+            action(TerminateSelectedSession) {
+                caption = "Terminate Session";
+                icon = "LogOut";
+                selection = single;
+                onAction(rec, ctx) {
+                    if (!rec || (!rec.sessionId && !rec.tokenHash)) throw new Error("Select a session to terminate.");
+                    ctx.call("AuthManager", "RevokeSession", { sessionId: rec.sessionId, tokenHash: rec.tokenHash });
+                    rec.sessionState = "Terminated";
+                    ctx.ui.message("Session terminated successfully.");
+                }
+            }
+            action(SweepExpiredSessionsAction) {
+                caption = "Sweep Expired Sessions";
+                icon = "RotateCw";
+                onAction(rec, ctx) {
+                    const res = ctx.call("AuthManager", "SweepExpiredSessions", {});
+                    ctx.ui.message(`Expired sessions swept. Total expired: ${res.expiredCount || 0}`);
+                }
+            }
+        }
+    }
+}
+
+page UserPasskeyList for UserPasskey {
+    pageType = Worksheet;
+    caption = "Registered Passkeys";
+    editable = false;
+    insertAllowed = false;
+    modifyAllowed = false;
+    deleteAllowed = true;
+
+    layout {
+        area(Content) {
+            repeater(PasskeyRepeater) {
+                field(username) {
+                    caption = "Username";
+                }
+                field(deviceName) {
+                    caption = "Device Name";
+                }
+                field(coseAlg) {
+                    caption = "Algorithm (COSE)";
+                }
+                field(signCount) {
+                    caption = "Signature Count";
+                }
+                field(backedUp) {
+                    caption = "Multi-Device Synced";
+                }
+                field(createdAt) {
+                    caption = "Registered At";
+                }
+                field(lastUsedAt) {
+                    caption = "Last Used At";
                 }
             }
         }
@@ -1548,8 +3570,12 @@ page SessionList for UserSession {
 }
 
 page SecurityAuditLogList for SecurityAuditLog {
-    pageType = List;
+    pageType = Worksheet;
     caption = "Security Audit Trail";
+    editable = false;
+    insertAllowed = false;
+    modifyAllowed = false;
+    deleteAllowed = false;
 
     layout {
         area(Content) {
@@ -1562,6 +3588,9 @@ page SecurityAuditLogList for SecurityAuditLog {
                 }
                 field(action) {
                     caption = "Action";
+                }
+                field(authMethod) {
+                    caption = "Method";
                 }
                 field(isSuccess) {
                     caption = "Success";
@@ -1580,11 +3609,13 @@ page SecurityAuditLogList for SecurityAuditLog {
 page AuthConfigurationCard for AuthConfiguration {
     pageType = Card;
     caption = "Sign In Branding Configuration";
+    insertAllowed = false;
+    deleteAllowed = false;
 
     layout {
         area(Content) {
             group(BrandingInfoGroup) {
-                caption = "Branding";
+                caption = "Branding & Theme";
                 field(applicationTitle) {
                     caption = "Application Title";
                 }
@@ -1592,10 +3623,43 @@ page AuthConfigurationCard for AuthConfiguration {
                     caption = "Welcome Subtitle";
                 }
                 field(companyLogoUrl) {
-                    caption = "Logo Image URL";
+                    caption = "Logo Image URL (Light)";
+                }
+                field(companyLogoDarkUrl) {
+                    caption = "Logo Image URL (Dark)";
                 }
                 field(primaryColor) {
                     caption = "Theme Accent Color";
+                }
+                field(activeLoginPage) {
+                    caption = "Active Sign-In Page / Template";
+                }
+                field(layoutPreset) {
+                    caption = "Layout Preset";
+                }
+                field(heroIllustration) {
+                    caption = "Hero Illustration Preset";
+                }
+            }
+            group(LegalAndOptionsGroup) {
+                caption = "Options & Legal";
+                field(allowRememberMe) {
+                    caption = "Allow Remember Me / Trusted Devices";
+                }
+                field(ssoEnabled) {
+                    caption = "Show Single Sign-On Section";
+                }
+                field(termsOfServiceUrl) {
+                    caption = "Terms of Service URL";
+                }
+                field(privacyPolicyUrl) {
+                    caption = "Privacy Policy URL";
+                }
+                field(supportEmail) {
+                    caption = "Support Contact Email";
+                }
+                field(customDisclaimer) {
+                    caption = "Security Disclaimer Notice";
                 }
             }
         }

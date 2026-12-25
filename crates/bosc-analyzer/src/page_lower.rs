@@ -6,10 +6,11 @@
 
 use bosc_ir::*;
 use bosc_syntax::ast::*;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::page_expr;
-use crate::{format_expr, lower_statements, property_text, strip_typescript};
+use crate::script_pipeline::{compile_script, ScriptContext};
+use crate::{format_expr, property_text};
 
 /// Properties that hold client expressions, with their canonical IR key.
 fn expression_key(name: &str) -> Option<&'static str> {
@@ -59,14 +60,70 @@ fn int_value(value: &Expr) -> Option<i64> {
     }
 }
 
-fn lower_triggers(triggers: &[TriggerDef]) -> Vec<TriggerIR> {
+fn dedent_page_script(raw: &str) -> String {
+    let lines: Vec<&str> = raw.lines().collect();
+    let Some(first) = lines.iter().position(|l| !l.trim().is_empty()) else {
+        return String::new();
+    };
+    let last = lines.iter().rposition(|l| !l.trim().is_empty()).unwrap_or(first);
+    let slice = &lines[first..=last];
+    let min_indent = slice
+        .iter()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| l.len() - l.trim_start().len())
+        .min()
+        .unwrap_or(0);
+    slice
+        .iter()
+        .map(|l| {
+            if l.trim().is_empty() {
+                ""
+            } else {
+                l.get(min_indent..).unwrap_or(l).trim_end()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn compile_page_script(
+    block: &Block,
+    decs: &HashSet<String>,
+    diags: &mut Vec<CompilerDiagnosticIR>,
+) -> (Option<String>, Vec<ActionIR>) {
+    let Some(raw) = block.raw_source.as_ref() else {
+        return (None, Vec::new());
+    };
+    let ctx = ScriptContext {
+        codeunit_name: None,
+        decimal_fields: decs,
+        is_pushdown_opted_in: false,
+        body_line: block.body_line,
+        body_column: block.body_column,
+        ..ScriptContext::plain(decs)
+    };
+    let compiled = compile_script(raw, &ctx);
+    diags.extend(compiled.diagnostics);
+    (Some(dedent_page_script(&compiled.javascript)), compiled.actions)
+}
+
+fn lower_triggers(
+    triggers: &[TriggerDef],
+    decs: &HashSet<String>,
+    diags: &mut Vec<CompilerDiagnosticIR>,
+) -> Vec<TriggerIR> {
     triggers
         .iter()
-        .map(|trg| TriggerIR {
-            name: trg.name.clone(),
-            params: trg.params.clone(),
-            actions: lower_statements(&trg.body.statements),
-            script: trg.body.raw_source.as_ref().map(|s| strip_typescript(s)),
+        .map(|trg| {
+            let (script, actions) = compile_page_script(&trg.body, decs, diags);
+            TriggerIR {
+                name: trg.name.clone(),
+                params: trg.params.clone(),
+                actions,
+                script,
+                source_file: None,
+                body_line: trg.body.body_line,
+            }
         })
         .collect()
 }
@@ -77,6 +134,7 @@ pub(crate) fn lower_style(props: &[Property]) -> Option<PageStyleIR> {
     for p in props {
         let text = value_text(&p.value);
         match p.name.as_str() {
+            "theme" => style.theme = Some(text),
             "background" | "backgroundColor" | "bg" => style.background = ColorValue::parse(&text).ok(),
             "textColor" | "color" | "foreground" => style.text_color = ColorValue::parse(&text).ok(),
             "borderColor" | "border" => style.border_color = ColorValue::parse(&text).ok(),
@@ -174,6 +232,22 @@ pub(crate) fn lower_variables(vars: &[PageVariableDef]) -> Vec<PageVariableIR> {
 }
 
 pub(crate) fn lower_page(p: &PageDef) -> PageIR {
+    let empty = HashMap::new();
+    let mut diags = Vec::new();
+    lower_page_with_context(p, &empty, &mut diags)
+}
+
+pub(crate) fn lower_page_with_context(
+    p: &PageDef,
+    table_decimals: &HashMap<String, HashSet<String>>,
+    script_diags: &mut Vec<CompilerDiagnosticIR>,
+) -> PageIR {
+    let empty = HashSet::new();
+    let decs = p
+        .source_table
+        .as_deref()
+        .and_then(|t| table_decimals.get(&t.to_ascii_lowercase()))
+        .unwrap_or(&empty);
     let mut page = PageIR {
         ir_version: PAGE_IR_VERSION,
         name: p.name.clone(),
@@ -187,12 +261,17 @@ pub(crate) fn lower_page(p: &PageDef) -> PageIR {
         delete_allowed: None,
         filters: Vec::new(),
         views: lower_views(&p.views),
-        controls: p.controls.iter().map(lower_control).collect(),
+        controls: p
+            .controls
+            .iter()
+            .map(|c| lower_control_with_context(c, decs, script_diags))
+            .collect(),
         actions: Vec::new(),
-        triggers: lower_triggers(&p.triggers),
+        triggers: lower_triggers(&p.triggers, decs, script_diags),
         card_page: None,
         data_caption_fields: Vec::new(),
         refresh_on_activate: false,
+        public_access: false,
         delayed_insert: false,
         multiple_new_lines: false,
         auto_split_key: false,
@@ -232,6 +311,7 @@ pub(crate) fn lower_page(p: &PageDef) -> PageIR {
                 }
             }
             "refreshOnActivate" => page.refresh_on_activate = bool_value(v).unwrap_or(false),
+            "publicAccess" | "public_access" => page.public_access = bool_value(v).unwrap_or(false),
             "delayedInsert" => page.delayed_insert = bool_value(v).unwrap_or(false),
             "multipleNewLines" => page.multiple_new_lines = bool_value(v).unwrap_or(false),
             "autoSplitKey" => page.auto_split_key = bool_value(v).unwrap_or(false),
@@ -245,7 +325,7 @@ pub(crate) fn lower_page(p: &PageDef) -> PageIR {
     }
 
     let mut ctx = ActionLowering::default();
-    ctx.lower(&p.actions, None, None, None);
+    ctx.lower(&p.actions, None, None, None, decs, script_diags);
     page.actions = ctx.actions;
     page.action_groups = ctx.groups;
     page
@@ -274,13 +354,26 @@ fn lower_views(views: &[PageViewDef]) -> Vec<PageViewIR> {
 }
 
 pub(crate) fn lower_page_extension(pe: &PageExtDef) -> PageExtensionIR {
+    let mut diags = Vec::new();
+    lower_page_extension_with_context(pe, &HashSet::new(), &mut diags)
+}
+
+pub(crate) fn lower_page_extension_with_context(
+    pe: &PageExtDef,
+    decs: &HashSet<String>,
+    script_diags: &mut Vec<CompilerDiagnosticIR>,
+) -> PageExtensionIR {
     let mut ext = PageExtensionIR {
         ir_version: PAGE_IR_VERSION,
         name: pe.name.clone(),
         target_page: pe.target_page.clone(),
-        controls: pe.controls.iter().map(lower_control).collect(),
+        controls: pe
+            .controls
+            .iter()
+            .map(|c| lower_control_with_context(c, decs, script_diags))
+            .collect(),
         actions: Vec::new(),
-        triggers: lower_triggers(&pe.triggers),
+        triggers: lower_triggers(&pe.triggers, decs, script_diags),
         caption: None,
         is_customization: false,
         scope: None,
@@ -300,7 +393,7 @@ pub(crate) fn lower_page_extension(pe: &PageExtDef) -> PageExtensionIR {
         }
     }
     let mut ctx = ActionLowering::default();
-    ctx.lower(&pe.actions, None, None, None);
+    ctx.lower(&pe.actions, None, None, None, decs, script_diags);
     ext.actions = ctx.actions;
     ext.action_groups = ctx.groups;
     ext
@@ -323,11 +416,15 @@ fn apply_legacy_style_hint(hint: &str, props: &mut BTreeMap<String, String>, sty
     false
 }
 
-pub(crate) fn lower_control(c: &PageControlDef) -> PageControlIR {
+pub(crate) fn lower_control_with_context(
+    c: &PageControlDef,
+    decs: &HashSet<String>,
+    script_diags: &mut Vec<CompilerDiagnosticIR>,
+) -> PageControlIR {
     let mut ctrl = PageControlIR::new(c.kind.clone(), c.name.clone());
     ctrl.source_expr = c.source_expr.clone();
     ctrl.style = lower_style(&c.style);
-    ctrl.triggers = lower_triggers(&c.triggers);
+    ctrl.triggers = lower_triggers(&c.triggers, decs, script_diags);
 
     let mut flat_responsive = Vec::new();
     for prop in &c.properties {
@@ -382,7 +479,11 @@ pub(crate) fn lower_control(c: &PageControlDef) -> PageControlIR {
         }
     }
     ctrl.responsive = lower_responsive(&c.responsive, &flat_responsive);
-    ctrl.children = c.children.iter().map(lower_control).collect();
+    ctrl.children = c
+        .children
+        .iter()
+        .map(|ch| lower_control_with_context(ch, decs, script_diags))
+        .collect();
     ctrl
 }
 
@@ -394,12 +495,20 @@ struct ActionLowering {
 }
 
 impl ActionLowering {
-    fn lower(&mut self, defs: &[PageActionDef], area: Option<ActionArea>, group: Option<&str>, placement: Option<(&str, &str)>) {
+    fn lower(
+        &mut self,
+        defs: &[PageActionDef],
+        area: Option<ActionArea>,
+        group: Option<&str>,
+        placement: Option<(&str, &str)>,
+        decs: &HashSet<String>,
+        script_diags: &mut Vec<CompilerDiagnosticIR>,
+    ) {
         for def in defs {
             match def.kind.as_str() {
                 "area" => {
                     let area = ActionArea::parse(&def.name).or(area);
-                    self.lower(&def.children, area, None, placement);
+                    self.lower(&def.children, area, None, placement, decs, script_diags);
                 }
                 "group" => {
                     let mut g = ActionGroupIR {
@@ -419,7 +528,7 @@ impl ActionLowering {
                         }
                     }
                     self.groups.push(g);
-                    self.lower(&def.children, area, Some(&def.name), placement);
+                    self.lower(&def.children, area, Some(&def.name), placement, decs, script_diags);
                 }
                 "separator" => self.separator_pending = true,
                 "addFirst" | "addLast" | "addBefore" | "addAfter" => {
@@ -431,10 +540,17 @@ impl ActionLowering {
                         },
                         _ => (area, group),
                     };
-                    self.lower(&def.children, child_area, child_group, Some((def.kind.as_str(), def.name.as_str())));
+                    self.lower(
+                        &def.children,
+                        child_area,
+                        child_group,
+                        Some((def.kind.as_str(), def.name.as_str())),
+                        decs,
+                        script_diags,
+                    );
                 }
                 "modify" | "hide" => {
-                    let mut a = self.lower_action(def, area, group);
+                    let mut a = self.lower_action(def, area, group, decs, script_diags);
                     a.placement = Some(def.kind.clone());
                     a.anchor = Some(def.name.clone());
                     self.actions.push(a);
@@ -456,7 +572,7 @@ impl ActionLowering {
                 }
                 _ => {
                     // `action` / `actionref`. A legacy action with nested actions acts as a group.
-                    let mut a = self.lower_action(def, area, group);
+                    let mut a = self.lower_action(def, area, group, decs, script_diags);
                     if let Some((kind, anchor)) = placement {
                         a.placement = Some(kind.to_string());
                         a.anchor = Some(anchor.to_string());
@@ -476,14 +592,21 @@ impl ActionLowering {
                             icon: None,
                             visible: true,
                         });
-                        self.lower(&def.children, group_area, Some(&def.name), placement);
+                        self.lower(&def.children, group_area, Some(&def.name), placement, decs, script_diags);
                     }
                 }
             }
         }
     }
 
-    fn lower_action(&self, def: &PageActionDef, area: Option<ActionArea>, group: Option<&str>) -> PageActionIR {
+    fn lower_action(
+        &self,
+        def: &PageActionDef,
+        area: Option<ActionArea>,
+        group: Option<&str>,
+        decs: &HashSet<String>,
+        script_diags: &mut Vec<CompilerDiagnosticIR>,
+    ) -> PageActionIR {
         let mut a = PageActionIR::new(def.name.clone());
         a.area = area;
         a.group = group.map(str::to_string);
@@ -511,7 +634,12 @@ impl ActionLowering {
                 "confirm" | "confirmationMessage" => a.confirm = property_text(v),
                 "tooltip" | "toolTip" => a.tooltip = property_text(v),
                 "isDefault" => a.is_default = bool_value(v).unwrap_or(true),
-                "inFooterBar" => a.in_footer_bar = bool_value(v).unwrap_or(true),
+                "inFooterBar" => {
+                    a.in_footer_bar = bool_value(v).unwrap_or(true);
+                    // Keep the authored value so the resolver can tell an explicit
+                    // `inFooterBar = false` from "not set" (dialogs otherwise force the footer).
+                    a.properties.insert("inFooterBar".into(), value_text(v));
+                }
                 "ellipsis" => a.ellipsis = bool_value(v).unwrap_or(true),
                 "visible" => match bool_value(v) {
                     Some(b) => a.visible = b,
@@ -549,7 +677,10 @@ impl ActionLowering {
                 }
             }
         }
-        a.script = def.on_action.as_ref().and_then(|b| b.raw_source.as_ref().map(|s| strip_typescript(s)));
+        a.script = def
+            .on_action
+            .as_ref()
+            .and_then(|b| compile_page_script(b, decs, script_diags).0);
         a
     }
 }

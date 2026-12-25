@@ -1,0 +1,50 @@
+// Canonical page + pageextension examples (formerly docs/17 authoring samples).
+enum CustomerStatus { Open; Released; }
+table Customer {
+    no: String(20) { notNull = true; };
+    name: String(100);
+    creditLimit: Decimal(18, 2);
+    blocked: Boolean;
+    status: Enum(CustomerStatus);
+    loyaltyTier: String(20);
+    points: Integer;
+    email: String(80);
+    phone: String(30);
+    mobile: String(30);
+    balance: Decimal(18, 2);
+    website: String(200);
+    notes: String(500);
+    remarks: String(500);
+    memberSince: Date;
+    primaryKey(no);
+}
+
+page CustomerCard for Customer {
+    pageType = Card;
+    caption = "Customer Card";
+    layout {
+        area(Content) {
+            group(General) {
+                field(no);
+                field(name);
+                field(email);
+                field(creditLimit);
+                field(blocked);
+                field(status);
+            }
+        }
+    }
+}
+
+pageextension CustomerCardLoyalty extends CustomerCard {
+    caption = "Client";
+    layout {
+        addafter(General) {
+            group(Loyalty) {
+                field(loyaltyTier);
+                field(points);
+                field(memberSince);
+            }
+        }
+    }
+}
