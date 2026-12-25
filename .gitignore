@@ -4,9 +4,32 @@
 **/target/
 # Distribution / build artifacts
 /dist/
+**/dist/
 dist-ssr/
 build/
 coverage/
+# Built package bundles (regenerate with bosc package build)
+*.bospkg
+# Local scratch / QA dumps / archive / agent research (never product source)
+/scratch/
+/stale-docs/
+/stale-docs-2/
+/research_notes/
+# QA crawl artifacts under reports/ (keep curated *.md plans)
+/reports/**/qa_*
+/reports/**/*screens*/
+/reports/*.cjs
+/reports/*.log
+/reports/*.png
+/reports/custom-node.toml
+/reports/how_to_run_dev_output.log
+# One-off root capture / local test scripts
+/node_err.txt
+/node_out.txt
+/test_advanced_features.ps1
+/test_new_db_install.ps1
+/test_package_api_import.ps1
+/test_security_api.ps1
 *.pdb
 *.rlib
 *.rmeta

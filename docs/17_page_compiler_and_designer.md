@@ -40,7 +40,7 @@ flowchart LR
 page CustomerCard for Customer {
     pageType = Card;                       // Card, List, Document, ListPart, CardPart, Worksheet,
                                            // StandardDialog, ConfirmationDialog, NavigatePage,
-                                           // RoleCenter, Api, Board, Timeline, Custom
+                                           // RoleCenter, Api, Board, Timeline
     caption = "Customer";                  // optional: defaults to table caption / page name
     cardPageId = CustomerCard;             // optional on List pages: auto-filled from the same table
     dataCaptionFields = [no, name];
@@ -130,23 +130,18 @@ pageextension CustomerCardLoyalty extends CustomerCard {
 
   | Type | Values |
   | :--- | :--- |
-  | `PageType` | Card, List, Document, ListPart, CardPart, Worksheet, StandardDialog, ConfirmationDialog, NavigatePage, RoleCenter, Api, Board, Timeline, Custom |
-  | `PageControlKind` | area, group, grid, fixed, repeater, part, systempart, field, label, image, spacer, divider, cuegroup, cue, headline, usercontrol, tabs, tab, flex, split, card, wizardstep, container, section, header, footer, nav, aside, article, action, plus directives |
+  | `PageType` | Card, List, Document, ListPart, CardPart, Worksheet, StandardDialog, ConfirmationDialog, NavigatePage, RoleCenter, Api, Board, Timeline |
+  | `PageControlKind` | area, group, grid, fixed, repeater, part, systempart, field, label, image, spacer, divider, cuegroup, cue, headline, usercontrol, tabs, tab, flex, split, card, wizardstep, container, plus directives |
   | `ActionArea` | Processing, Navigation, Reporting, Creation, Promoted |
 
-- **Style (`PageStyleIR`)** holds design tokens and validated dimensions:
+- **Style (`PageStyleIR`)** holds design tokens only:
   - `background`, `textColor`, `borderColor`: a theme token or a hex colour (`ColorValue`)
-  - `borderWidth`: 0–8
+  - `borderWidth`: 0–4
   - `radius`, `shadow`, `density`: token values
-  - `padding`, `margin`, `gap`: 1 to 4 space-separated dimensional values (e.g. `0`, `4px`, `8px 16px`, `1rem`) or density tokens (`compact`, `comfortable`, `spacious`)
-  - `fontSize`, `fontWeight`, `textAlign`, `letterSpacing`, `lineHeight`, `textTransform`, `textDecoration`, `borderStyle`: typography and border style controls
-  - `width`, `maxWidth`, `minWidth`, `height`, `minHeight`, `maxHeight`, `overflow`: granular element dimensioning and boundary constraint controls
-  - `display`, `flexDirection`, `justifyContent`, `alignItems`, `flexWrap`: flex and block layout configuration
-  - `opacity`: visual opacity (0.0 to 1.0)
-  - `icon`: a lucide name, normalized to kebab-case
   - `emphasis`: NAV `Style`, one of Standard, StandardAccent, Strong, StrongAccent, Attention, AttentionAccent, Favorable, Unfavorable, Ambiguous, Subordinate
+  - `icon`: a lucide name, normalized to kebab-case
 
-  The theme tokens are surface, surfaceMuted, primary, secondary, accent, neutral, info, favorable, unfavorable, attention, ambiguous, subordinate and strong. Hex colours are validated as `#rgb` or `#rrggbb` and normalized to lowercase `#rrggbb`. Numerical dimensions and spacing strings are strictly validated against dimension formats to prevent raw CSS injections.
+  The theme tokens are surface, surfaceMuted, primary, secondary, accent, neutral, info, favorable, unfavorable, attention, ambiguous, subordinate and strong. Hex colours are validated as `#rgb` or `#rrggbb` and normalized to lowercase `#rrggbb`. **Raw CSS is impossible by construction.**
 - **Responsive (`ResponsiveIR`)**:
   - a span per breakpoint `xs..xl` on a 12-column grid
   - `hideBelow`
@@ -362,7 +357,7 @@ compiler_workers = 0                      # 0 = min(cores, 4)
 seed_dirs = ["./dist/packages"]
 ```
 
-`bosc node run` starts the page service. `bosc package build` writes `pages/<Page>.<hash16>.js` and `pages/manifest.json` using the same hashing. It finds the compiler at `$BOS_UI_RUNTIME`, `ui/dist/bos-runtime` or `ui/node_modules/svelte/compiler`. A single `npm run build` in `ui/` produces the app, the shared page runtime, the import map and the compiler bundle (§11).
+Both `bosc serve` and `bosc node run` start the page service. `bosc package build` writes `pages/<Page>.<hash16>.js` and `pages/manifest.json` using the same hashing. It finds the compiler at `$BOS_UI_RUNTIME`, `ui/dist/bos-runtime` or `ui/node_modules/svelte/compiler`. A single `npm run build` in `ui/` produces the app, the shared page runtime, the import map and the compiler bundle (§11).
 
 ## 10. Phase 0 measurements (release build, this repository)
 
@@ -408,8 +403,6 @@ seed_dirs = ["./dist/packages"]
 
 Read-only values are formatted from the field metadata. Email, phone and url values become links, and FlowFields with a drill-down page open it.
 
-**Page-level breakpoints follow the page width.** `hideBelow`, the list's table-vs-cards switch, split panes and the action bar folding use container queries on the page (`container: bos-page`), not the window. On a phone the two are the same; in the designer, the phone and tablet previews therefore render exactly like a real device.
-
 **Styling.** Generated pages have no classes. `page-kit.css` (imported by `app.css`) defines the light and dark `--bos-color-*` palette and the `.bos-*` classes; style tokens only ever set `--bos-*` custom properties. Field spans follow the width of the surrounding section through container queries (sm 420 px, md 560 px, lg 860 px, xl 1100 px), so the same group is one column in a narrow part and two on a wide card. `hideBelow` uses the viewport. FactBoxes move beside the content once the page is 900 px wide.
 
 **Build** (`ui/vite.config.js`, one `npm run build`)
@@ -442,49 +435,24 @@ Read-only values are formatted from the field metadata. Email, phone and url val
 | `PUT /api/v1/pages/{name}/customization` | `{ changes }` → stores `<Page>_Customization` in package `bos.customizations` and republishes (`register_meta_object`); 422 `BOS3009` when the whitelist removes something; designer role required |
 | `POST /api/v1/pages/{name}/customization/preview` | `{ changes }` → preview result (§9) with the draft layer merged last |
 
-**Source of a page that has none stored.** Objects installed from a package bundle carry only their IR. `GET /api/meta/objects/{name}` then prints the source with `bosc_analyzer::page_print` (`print_page`, `print_page_extension`), the exact inverse of lowering: the printed text parses back to the same IR (round-trip tests over every page in the repository). The old JSON-to-text fallback, which dropped control children and printed actions as `trigger onAction()`, is gone.
-
 **UI** (`ui/src/lib/components/studio/designers/PageDesigner.svelte` + `designers/page/`)
-- **Package:** Apply stores the object in its own package (the Studio takes it from the object's details; only the New Object dialog chooses one). Applying an installed page never copies it into `bos.app`.
-- **Source that does not parse:** a banner shows the parser message with "Fix in code (line N)", visual edits pause, and the canvas shows the published page read-only.
-- **API pages** have no user interface; the designer says so and offers code editing only.
-- **Empty lists** still show their columns in the design build, and Board / Timeline pages list their columns above the lanes, so every column can be selected and styled.
-- **Unified Design Mode**: All structural, layout, and visual styling features are unified directly into **Design Mode**:
-  - Edits the open page or page extension `.bos` source directly via span-patches (`POST /api/v1/pages/edit`).
-  - Full access to all enterprise controls, table fields, page variables, box-model spacing, typography, and properties.
-  - Undo/redo tracks source snapshots cleanly (Ctrl+Z / Ctrl+Y).
-  - **Apply** (`F5` or `Ctrl+S`) stores the source code directly into its package and updates the database catalog.
-- **Interact Mode**: Live interactive multi-device preview (Phone, Tablet, Desktop, Full Width) where all form inputs, validation triggers, tabs, and action handlers are live and testable against real records.
-- **Code Mode**: 1-click jump to the Monaco `.bos` script editor for developers who want to write raw code.
+- **Develop mode** edits the page or page extension source.
+  - Every change goes through `/edit`, and undo/redo keeps source snapshots. The Studio tab's source follows.
+  - **Apply** runs `/api/script/apply` like a hand-written change.
+  - Controls defined by other extensions are marked `ext` and are read-only here.
+- **Customize mode** edits the change model only; **Publish** stores the customization layer for everyone using the database.
+  - Changes are limited to the whitelist, and the property sheet shows only `customize: true` rows.
+  - Dropping a toolbox field adds it with `addFirst` / `addLast` / `addBefore` / `addAfter`.
+  - Delete hides a control, or removes a field this layer added. **Reset all** clears the layer.
 - **Canvas** (`DesignerCanvas.svelte`): the real design build of the page (preview artifact) with real records, at phone (375), tablet (768), desktop (1280) or full width.
   - An overlay draws hover, selection and drop indicators from the `data-bos-node` rectangles.
   - Pointer-event drag and drop works with mouse, pen and touch, and auto-scrolls near the edges. Drops land before, after or inside containers; horizontal neighbours use left/right halves.
-  - **In-Canvas Direct Inline Text Editing**: Double-clicking any control, label, headline or action button opens an in-place editor (`contenteditable` overlay) that commits AST updates (`model.setProperty(path, "caption", ...)`) directly into the `.bos` source.
-  - **Floating Action Toolbar**: Floating quick-pill with Select Parent Container (↑), Move Up / Down, Direct Text Edit, Duplicate Control, and Remove from layout.
   - Keyboard: Alt+Up / Alt+Down move the selection, Delete removes or hides it, and Esc clears it. Ctrl+Z, Ctrl+Y and Ctrl+S undo, redo and save.
-- **Hierarchical Breadcrumbs** (`BreadcrumbBar.svelte`): Displays exact DOM ancestry (`Page > Header > Headline` or `Area > Group > Field`) with 1-click ancestor selection and sibling navigation.
-- **Builder.io-Grade Layers Panel** (`LayersPanel.svelte`): Full visual component & DOM layer tree:
-  - Displays real semantic tag pills & classes (`page.StandardDialog`, `header`, `h1.title`, `p.hint`, `main.area`, `input.field`, `action`).
-  - Search layers filter bar with instant query matching across tags, classes and captions.
-  - Expand all and collapse all controls with smooth accordion branch folds.
-  - Hover quick-action controls: in-place visibility toggle (`Eye` / `EyeOff`), reordering (`Alt+Up` / `Alt+Down`), and deletion (`Trash2`).
-  - Direct bi-directional synchronization with Canvas selections.
-- **Decoupled Micro-Layer Selection** (`DesignerCanvas.svelte` & `PageFrame.svelte`):
-  - Clicking on the title selects `h1.bos-page-title` directly, rather than locking into the root page.
-  - Dedicated selection overlays with exact tag pill (`h1.bos-page-title`, `p.bos-hint`, `header.bos-page-header`), floating action toolbar, and inline text editing.
-- **Toolbox** (`Toolbox.svelte`): table fields, unplaced ones first, plus the predefined controls the page type allows (Containers, Inputs, Collections, KPIs, Actions). Dropping a field writes `field(name);`, and the resolver auto-fills caption, control, mandatory and lookups. Enter adds the focused item into the selected container.
-- **Outline** (`Outline.svelte`): backward-compatible outline view and action list.
+- **Toolbox** (`Toolbox.svelte`): table fields, unplaced ones first, plus the predefined controls the page type allows. Dropping a field writes `field(name);`, and the resolver auto-fills caption, control, mandatory and lookups. Enter adds the focused item into the selected container.
+- **Outline** (`Outline.svelte`): the compiled tree with hidden markers, move buttons and the action list.
 - **Property sheet** (`PropertyPanel.svelte`): typed editors from the property schema.
   - A value filled from the table shows `auto · Customer.email`, and the reset button returns to it.
-  - **Style tab** (`StyleEditor.svelte`):
-    - **Interactive Box Model Widget** (`BoxModelEditor.svelte`): Builder.io/Elementor-style concentric Margin and Padding diagram with 4-way inputs (top, right, bottom, left) and link/unlink toggle.
-    - **Typography Inspector** (`TypographyEditor.svelte`): Font size presets and numeric values, font weight (400–800), line height, letter spacing, alignment (left, center, right, justify), text formatting (B, I, U, S), and text transform (UP, low, Cap).
-    - Palette swatches and validated `#rrggbb` picker for background, text and border colors.
-    - Border styles (solid, dashed, dotted, none), width (0..8px), corner radius tokens, layout gap, elevation shadows, and searchable Lucide `IconPicker` (supporting 1,600+ icons with lazy rendering).
-    - **Sizing & Dimensions**: Width, Max-Width, Min-Width, Height, Min-Height, Max-Height, and Overflow controls.
-    - **Flex & Block Layout**: Display mode, Direction, Justify Content, Align Items, and Flex Wrap toggles.
-    - **Visual Effects & Opacity**: Opacity slider (0–100%) with numerical percentage readout.
-    - **Applied Styles Bar**: Dynamic chip bar with one-click property removal (`×`) and global "Clear All" reset.
+  - Style tab (`StyleEditor.svelte`): palette swatches, a validated `#rrggbb` picker, border width, radius, shadow, padding, emphasis and a searchable lucide `IconPicker`.
   - Layout tab: span per breakpoint and `hideBelow`.
 - **Diagnostics** of the closed-catalog compile are listed under the canvas and select their control. Apply / Publish are disabled while errors remain.
 
@@ -500,8 +468,6 @@ Read-only values are formatted from the field metadata. Email, phone and url val
 - **Browser suite:** `BOS_NODE_URL=… node scripts/test-agent/pages_suite.mjs`, run against a node with pages installed. The fixture `crates/bosc-codegen-svelte/tests/fixtures/pages.bos` covers every page type.
   - Every page renders at 375×812, 768×1024, 1280×800 and 1920×1080, in light and dark. The run fails on console errors, horizontal overflow or missing dark tokens. Screenshots go to `scratch/pages-suite/`.
   - Functional flows: list search and sort, the wizard's required-field gate, document lines and FactBox through links, a clean card on open, and a worksheet inline new line.
-- **Page source check:** `BOS_NODE_URL=… node scripts/test-agent/page_sources_check.mjs`. For every page and page extension of a node, the Studio's source (after the Studio formatter) must parse, reproduce the stored IR and accept a designer edit. It also reports a page registered by more than one package.
-- **Designer check:** `BOS_NODE_URL=… BOS_TEST_USER=… BOS_TEST_PASSWORD=… node scripts/test-agent/designer_check.mjs [Page …]` signs in to the Studio and opens every page object in the designer. It fails on an error or syntax banner, a canvas that does not show that page, a failing request or a console error.
 - **Budgets** (release node, this machine):
 
   | Budget | Gate | Measured |
@@ -511,23 +477,3 @@ Read-only values are formatted from the field metadata. Email, phone and url val
   | Restart with unchanged pages | 0 recompiles | 0 |
 
 **Known limitation:** drilling down from a FlowField or a cue opens its list page without the FlowField's own filter. The table IR records which child columns are filtered (`index_columns`) but not the parent values they are compared with, so the page kit cannot rebuild the filter yet.
-
----
-
-## 14. Visual Studio Meta-Object Designers
-
-### 14.1. Visual State Machine Graph Designer (`StateMachineDesigner.svelte`)
-The Studio includes a reactive SVG visual workflow graph viewer and designer:
-- Parses both base `statemachine` and non-invasive `statemachineextension` declarations.
-- Computes dynamic multi-node layout with cubic Bézier transition curves (`M x1 y1 C cx1 cy1, cx2 cy2, x2 y2`).
-- Visual markers:
-  - State nodes with initial state badge and status indicators.
-  - Directed marker arrows with trigger action badges.
-  - Guard condition pills (`when (...)`).
-  - Extension transitions highlighted in violet.
-- Interactive node selection highlighting connected inbound and outbound transitions in real time.
-
-### 14.2. Permission Set Designer (`PermissionSetDesigner.svelte`)
-- Interactive permissions matrix supporting `Read`, `Insert`, `Modify`, `Delete` (RIMD) toggles.
-- Row-level filter editor (`where (...)`).
-- Fine-grained column security: "Field Redaction (exclude)" chip editor allowing developers to restrict sensitive columns (`exclude: [contactEmail, taxId]`) directly from the UI.
